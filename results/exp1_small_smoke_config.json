@@ -1,0 +1,37 @@
+{
+  "config": {
+    "model": "meta-llama/Llama-3.1-8B-Instruct",
+    "tag": "small",
+    "port": 8000,
+    "reps": 3,
+    "lengths": [
+      1024,
+      4096
+    ],
+    "max_model_len": 34816,
+    "smoke": true,
+    "quantization": "bf16",
+    "nonce_len": 16,
+    "new_turn_tokens": 100,
+    "missed": [
+      500,
+      2048,
+      8192
+    ],
+    "history_source": "ultrachat_200k test_sft, concatenated + truncated"
+  },
+  "env": {
+    "python": "3.12.3",
+    "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.39",
+    "time": "2026-10-27 23:35:25",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.19.0",
+    "vllm": "0.32.0",
+    "datasets": "5.1.0",
+    "numpy": "2.3.5",
+    "gpu": "NVIDIA H200",
+    "gpu_count": 1,
+    "cuda": "13.0",
+    "nvidia_smi": "NVIDIA H200, 143771 MiB, 595.91.07"
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "config": {
+    "calib_samples": 150000,
+    "max_len": 2048,
+    "n_val": 40,
+    "smoke": false,
+    "ks": [
+      1,
+      4,
+      8
+    ],
+    "lam": 0.01,
+    "stride": 4,
+    "n_held": 30,
+    "models": {
+      "src": {
+        "name": "meta-llama/Llama-3.2-3B-Instruct",
+        "layers": 28,
+        "heads": 24,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "hidden": 3072,
+        "rope_theta": null,
+        "rope_scaling": {
+          "factor": 32.0,
+          "high_freq_factor": 4.0,
+          "low_freq_factor": 1.0,
+          "original_max_position_embeddings": 8192,
+          "rope_type": "llama3",
+          "rope_theta": 500000.0
+        },
+        "attention_scaling": 1.0
+      },
+      "tgt": {
+        "name": "meta-llama/Llama-3.1-8B-Instruct",
+        "layers": 32,
+        "heads": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "hidden": 4096,
+        "rope_theta": null,
+        "rope_scaling": {
+          "factor": 8.0,
+          "low_freq_factor": 1.0,
+          "high_freq_factor": 4.0,
+          "original_max_position_embeddings": 8192,
+          "rope_type": "llama3",
+          "rope_theta": 500000.0
+        },
+        "attention_scaling": 1.0
+      }
+    },
+    "method": "Heo et al. \u00a73 via kvtransfer: top-k by head-avg single-source R2 (mean K,V), centered ridge, K RoPE-stripped; BOS excluded"
+  },
+  "env": {
+    "python": "3.12.3",
+    "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.39",
+    "time": "2026-10-28 00:10:17",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.19.0",
+    "vllm": "0.32.0",
+    "datasets": "5.1.0",
+    "numpy": "2.3.5",
+    "gpu": "NVIDIA H200",
+    "gpu_count": 1,
+    "cuda": "13.0",
+    "nvidia_smi": "NVIDIA H200, 143771 MiB, 595.91.07"
+  }
+}

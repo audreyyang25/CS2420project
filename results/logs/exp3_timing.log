@@ -1,0 +1,8 @@
+Loading weights:   0%|          | 0/254 [00:00<?, ?it/s]Loading weights: 100%|██████████| 254/254 [00:00<00:00, 11720.32it/s]
+Loading weights:   0%|          | 0/291 [00:00<?, ?it/s]Loading weights: 100%|██████████| 291/291 [00:00<00:00, 11641.40it/s]
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (238445 > 131072). Running this sequence through the model will result in indexing errors
+{'hist_len': 512, 'translate_s': 0.013574999058619142, 'prefill_8b_s': 0.018388652009889483, 'prefill_3b_s': 0.014267730992287397, 'speedup': 1.3545969270777976}
+{'hist_len': 1024, 'translate_s': 0.013644017977640033, 'prefill_8b_s': 0.03095413208939135, 'prefill_3b_s': 0.01674117404036224, 'speedup': 2.2686962257100016}
+{'hist_len': 2048, 'translate_s': 0.014033918036147952, 'prefill_8b_s': 0.05943656899034977, 'prefill_3b_s': 0.03019301500171423, 'speedup': 4.235208502519087}
+{'hist_len': 4096, 'translate_s': 0.020367424003779888, 'prefill_8b_s': 0.12077426980249584, 'prefill_3b_s': 0.05991041497327387, 'speedup': 5.929776381150702}
+{'hist_len': 8192, 'translate_s': 0.03719350090250373, 'prefill_8b_s': 0.2544290190562606, 'prefill_3b_s': 0.12838461506180465, 'speedup': 6.840684874575315}

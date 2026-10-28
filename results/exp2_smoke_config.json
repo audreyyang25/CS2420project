@@ -1,0 +1,36 @@
+{
+  "config": {
+    "tool_out_tokens": 40,
+    "summary_tokens": 30,
+    "p_switch": [
+      0.1,
+      0.2,
+      0.3,
+      0.5
+    ],
+    "random_seeds": 10,
+    "calm_m": 2,
+    "long_turn": 300,
+    "hard_re": "```|error|exception|traceback|bug|debug|stack trace|fails?\\b",
+    "latency_model_available": false,
+    "n_traces": {
+      "ultrachat_200k": 20,
+      "bfcl_multi_turn_base": 5
+    },
+    "mtrouter": "not attempted (no quickly runnable public checkpoint checked); skipped"
+  },
+  "env": {
+    "python": "3.12.3",
+    "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.39",
+    "time": "2026-10-27 23:30:29",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.19.0",
+    "vllm": "0.32.0",
+    "datasets": "5.1.0",
+    "numpy": "2.3.5",
+    "gpu": "NVIDIA H200",
+    "gpu_count": 1,
+    "cuda": "13.0",
+    "nvidia_smi": "NVIDIA H200, 143771 MiB, 595.91.07"
+  }
+}

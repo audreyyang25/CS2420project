@@ -1,0 +1,37 @@
+{
+  "best_k": 1,
+  "sweep": [
+    {
+      "k": 1,
+      "val_loss_full_mean": -0.005523651838302612,
+      "val_loss_full_se": 0.037181093223813626,
+      "n_val": 4,
+      "K_r2_heldout_mean": 0.7553709223866463,
+      "V_r2_heldout_mean": 0.5082855056971312,
+      "K_cos_heldout_mean": 0.9620045870542526,
+      "V_cos_heldout_mean": 0.7311602644622326
+    },
+    {
+      "k": 4,
+      "val_loss_full_mean": 0.2373196929693222,
+      "val_loss_full_se": 0.08307086142971792,
+      "n_val": 4,
+      "K_r2_heldout_mean": 0.014301849529147148,
+      "V_r2_heldout_mean": -0.9002982769161463,
+      "K_cos_heldout_mean": 0.8729743957519531,
+      "V_cos_heldout_mean": 0.5061033489182591
+    },
+    {
+      "k": 8,
+      "val_loss_full_mean": 10.055385395884514,
+      "val_loss_full_se": 0.350425092814763,
+      "n_val": 4,
+      "K_r2_heldout_mean": -679.9175932854414,
+      "V_r2_heldout_mean": -0.08978337608277798,
+      "K_cos_heldout_mean": 0.22826034214813262,
+      "V_cos_heldout_mean": 0.5956454230472445
+    }
+  ],
+  "calib_conversations": 18,
+  "calib_samples": 5047
+}

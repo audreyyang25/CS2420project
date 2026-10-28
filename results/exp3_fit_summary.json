@@ -1,0 +1,43 @@
+{
+  "best_k": 8,
+  "sweep": [
+    {
+      "k": 1,
+      "val_loss_full_mean": -0.007972855120897293,
+      "val_loss_full_se": 0.032756978249146265,
+      "val_kl_mean": 0.1074304336681962,
+      "val_kl_se": 0.0179304002058625,
+      "n_val": 40,
+      "K_r2_heldout_mean": 0.814052689820528,
+      "V_r2_heldout_mean": 0.6300330329686403,
+      "K_cos_heldout_mean": 0.9685942698270082,
+      "V_cos_heldout_mean": 0.7826306689530611
+    },
+    {
+      "k": 4,
+      "val_loss_full_mean": 0.002468340843915939,
+      "val_loss_full_se": 0.0161668104167605,
+      "val_kl_mean": 0.05733537436462939,
+      "val_kl_se": 0.007265289749825636,
+      "n_val": 40,
+      "K_r2_heldout_mean": 0.8465392217040062,
+      "V_r2_heldout_mean": 0.6976696532219648,
+      "K_cos_heldout_mean": 0.9739304315298796,
+      "V_cos_heldout_mean": 0.8242875076830387
+    },
+    {
+      "k": 8,
+      "val_loss_full_mean": 0.007803160697221756,
+      "val_loss_full_se": 0.013930373460734015,
+      "val_kl_mean": 0.049342200672253964,
+      "val_kl_se": 0.006871019157681594,
+      "n_val": 40,
+      "K_r2_heldout_mean": 0.8541477508842945,
+      "V_r2_heldout_mean": 0.7133960165083408,
+      "K_cos_heldout_mean": 0.9751927964389324,
+      "V_cos_heldout_mean": 0.8339377231895924
+    }
+  ],
+  "calib_conversations": 522,
+  "calib_samples": 150120
+}

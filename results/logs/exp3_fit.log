@@ -1,0 +1,17 @@
+Loading weights:   0%|          | 0/254 [00:00<?, ?it/s]Loading weights:  39%|███▊      | 98/254 [00:00<00:00, 967.92it/s]Loading weights:  81%|████████  | 206/254 [00:00<00:00, 1026.24it/s]Loading weights: 100%|██████████| 254/254 [00:00<00:00, 1031.99it/s]
+Loading weights:   0%|          | 0/291 [00:00<?, ?it/s]Loading weights:  37%|███▋      | 108/291 [00:00<00:00, 1042.42it/s]Loading weights:  73%|███████▎  | 213/291 [00:00<00:00, 972.62it/s] Loading weights: 100%|██████████| 291/291 [00:00<00:00, 1017.38it/s]
+[calib] 50 convs, 14015 samples, 9s
+[calib] 100 convs, 27814 samples, 17s
+[calib] 150 convs, 41296 samples, 25s
+[calib] 200 convs, 57427 samples, 33s
+[calib] 250 convs, 72461 samples, 42s
+[calib] 300 convs, 87502 samples, 50s
+[calib] 350 convs, 101759 samples, 57s
+[calib] 400 convs, 116156 samples, 65s
+[calib] 450 convs, 130106 samples, 73s
+[calib] 500 convs, 144347 samples, 81s
+[calib] done: 522 conversations, 150120 samples
+[k=1] val loss_full -0.0080 ± 0.0328, KL 0.1074 ± 0.0179 nats/tok | held-out mean R2 K 0.814 V 0.630
+[k=4] val loss_full +0.0025 ± 0.0162, KL 0.0573 ± 0.0073 nats/tok | held-out mean R2 K 0.847 V 0.698
+[k=8] val loss_full +0.0078 ± 0.0139, KL 0.0493 ± 0.0069 nats/tok | held-out mean R2 K 0.854 V 0.713
+[fit] best k = 8

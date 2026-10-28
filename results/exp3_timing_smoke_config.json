@@ -1,0 +1,26 @@
+{
+  "config": {
+    "reps": 7,
+    "smoke": true,
+    "lengths": [
+      512,
+      2048
+    ],
+    "k": 1,
+    "mapper_dtype": "bf16 (fp32 RoPE)"
+  },
+  "env": {
+    "python": "3.12.3",
+    "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.39",
+    "time": "2026-10-27 23:45:42",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.19.0",
+    "vllm": "0.32.0",
+    "datasets": "5.1.0",
+    "numpy": "2.3.5",
+    "gpu": "NVIDIA H200",
+    "gpu_count": 1,
+    "cuda": "13.0",
+    "nvidia_smi": "NVIDIA H200, 143771 MiB, 595.91.07"
+  }
+}

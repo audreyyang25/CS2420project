@@ -1,0 +1,14 @@
+# Experiment: the DOWNGRADE translator, llama-3.1-8b -> llama-3.2-1b.
+# The ridge is directional, so this is a separate fit from translate_fit_primary. It should fit
+# more easily: 32 layers x 1024 of source features compress into 16 x 512 of target, so there is
+# more input information than output dimensions.
+defaults: base
+pair: primary_down
+translator: {kind: ridge, k: 8, lambda: 0.01, center: true, strip_rope_k: true, exclude_bos: true}
+fit:
+  split: train
+  max_conversations: null
+  max_tokens: 150000
+  streaming_moments: true
+fit_mode: memory
+out: kvroute/data/translators/{pair}_ridge_k{translator.k}

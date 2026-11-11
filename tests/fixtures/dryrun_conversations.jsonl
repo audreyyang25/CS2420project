@@ -1,0 +1,5 @@
+{"conv_id": "dry_0001", "task_type": "chat", "user_turns": ["What is the capital of France, and why did it become the capital?", "How does that compare with Berlin's history?", "Summarise both in one sentence."], "reference": ["Paris...", "Berlin...", "Both..."]}
+{"conv_id": "dry_0002", "task_type": "function_call", "user_turns": ["Book a table for four at 7pm.", "Actually make it 8pm.", "And add a high chair."], "reference": ["book(4, 19:00)", "book(4, 20:00)", "book(4, 20:00, highchair=1)"]}
+{"conv_id": "dry_0003", "task_type": "chat", "user_turns": ["Explain KV caches.", "Why is prefill expensive?", "What does translation save?"], "reference": [null, null, null]}
+{"conv_id": "dry_0004", "task_type": "chat", "user_turns": ["List three primes.", "Add their squares.", "Is the result prime?"], "reference": ["2, 3, 5", "38", "no"]}
+{"conv_id": "dry_0005", "task_type": "chat", "user_turns": ["Draft a one-line commit message for a config change.", "Make it imperative.", "Shorten it to five words."], "reference": [null, null, null]}

@@ -1,0 +1,27 @@
+# Shared defaults. Every experiment config starts from this via `defaults: base`, and the merged
+# result is what gets sha256'd into RunMeta.config_sha256.
+seed: 0
+data_dir: kvroute/data
+splits_dir: splits
+
+benchmarks: [bfcl_v4_mt, tau2, mrcr]
+
+# Conditions per turn. hybrid_N carries N in the name (schema.CONDITION_RE).
+# 'warm' is a routing action, not a labelling condition: labels/ builds each history with the
+# SOURCE model, so the target never already holds it. labels/run.py drops it and says so.
+# resume_N needs the tgt rollout (the target must hold a cache of its own); hybrid_N needs the
+# src rollout. labels/run.py keeps only what each trajectory defines.
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+
+# Quality label (labels/safety.py). "Safe" means the handoff did not cost us the turn, judged by
+# degradation against the SAME-TURN cold reference -- never by an absolute score, which is not
+# comparable across benchmarks. eps is per benchmark because the scales differ.
+safety:
+  max_kl_cold_vs_cond: 0.05
+  max_score_drop: 0.0         # the turn must not get worse at all
+  per_benchmark: {}           # e.g. {mrcr: {max_score_drop: 0.05}}
+
+hardware:
+  gpu: NVIDIA H200
+  dtype: bfloat16
+  # The 70B is FP8 (RedHatAI/...-FP8). Flag that wherever its numbers appear.

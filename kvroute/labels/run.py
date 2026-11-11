@@ -1,0 +1,691 @@
+"""Ground truth: run every handoff condition on every turn and write TurnRecord JSONL.
+
+For each conversation the source model is rolled forward turn by turn, generating the assistant
+side itself, so the history a condition has to hand over is the history the *source actually
+produced* -- not the benchmark's gold text. Then, at every turn t >= 1, the target model answers
+the same user message under each condition:
+
+    cold        target prefills [history, prompt] from tokens. The reference.
+    translated  the source's KV cache for the history is translated; the target prefills only the
+                new prompt tokens on top.
+    hybrid_N    the first H-N positions are translated, the last N tokens of the history are
+                cold-prefilled with the prompt.
+    text        the source writes a summary; the target cold-prefills [summary, prompt].
+
+Per record: `ttft_ms` is the wall time from "the user's turn arrives" to "the first response token
+exists", so it includes translation or summarisation, the prefill, and the first decode step.
+`translate_ms` and `prefill_ms` are its components (`translate_ms` holds the summariser's time for
+`text`). `kl_cold_vs_cond` is the mean per-token KL(p_cold || p_cond) over the first
+`--kl-tokens` (64) tokens of the *cold* response, teacher-forced, so every condition is scored
+against the same token sequence.
+
+Resumable, shardable, and it never re-measures a record that is already on disk:
+
+    python -m kvroute.labels.run --config labels_primary --dry-run
+    python -m kvroute.labels.run --config labels_primary --shard 0/4
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+import zlib
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "third_party_kvtransfer" / "src"))
+
+from kvtransfer.hf import cache_to_list, crop_cache, forward_with_cache, list_to_cache  # noqa: E402
+
+from kvroute.bench.base import Conversation, load_benchmark  # noqa: E402
+from kvroute.config import load_config  # noqa: E402
+from kvroute.labels.safety import SafetyThresholds, score_drop  # noqa: E402
+from kvroute.provenance import JsonlWriter, existing_keys, git_sha, run_meta  # noqa: E402
+from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord  # noqa: E402
+from kvroute.translate.pair import ModelPair, resolve_pair  # noqa: E402
+from kvroute.translate.ridge import RidgeTranslator  # noqa: E402
+
+log = logging.getLogger("kvroute.labels")
+
+SUMMARY_INSTRUCTION = (
+    "Summarise the conversation so far. Keep every fact, decision, name, number and open question "
+    "that is needed to answer what comes next. Be concise and do not add anything new."
+)
+
+
+# ------------------------------------------------------------------------------------- utilities
+
+def shard_of(conv_id: str, n: int) -> int:
+    """Stable across processes and runs -- `hash()` is salted per interpreter, crc32 is not."""
+    return zlib.crc32(conv_id.encode()) % n
+
+
+def parse_shard(spec: str | None) -> tuple[int, int]:
+    if not spec:
+        return 0, 1
+    i, n = spec.split("/")
+    i, n = int(i), int(n)
+    if not 0 <= i < n:
+        raise ValueError(f"--shard {spec}: need 0 <= i < n")
+    return i, n
+
+
+def shard_path(base: Path, i: int, n: int) -> Path:
+    return base if n == 1 else base.with_suffix(f".shard{i}of{n}{base.suffix}")
+
+
+ROLLOUT_CONDITIONS = {
+    # Which conditions are even defined on each trajectory.
+    #   src: the source generated the history, so the target has nothing cached -> it must be
+    #        handed the history somehow. `warm` is impossible here.
+    #   tgt: the target generated its own history, so it already holds it -> `warm`. Translating a
+    #        cache from the target into itself is the identity, so no translating condition and no
+    #        summary handoff belongs here; `cold` is kept to measure the same turn on this
+    #        trajectory, which is what bounds the simulator's path-dependence.
+    #   resume_N lives on the tgt rollout: it needs the target to hold a cache of its own.
+    "src": ("cold", "translated", "text"),      # plus any hybrid_N
+    "tgt": ("warm", "cold"),                    # plus any resume_N
+}
+
+
+def conditions_for_rollout(conditions: list[str], rollout: str) -> list[str]:
+    allowed = ROLLOUT_CONDITIONS[rollout]
+    keep = [c for c in conditions
+            if c in allowed
+            or (rollout == "src" and c.startswith("hybrid_"))
+            or (rollout == "tgt" and c.startswith("resume_"))]
+    if "cold" not in keep:
+        keep = ["cold"] + keep                  # cold is the KL and score reference, always run
+    return ["cold"] + [c for c in keep if c != "cold"]
+
+
+KL_FLOOR_TOL = 1e-5
+"""KL is >= 0 mathematically, but two near-identical distributions give a tiny negative value in
+floating point -- `warm` does this reliably, because its KV for the history is bit-comparable with
+cold's. Anything inside this tolerance is clamped to 0; anything beyond it is a real bug and says
+so rather than being quietly clamped."""
+
+
+def _resume_prefix_len(history_tokens: int, gap: int) -> int:
+    """How much of the history the resuming model still holds. At least 1 token stays cached,
+    otherwise `resume_N` has degenerated into `cold` and should not be recorded as a saving."""
+    n_warm = history_tokens - gap
+    if n_warm < 1:
+        raise RuntimeError(
+            f"resume_{gap} leaves nothing cached of a {history_tokens}-token history, which is "
+            f"just 'cold'. Skip this condition for short histories."
+        )
+    return n_warm
+
+
+def _clamp_kl(kl: float, condition: str, conv_id: str, turn_idx: int) -> float:
+    if kl >= 0.0:
+        return kl
+    if kl >= -KL_FLOOR_TOL:
+        return 0.0
+    raise RuntimeError(
+        f"{conv_id} turn {turn_idx} {condition}: KL(p_cold || p_cond) = {kl:.3e}, which is "
+        f"negative beyond float error. The two distributions are not aligned -- check that the "
+        f"teacher-forced positions line up with the cold response."
+    )
+
+
+def _eos_ids(tok) -> set[int]:
+    ids = {tok.eos_token_id}
+    for t in ("<|eot_id|>", "<|end_of_text|>"):
+        v = tok.convert_tokens_to_ids(t)
+        if v is not None and v >= 0:
+            ids.add(v)
+    return {i for i in ids if i is not None}
+
+
+# ----------------------------------------------------------------------------------- the runner
+
+class LabelRunner:
+    """Holds the models, the translator and the decoding settings for one pair."""
+
+    def __init__(self, pair: ModelPair, translator: RidgeTranslator | None, *, max_new_tokens: int = 512,
+                 kl_tokens: int = 64, max_summary_tokens: int = 256, probe_positions: int = 64,
+                 max_history_tokens: int | None = None, rollout: str = "src",
+                 safety: SafetyThresholds | None = None):
+        self.pair = pair
+        self.tr = translator
+        self.rollout = rollout
+        # the role that generates the assistant side of the history
+        self.rollout_role = "src" if rollout == "src" else "tgt"
+        self.history_model_slug = pair.src_slug if rollout == "src" else pair.tgt_slug
+        self.safety = safety or SafetyThresholds()
+
+        # Direction decides what `score_drop` is measured against. Escalating: cold on the target
+        # is both the handoff reference and the quality ceiling, so "cold" is right. Downgrading:
+        # those come apart -- cold on the SMALLER model is already worse than the larger model's
+        # answer, and that gap is the capability cost of switching down. Scoring a downgrade
+        # against its own cold would call it safe whenever the handoff was merely faithful.
+        rs, rt = MODEL_RANK.get(pair.src_slug, 0), MODEL_RANK.get(pair.tgt_slug, 0)
+        self.direction = "up" if rt > rs else ("down" if rt < rs else "same")
+        self.reference_role = "src" if rs >= rt else "tgt"
+        self.reference_slug = pair.src_slug if self.reference_role == "src" else pair.tgt_slug
+        self.max_new_tokens = max_new_tokens
+        self.kl_tokens = kl_tokens
+        self.max_summary_tokens = max_summary_tokens
+        self.probe_positions = probe_positions
+        self.max_history_tokens = max_history_tokens
+        self.eos = _eos_ids(pair.tok)
+        self.dev = pair.device
+
+    # ---- tokenisation --------------------------------------------------------------------
+
+    def chat_ids(self, messages, add_generation_prompt: bool = False) -> list[int]:
+        return list(self.pair.tok.apply_chat_template(
+            messages, add_generation_prompt=add_generation_prompt, tokenize=True))
+
+    def split_prompt(self, conv: Conversation, turn_idx: int, history: list[dict]) -> tuple[list[int], list[int]]:
+        """(history_ids, prompt_ids) with the chat template's prefix stability asserted.
+
+        Everything downstream assumes the history's tokens are a prefix of the full prompt's; if a
+        template ever breaks that, the translated cache would describe different tokens than the
+        target is attending to, which would be a silent correctness bug.
+        """
+        head = [{"role": "system", "content": conv.system}] if conv.system else []
+        hist_ids = self.chat_ids(head + history) if (head or history) else []
+        full = self.chat_ids(conv.prompt_messages(turn_idx, history), add_generation_prompt=True)
+        if full[:len(hist_ids)] != hist_ids:
+            raise RuntimeError(
+                f"{conv.conv_id} turn {turn_idx}: the chat template is not prefix-stable, so the "
+                f"history's tokens are not a prefix of this turn's prompt. KV handoff is undefined "
+                f"in that case."
+            )
+        return hist_ids, full[len(hist_ids):]
+
+    # ---- generation ----------------------------------------------------------------------
+
+    @torch.no_grad()
+    def _prefill(self, model, ids: list[int], cache=None, past_len: int = 0):
+        """Timed prefill. Returns (logits_last, cache, prefill_ms)."""
+        x = torch.tensor([ids], device=self.dev)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        out = model(input_ids=x, use_cache=True) if cache is None else \
+            forward_with_cache(model, cache, x, past_len=past_len)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        ms = (time.perf_counter() - t0) * 1e3
+        return out.logits[0, -1].float(), out.past_key_values, ms
+
+    @torch.no_grad()
+    def _greedy(self, model, logits_last, cache, pos: int, max_new_tokens: int) -> tuple[list[int], str]:
+        """Greedy continuation from an already-prefilled cache. `logits_last` gives the first token."""
+        ids: list[int] = []
+        nxt = int(logits_last.argmax())
+        while True:
+            ids.append(nxt)
+            if nxt in self.eos or len(ids) >= max_new_tokens:
+                break
+            out = forward_with_cache(model, cache, torch.tensor([[nxt]], device=self.dev), past_len=pos)
+            cache = out.past_key_values
+            pos += 1
+            nxt = int(out.logits[0, -1].argmax())
+        text = self.pair.tok.decode([i for i in ids if i not in self.eos], skip_special_tokens=True)
+        return ids, text
+
+    @torch.no_grad()
+    def rollout_turn(self, conv: Conversation, turn_idx: int, history: list[dict]) -> str:
+        """The rollout model answers turn `turn_idx`. This is what builds the history.
+
+        Which model that is depends on the rollout: the source on the escalation trajectory, the
+        target on its own trajectory (where it is also the always-large baseline's answer).
+        """
+        hist_ids, prompt_ids = self.split_prompt(conv, turn_idx, history)
+        model = self.pair.load(self.rollout_role)
+        logits, cache, _ = self._prefill(model, hist_ids + prompt_ids)
+        _, text = self._greedy(model, logits, cache, len(hist_ids) + len(prompt_ids),
+                               self.max_new_tokens)
+        del cache
+        return text
+
+    # kept as the old name so existing callers and tests do not break
+    source_turn = rollout_turn
+
+    @torch.no_grad()
+    def _forced_logprobs(self, cache, past_len: int, logits_last: torch.Tensor,
+                         forced: list[int]) -> torch.Tensor:
+        """Log-probs the target assigns to response positions 0..len(forced)-1, teacher-forced.
+
+        Position 0 comes from the prefill's last logits; the rest from one forward of forced[:-1].
+        """
+        rows = [F.log_softmax(logits_last, -1)]
+        if len(forced) > 1:
+            out = forward_with_cache(self.pair.tgt, cache,
+                                     torch.tensor([forced[:-1]], device=self.dev), past_len=past_len)
+            rows.append(F.log_softmax(out.logits[0].float(), -1))
+        return torch.cat([r.reshape(-1, rows[0].shape[-1]) for r in rows])[:len(forced)]
+
+    # ---- the conditions --------------------------------------------------------------------
+
+    @torch.no_grad()
+    def build_target_cache(self, condition: str, hist_ids: list[int], prompt_ids: list[int],
+                           src_cache, conv: Conversation, turn_idx: int, history: list[dict],
+                           tgt_history_cache=None):
+        """Give the target the history under `condition`, then prefill the new prompt tokens.
+
+        Returns (logits_last, cache, past_len_after, timings, summary_tokens, prefill_tokens).
+        `ttft_ms` is finished by the caller once the first token is sampled.
+        """
+        H = len(hist_ids)
+        tgt = self.pair.load("tgt")
+        translate_ms = 0.0
+        summary_tokens = None
+
+        if condition == "warm":
+            # The target already holds this history, so acquiring that cache is NOT part of the
+            # cost: the caller builds it outside the timed region, exactly as a serving system
+            # would already have it resident. Warm therefore prefills the prompt only.
+            if tgt_history_cache is None:
+                raise RuntimeError("condition='warm' needs the target's own history cache")
+            logits, cache, prefill_ms = self._prefill(tgt, prompt_ids, cache=tgt_history_cache,
+                                                      past_len=H)
+            return (logits, cache, H + len(prompt_ids), (translate_ms, prefill_ms), summary_tokens,
+                    len(prompt_ids))
+
+        m = CONDITION_RE.match(condition)
+        kind = m.group("kind") if m and m.group("kind") else condition
+
+        if kind == "resume":
+            # The target served an earlier turn, so it still holds a VALID prefix; only the gap
+            # since then is prefilled. A prefix cache is exactly correct in a causal model, so
+            # this is lossless -- the saving is pure cost. The prefix is handed in already
+            # cropped (built outside the timed region, as a serving system would have it).
+            if tgt_history_cache is None:
+                raise RuntimeError(f"condition={condition!r} needs the target's retained prefix")
+            n_warm = _resume_prefix_len(H, int(m.group("n")))
+            tail = hist_ids[n_warm:] + prompt_ids
+            logits, cache, prefill_ms = self._prefill(tgt, tail, cache=tgt_history_cache,
+                                                      past_len=n_warm)
+            return (logits, cache, n_warm + len(tail), (translate_ms, prefill_ms), summary_tokens,
+                    len(tail))
+
+        if condition == "cold":
+            logits, cache, prefill_ms = self._prefill(tgt, hist_ids + prompt_ids)
+            return (logits, cache, H + len(prompt_ids), (translate_ms, prefill_ms), summary_tokens,
+                    H + len(prompt_ids))
+
+        if condition == "text":
+            t0 = time.perf_counter()
+            summary = self.summarise(conv, history)
+            translate_ms = (time.perf_counter() - t0) * 1e3
+            msgs = [{"role": "system", "content": ((conv.system + "\n\n") if conv.system else "")
+                     + "Summary of the conversation so far:\n" + summary},
+                    conv.user_turns[turn_idx]]
+            ids = self.chat_ids(msgs, add_generation_prompt=True)
+            summary_tokens = len(self.pair.tok(summary)["input_ids"])
+            logits, cache, prefill_ms = self._prefill(tgt, ids)
+            return (logits, cache, len(ids), (translate_ms, prefill_ms), summary_tokens, len(ids))
+
+        if self.tr is None:
+            raise RuntimeError(f"condition {condition!r} needs a translator; pass --translator")
+
+        m = CONDITION_RE.match(condition)
+        n_cold = int(m.group("n")) if m and m.group("n") else 0
+        n_translate = max(H - n_cold, 0)
+        if n_translate == 0:
+            raise RuntimeError(
+                f"{conv.conv_id} turn {turn_idx}: {condition} would cold-prefill the whole "
+                f"{H}-token history, which is just 'cold'. Skip this condition for short histories."
+            )
+        cache = self.tr.apply(src_cache, n_tokens=n_translate)
+        translate_ms = float(self.tr.last_translate_ms or 0.0)
+        tail = hist_ids[n_translate:] + prompt_ids
+        logits, cache, prefill_ms = self._prefill(tgt, tail, cache=cache, past_len=n_translate)
+        return (logits, cache, n_translate + len(tail), (translate_ms, prefill_ms), summary_tokens,
+                len(tail))
+
+    @torch.no_grad()
+    def summarise(self, conv: Conversation, history: list[dict]) -> str:
+        """The source model summarises the history -- the `text` handoff."""
+        msgs = history + [{"role": "user", "content": SUMMARY_INSTRUCTION}]
+        ids = self.chat_ids(msgs, add_generation_prompt=True)
+        logits, cache, _ = self._prefill(self.pair.load("src"), ids)
+        _, text = self._greedy(self.pair.src, logits, cache, len(ids), self.max_summary_tokens)
+        del cache
+        return text
+
+    @torch.no_grad()
+    def probe(self, src_cache, n_tokens: int) -> dict[str, float]:
+        """Cache-geometry probes: translated vs. true target KV over the last `probe_positions`.
+
+        Cheap predictor inputs (`rel_l2_64`, `cos_64`), computed from the caches the run already
+        has. They say how far the translated cache sits from the target's own, which is the signal
+        predict/ is meant to learn from.
+        """
+        if self.tr is None or n_tokens == 0:
+            return {}
+        n = min(self.probe_positions, n_tokens)
+        translated = self.tr.apply(src_cache, n_tokens=n_tokens)
+        rel, cos = [], []
+        from kvtransfer.hf import cache_layer
+        for l in range(self.tr.tgt_spec.n_layers):
+            kt, vt = (t[:, :, -n:].float() for t in cache_layer(translated, l))
+            kr, vr = (t[:, :, -n:].float() for t in cache_layer(self._true_cache, l))
+            for a, b in ((kt, kr), (vt, vr)):
+                rel.append((torch.linalg.vector_norm(a - b) / torch.linalg.vector_norm(b).clamp_min(1e-9)).item())
+                cos.append(F.cosine_similarity(a.reshape(-1, a.shape[-1]), b.reshape(-1, b.shape[-1]),
+                                               dim=-1).mean().item())
+        del translated
+        return {f"rel_l2_{self.probe_positions}": float(sum(rel) / len(rel)),
+                f"cos_{self.probe_positions}": float(sum(cos) / len(cos))}
+
+    # ---- one turn, all conditions ----------------------------------------------------------
+
+    @torch.no_grad()
+    def run_turn(self, conv: Conversation, turn_idx: int, history: list[dict], conditions: list[str],
+                 scorer, seed: int, sha: str, want: set[str], with_probe: bool = True,
+                 rollout_answer: str | None = None) -> list[TurnRecord]:
+        """Every condition in `conditions` for one turn. `want` is the subset still missing on disk;
+        `cold` is always computed because the KL reference comes from it."""
+        hist_ids, prompt_ids = self.split_prompt(conv, turn_idx, history)
+        if self.max_history_tokens and len(hist_ids) > self.max_history_tokens:
+            log.info("[skip] %s turn %d: history %d > max_history_tokens", conv.conv_id, turn_idx,
+                     len(hist_ids))
+            return []
+        H = len(hist_ids)
+
+        # Establish the reference score first, so every condition below is judged against a
+        # baseline that was fixed before any of them ran. None on an escalation, where cold is it.
+        ref_score = self._reference_score(conv, turn_idx, history, scorer, rollout_answer)
+
+        needs_translation = any(c == "translated" or c.startswith("hybrid_") for c in conditions)
+        needs_tgt_cache = "warm" in conditions or (with_probe and needs_translation)
+
+        # the source's cache for exactly this history: re-prefilled rather than carried forward, so
+        # the cache provably covers hist_ids and nothing else
+        src_cache = None
+        if needs_translation:
+            _, src_cache, _ = self._prefill(self.pair.load("src"), hist_ids)
+            src_cache = crop_cache(src_cache, H)
+            if self.tr is not None and self.tr.src_codec is None:
+                self.tr.bind(self.pair)
+
+        # the target's own cache over this history: warm's starting point, and the probes' ground
+        # truth. Built OUTSIDE any timed region -- warm does not pay for it.
+        tgt_cache = None
+        if needs_tgt_cache:
+            _, tgt_cache, _ = self._prefill(self.pair.load("tgt"), hist_ids)
+            tgt_cache = crop_cache(tgt_cache, H)
+
+        # cold first: it defines the token sequence and the score every other condition is judged on
+        cold_rec, cold_ids, cold_logp = self._one(conv, turn_idx, history, "cold", hist_ids, prompt_ids,
+                                                  src_cache, scorer, seed, sha, None, None,
+                                                  tgt_history_cache=tgt_cache)
+        recs = [cold_rec]
+
+        probe_feats = {}
+        if with_probe and needs_translation and self.tr is not None and tgt_cache is not None:
+            self._true_cache = tgt_cache
+            try:
+                probe_feats = self.probe(src_cache, H)
+            finally:
+                del self._true_cache
+
+        for cond in conditions:
+            if cond == "cold" or cond not in want:
+                continue
+            start_cache = tgt_cache
+            try:
+                if cond.startswith("resume_"):
+                    # Build the retained prefix BEFORE the timer starts: in deployment the model
+                    # already holds it, so copying it must not be charged to this turn.
+                    n_warm = _resume_prefix_len(H, int(cond.split("_")[1]))
+                    start_cache = self._prefix_copy(tgt_cache, n_warm)
+                rec, _, _ = self._one(conv, turn_idx, history, cond, hist_ids, prompt_ids, src_cache,
+                                      scorer, seed, sha, cold_ids, cold_logp, probe_feats,
+                                      tgt_history_cache=start_cache)
+            except RuntimeError as e:
+                log.warning("[skip] %s turn %d %s: %s", conv.conv_id, turn_idx, cond, e)
+                continue
+            finally:
+                if start_cache is not tgt_cache:
+                    del start_cache
+            recs.append(rec)
+        del src_cache, tgt_cache
+
+        recs = self._apply_labels(recs, conv.benchmark, ref_score)
+        return [r for r in recs if r.condition in want]
+
+    @torch.no_grad()
+    def _prefix_copy(self, cache, n_tokens: int):
+        """An independent copy of the first `n_tokens` of a cache, so cropping it for one
+        condition cannot disturb the cache the other conditions still need."""
+        kvs = [(k[:, :, :n_tokens].clone(), v[:, :, :n_tokens].clone())
+               for k, v in cache_to_list(cache, clone=False)]
+        return list_to_cache(kvs, self.pair.tgt)
+
+    @torch.no_grad()
+    def _reference_score(self, conv: Conversation, turn_idx: int, history: list[dict], scorer,
+                         rollout_answer: str | None):
+        """The score `score_drop` is measured against, or None when cold is the reference.
+
+        Escalating, cold on the target IS the ceiling, so nothing extra is needed. Downgrading, the
+        ceiling is the stronger model's answer at this turn: free when that model is the one that
+        rolled the history forward, one extra generation when it is not.
+        """
+        if self.direction != "down":
+            return None
+        if self.reference_role == self.rollout_role and rollout_answer is not None:
+            return scorer(conv, turn_idx, rollout_answer)
+        hist_ids, prompt_ids = self.split_prompt(conv, turn_idx, history)
+        model = self.pair.load(self.reference_role)
+        logits, cache, _ = self._prefill(model, hist_ids + prompt_ids)
+        _, text = self._greedy(model, logits, cache, len(hist_ids) + len(prompt_ids),
+                               self.max_new_tokens)
+        del cache
+        return scorer(conv, turn_idx, text)
+
+    def _apply_labels(self, recs: list[TurnRecord], benchmark: str,
+                      ref_score: float | None = None) -> list[TurnRecord]:
+        """Fill score_drop / score_reference / is_safe / label_rule once this turn's reference
+        score is known.
+
+        Rebuilt through the model rather than assigned, so the schema's validators run on the
+        labelled record too.
+        """
+        if self.direction == "down" and ref_score is not None:
+            # Every condition, cold included, is judged against the stronger model. Cold's own
+            # drop is then the pure capability cost of being on the smaller model.
+            reference, base = self.reference_slug, ref_score
+        else:
+            cold = next((r for r in recs if r.condition == "cold"), None)
+            reference, base = "cold", (cold.task_score if cold is not None else None)
+
+        out = []
+        for r in recs:
+            is_reference_row = (reference == "cold" and r.condition == "cold")
+            drop = None if is_reference_row else score_drop(base, r.task_score)
+            safe, rule = self.safety.label(benchmark, drop, r.kl_cold_vs_cond,
+                                           is_cold=is_reference_row)
+            out.append(TurnRecord(**{
+                **r.model_dump(),
+                "score_drop": drop,
+                "score_reference": None if drop is None else reference,
+                "is_safe": safe, "label_rule": rule,
+            }))
+        return out
+
+    @torch.no_grad()
+    def _one(self, conv, turn_idx, history, cond, hist_ids, prompt_ids, src_cache, scorer, seed, sha,
+             cold_ids, cold_logp, probe_feats=None, tgt_history_cache=None):
+        H = len(hist_ids)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t_start = time.perf_counter()
+        logits, cache, past_len, (translate_ms, prefill_ms), summary_tokens, prefill_tokens = \
+            self.build_target_cache(cond, hist_ids, prompt_ids, src_cache, conv, turn_idx, history,
+                                    tgt_history_cache=tgt_history_cache)
+        first = int(logits.argmax())                       # the first response token exists here
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        ttft_ms = (time.perf_counter() - t_start) * 1e3
+
+        ids, text = self._greedy(self.pair.tgt, logits, cache, past_len, self.max_new_tokens)
+        assert ids[0] == first
+
+        # Generation appended to `cache`; the teacher-forced KL pass has to start from the prompt
+        # prefix again, so crop back to past_len before re-using it.
+        kl = None
+        forced = (cold_ids or ids)[:self.kl_tokens]
+        cache = crop_cache(cache, past_len)
+        logp = self._forced_logprobs(cache, past_len, logits, forced)
+        if cond == "cold":
+            cold_logp_out, kl = logp, 0.0
+        else:
+            cold_logp_out = cold_logp
+            if cold_logp is not None:
+                n = min(len(forced), cold_logp.shape[0], logp.shape[0])
+                p = cold_logp[:n].exp()
+                kl = float((p * (cold_logp[:n] - logp[:n])).sum(-1).mean())
+                kl = _clamp_kl(kl, cond, conv.conv_id, turn_idx)
+        del cache
+
+        score = scorer(conv, turn_idx, text)
+        rec = TurnRecord(
+            conv_id=conv.conv_id, benchmark=conv.benchmark, turn_idx=turn_idx,
+            task_type=conv.task_type, history_tokens=H,
+            rollout=self.rollout,
+            # the model that produced the history is the one a handoff would come FROM
+            src_model=self.history_model_slug, tgt_model=self.pair.tgt_slug,
+            condition=cond,
+            translator=(self.tr.name if (cond == "translated" or cond.startswith("hybrid_")) else None),
+            ttft_ms=ttft_ms, prefill_ms=prefill_ms, prefill_tokens=prefill_tokens,
+            translate_ms=0.0 if cond in ("cold", "warm") else translate_ms,
+            output=text, task_score=score,
+            kl_cold_vs_cond=kl, nll_ref=None,
+            probe=dict(probe_feats or {}),
+            features={"history_tokens": float(H), "turn_idx": float(turn_idx),
+                      "prompt_tokens": float(len(prompt_ids))},
+            seed=seed, git_sha=sha,
+        )
+        return rec, (ids if cond == "cold" else None), cold_logp_out
+
+
+# ------------------------------------------------------------------------------------------ main
+
+def iter_conversations(benchmarks, split, limit, jsonl_path=None):
+    """Conversations from each configured benchmark, or from one local JSONL file.
+
+    Split filtering is the adapter's job: once splits/<benchmark>.json is committed (2026-11-10)
+    an adapter takes `split` and returns only that split's conv_ids. Until then `--split` is
+    passed through and a None split means "whatever the adapter gives".
+    """
+    sources = [("jsonl", {"path": jsonl_path})] if jsonl_path else [(n, {}) for n in benchmarks]
+    for name, kw in sources:
+        bench = load_benchmark(name, split=split, limit=limit, **kw)
+        for conv in bench:
+            yield conv, bench.scorer
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--config", default="labels_primary")
+    ap.add_argument("--rollout", choices=("src", "tgt"), default="src",
+                    help="which model generates the history. src = escalation trajectory "
+                         "(cold/translated/text/hybrid_N). tgt = the target's own trajectory, "
+                         "which is the only place `warm` and the always-large baseline exist. "
+                         "Run both: the same turn's cold record on each bounds path-dependence.")
+    ap.add_argument("--split", default=None, help="override the config's split")
+    ap.add_argument("--conditions", default=None, help="comma-separated; defaults to the config's")
+    ap.add_argument("--translator", default=None, help="path to a fitted translator directory")
+    ap.add_argument("--shard", default=None, metavar="i/n")
+    ap.add_argument("--limit", type=int, default=None, help="max conversations per benchmark")
+    ap.add_argument("--dry-run", action="store_true", help="5 conversations, short decodes, .dryrun output")
+    ap.add_argument("--jsonl", default=None, help="use the jsonl bench adapter on this file")
+    ap.add_argument("--kl-tokens", type=int, default=64)
+    ap.add_argument("--max-new-tokens", type=int, default=None)
+    ap.add_argument("--no-probe", action="store_true")
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    cfg = load_config(args.config)
+    requested = [c.strip() for c in (args.conditions or ",".join(cfg["conditions"])).split(",") if c.strip()]
+    for c in requested:
+        if not CONDITION_RE.match(c):
+            raise SystemExit(f"invalid condition {c!r}")
+    conditions = conditions_for_rollout(requested, args.rollout)
+    dropped = [c for c in requested if c not in conditions]
+    if dropped:
+        log.info("[config] rollout=%s: dropping %s (not defined on this trajectory; see "
+                 "ROLLOUT_CONDITIONS)", args.rollout, dropped)
+    safety = SafetyThresholds.from_config(cfg)
+    log.info("[config] safety: %s", safety)
+
+    limit = 5 if args.dry_run else args.limit
+    i, n = parse_shard(args.shard)
+    base = Path(args.out) if args.out else cfg.out_path()
+    # one file per rollout per shard; predict/ and route/ glob `labels_primary*.jsonl`
+    base = base.with_suffix(f".{args.rollout}{base.suffix}")
+    if args.dry_run:
+        base = base.with_suffix(".dryrun" + base.suffix)
+    out_path = shard_path(base, i, n)
+
+    seed = int(cfg["seed"])
+    torch.manual_seed(seed)
+    sha = git_sha()
+    meta = run_meta(f"{cfg.name}.yaml", cfg.sha256, seed,
+                    notes=f"rollout={args.rollout}; shard {i}/{n}; conditions {conditions}"
+                          + (" (dry run)" if args.dry_run else ""))
+    done = existing_keys([out_path])
+    log.info("[run] %s | %d records already present | conditions %s", out_path, len(done), conditions)
+
+    src_slug, tgt_slug = resolve_pair(cfg["pair"])
+    pair = ModelPair(src_slug, tgt_slug)
+    tr = None
+    tr_path = args.translator or cfg.get("translator_ckpt")
+    if any(c == "translated" or c.startswith("hybrid_") for c in conditions):
+        if not tr_path or not Path(tr_path).exists():
+            raise SystemExit(f"conditions {conditions} need a fitted translator; {tr_path!r} not found")
+        tr = RidgeTranslator.load(tr_path, device=pair.device).bind(pair)
+        log.info("[run] %s", tr.summary())
+
+    runner = LabelRunner(
+        pair, tr,
+        max_new_tokens=args.max_new_tokens or (64 if args.dry_run else cfg.get_path("decode.max_new_tokens", 512)),
+        kl_tokens=args.kl_tokens,
+        probe_positions=cfg.get_path("probes.positions", 64),
+        max_history_tokens=cfg.get("max_history_tokens"),
+        rollout=args.rollout, safety=safety,
+    )
+
+    n_conv = n_rec = 0
+    with JsonlWriter(out_path, meta) as w:
+        for conv, scorer in iter_conversations(cfg["benchmarks"], args.split, limit, args.jsonl):
+            if shard_of(conv.conv_id, n) != i:
+                continue
+            n_conv += 1
+            history: list[dict] = []
+            for t in range(conv.n_turns):
+                # The rollout model answers first: its answer extends the history either way, and
+                # on a downgrade it is also the reference `score_drop` is measured against.
+                answer = runner.rollout_turn(conv, t, history)
+                if t >= 1:
+                    want = {c for c in conditions
+                            if (conv.benchmark, conv.conv_id, t, c, args.rollout) not in done}
+                    if want:
+                        for rec in runner.run_turn(conv, t, history, conditions, scorer, seed, sha,
+                                                   want, with_probe=not args.no_probe,
+                                                   rollout_answer=answer):
+                            w.write(rec)
+                            n_rec += 1
+                    else:
+                        log.info("[skip] %s turn %d: all conditions present", conv.conv_id, t)
+                history = history + [conv.user_turns[t], {"role": "assistant", "content": answer}]
+            log.info("[run] %s: %d turns, %d records so far", conv.conv_id, conv.n_turns, n_rec)
+    log.info("[done] %d conversations, %d new records -> %s", n_conv, n_rec, out_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

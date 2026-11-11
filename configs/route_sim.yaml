@@ -1,0 +1,16 @@
+# Experiment: offline policy comparison by replaying labelled TurnRecords. No GPU.
+defaults: base
+records: [kvroute/data/records/labels_primary*.jsonl]
+split: test
+objective:
+  # minimise latency subject to holding quality; sweep the tradeoff for the frontier
+  minimise: ttft_ms
+  subject_to: {min_mean_task_score_vs_always_large: 0.98}
+  sweep: {risk_tolerance: [0.0, 0.05, 0.1, 0.2, 0.5]}
+policies:
+  - {name: always_small}
+  - {name: always_large}
+  - {name: always_cold_escalate}
+  - {name: oracle}                                        # upper bound; uses true is_safe
+  - {name: quality_aware, predictor: kvroute/data/predict/both_logistic.json}
+out: kvroute/data/records/route_sim.jsonl

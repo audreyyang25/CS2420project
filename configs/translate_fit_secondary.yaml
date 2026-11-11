@@ -1,0 +1,17 @@
+# Experiment: fit the ridge translator for the secondary pair, llama-3.1-8b -> llama-3-70b.
+# This pair crosses the Llama 3 / 3.1 tokenizer and RoPE-scaling boundary; if the maps fail,
+# set pair: secondary_fallback (llama-3.1-8b -> llama-3.1-70b) and say so in the paper.
+defaults: base
+pair: secondary
+translator: {kind: ridge, k: 8, lambda: 0.01, center: true, strip_rope_k: true, exclude_bos: true}
+fit:
+  split: train
+  max_conversations: 200    # fewer conversations: this pair is for the latency story
+  streaming_moments: true
+# Sharded fit: the source's activations go to disk, then the target is loaded alone, then the
+# ridge is solved with no model resident. See ridge.fit_sharded / estimate_fit_memory.
+fit_mode: sharded
+shard_dir: kvroute/data/shards/{pair}
+tokens_per_shard: 8192
+keep_shards: false
+out: kvroute/data/translators/{pair}_ridge_k{translator.k}   # a directory: ridge.safetensors + ridge.json

@@ -1,0 +1,5 @@
+# Experiment: fix the conversation-level splits. Run once, on 2026-11-10, then never again.
+defaults: base
+fractions: {train: 0.6, dev: 0.2, test: 0.2}
+stratify_by: [task_type]   # keep task families balanced across splits, within a benchmark
+out: splits/{benchmark}.json

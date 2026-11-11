@@ -1,0 +1,17 @@
+# Experiment: fit the ridge translator for the primary pair, llama-3.2-1b -> llama-3.1-8b.
+defaults: base
+pair: primary
+translator:
+  kind: ridge
+  k: 8                 # source layers per target layer, by head-averaged single-source R^2
+  lambda: 0.01
+  center: true
+  strip_rope_k: true
+  exclude_bos: true    # position 0 uses the target's own BOS KV
+fit:
+  split: train
+  max_conversations: null   # null = all
+  max_tokens: 150000        # calibration tokens after stride subsampling
+  streaming_moments: true   # never hold the full KV in memory
+fit_mode: memory        # both models fit beside the statistics for this pair
+out: kvroute/data/translators/{pair}_ridge_k{translator.k}   # a directory: ridge.safetensors + ridge.json

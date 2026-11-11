@@ -1,0 +1,13 @@
+# Experiment: ground truth for the secondary pair (8b -> 70b), fewer conversations.
+defaults: base
+pair: secondary
+translator_ckpt: kvroute/data/translators/secondary_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+kl_tokens: 64              # first N tokens of the cold response, teacher-forced
+max_history_tokens: 32768  # skip turns longer than this rather than OOM mid-run
+splits: [train, dev, test]
+max_conversations_per_benchmark: 100
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_secondary.jsonl

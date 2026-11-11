@@ -1,0 +1,182 @@
+"""Exhibit T1: does KL to the cold reference predict the task-score drop?
+
+The whole routing argument rests on this. If a cheap KL divergence tracks the drop in benchmark
+score that a handoff causes, then predict/ can learn to gate handoffs from signals that cost
+almost nothing. If it does not, KL is the wrong label and the project needs a different one --
+which is a finding, not a failure, and this script is how we would know.
+
+Per benchmark and condition, over turns where both conditions scored:
+
+    kl          = kl_cold_vs_cond of the condition
+    score_drop  = task_score(cold) - task_score(condition)    (same conv_id, same turn_idx)
+    rho         = Spearman correlation between them, with a permutation p-value
+
+Spearman, not Pearson: only the monotone relationship matters, since predict/ thresholds the
+signal rather than calibrating its scale.
+
+    python -m kvroute.labels.validate kvroute/data/records/labels_primary*.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import logging
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+
+from kvroute.provenance import read_jsonl
+
+log = logging.getLogger("kvroute.labels.validate")
+MIN_N = 8   # below this a rank correlation is noise; reported but flagged
+
+
+def spearman(x: np.ndarray, y: np.ndarray) -> float:
+    """Pearson correlation of ranks, average ranks for ties. No scipy needed."""
+    if len(x) < 2:
+        return float("nan")
+    rx, ry = _rank(x), _rank(y)
+    rx = rx - rx.mean()
+    ry = ry - ry.mean()
+    denom = np.sqrt((rx**2).sum() * (ry**2).sum())
+    return float((rx * ry).sum() / denom) if denom > 0 else float("nan")
+
+
+def _rank(a: np.ndarray) -> np.ndarray:
+    order = np.argsort(a, kind="stable")
+    ranks = np.empty(len(a), dtype=float)
+    ranks[order] = np.arange(len(a), dtype=float)
+    # average the ranks of tied values
+    _, inv, counts = np.unique(a, return_inverse=True, return_counts=True)
+    for idx in np.flatnonzero(counts > 1):
+        mask = inv == idx
+        ranks[mask] = ranks[mask].mean()
+    return ranks
+
+
+def perm_pvalue(x: np.ndarray, y: np.ndarray, n_perm: int = 10_000, seed: int = 0) -> float:
+    """Two-sided permutation p-value for Spearman rho. Exact enough and dependency-free."""
+    if len(x) < 3:
+        return float("nan")
+    rho = abs(spearman(x, y))
+    rng = np.random.default_rng(seed)
+    hits = sum(abs(spearman(x, rng.permutation(y))) >= rho - 1e-12 for _ in range(n_perm))
+    return float((hits + 1) / (n_perm + 1))
+
+
+def collect(paths) -> list[dict]:
+    """Pair every non-cold record with its cold counterpart at the same (benchmark, conv, turn)."""
+    # keyed by rollout too: a condition must be judged against the cold record of its OWN
+    # trajectory, never the other one's.
+    by_key: dict[tuple, dict[str, object]] = defaultdict(dict)
+    for p in paths:
+        for rec in read_jsonl(p):
+            by_key[(rec.benchmark, rec.conv_id, rec.turn_idx, rec.rollout)][rec.condition] = rec
+    rows = []
+    for (bench, conv_id, turn, rollout), conds in by_key.items():
+        cold = conds.get("cold")
+        if cold is None:
+            continue
+        for cond, rec in conds.items():
+            if cond == "cold":
+                continue
+            drop = (None if (cold.task_score is None or rec.task_score is None)
+                    else float(cold.task_score) - float(rec.task_score))
+            rows.append({
+                "benchmark": bench, "conv_id": conv_id, "turn_idx": turn, "condition": cond,
+                "rollout": rollout,
+                "kl": rec.kl_cold_vs_cond, "score_drop": drop,
+                "cold_score": cold.task_score, "cond_score": rec.task_score,
+                "ttft_ms": rec.ttft_ms, "cold_ttft_ms": cold.ttft_ms,
+                "history_tokens": rec.history_tokens, "is_safe": rec.is_safe,
+                "label_rule": rec.label_rule, "recorded_score_drop": rec.score_drop,
+            })
+    return rows
+
+
+def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
+    out = []
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in rows:
+        groups[(r["benchmark"], f"{r['condition']}@{r['rollout']}")].append(r)
+        groups[(r["benchmark"], "ALL")].append(r)
+    for (bench, cond), rs in sorted(groups.items()):
+        # rho needs both signals; the KL summary does not, so an unscored benchmark still
+        # reports its KL distribution instead of a column of nan.
+        usable = [r for r in rs if r["kl"] is not None and r["score_drop"] is not None]
+        kl_all = np.array([r["kl"] for r in rs if r["kl"] is not None], dtype=float)
+        kl = np.array([r["kl"] for r in usable], dtype=float)
+        drop = np.array([r["score_drop"] for r in usable], dtype=float)
+        rho = spearman(kl, drop) if len(usable) >= 2 else float("nan")
+        row = {
+            "benchmark": bench, "condition": cond,
+            "n_records": len(rs), "n_scored": len(usable),
+            "spearman_kl_vs_score_drop": rho,
+            "p_permutation": perm_pvalue(kl, drop, n_perm) if len(usable) >= 3 else float("nan"),
+            "n_with_kl": int(len(kl_all)),
+            "mean_kl": float(kl_all.mean()) if len(kl_all) else float("nan"),
+            "median_kl": float(np.median(kl_all)) if len(kl_all) else float("nan"),
+            "p90_kl": float(np.quantile(kl_all, 0.9)) if len(kl_all) else float("nan"),
+            "mean_score_drop": float(drop.mean()) if len(drop) else float("nan"),
+            "frac_turns_score_dropped": float((drop > 0).mean()) if len(drop) else float("nan"),
+            "mean_ttft_speedup_vs_cold": float(np.mean([r["cold_ttft_ms"] / r["ttft_ms"]
+                                                        for r in rs if r["ttft_ms"] > 0])) if rs else float("nan"),
+            "underpowered": len(usable) < MIN_N,
+        }
+        out.append(row)
+    return out
+
+
+def render(summary: list[dict]) -> str:
+    hdr = f"{'benchmark':<14}{'condition':<12}{'n':>6}{'scored':>8}{'rho':>8}{'p':>8}{'mean_KL':>10}{'mean_drop':>11}{'ttft_x':>8}"
+    lines = ["Exhibit T1 -- does KL to cold predict the task-score drop?", "", hdr, "-" * len(hdr)]
+    for r in summary:
+        flag = "  (underpowered)" if r["underpowered"] else ""
+        lines.append(
+            f"{r['benchmark']:<14}{r['condition']:<12}{r['n_records']:>6}{r['n_scored']:>8}"
+            f"{r['spearman_kl_vs_score_drop']:>8.3f}{r['p_permutation']:>8.3f}"
+            f"{r['mean_kl']:>10.4f}{r['mean_score_drop']:>11.4f}"
+            f"{r['mean_ttft_speedup_vs_cold']:>8.2f}{flag}"
+        )
+    unscored = [r for r in summary if r["n_scored"] == 0]
+    if unscored:
+        lines += ["", "Rows with scored=0 have no task_score on either side: the benchmark's scorer "
+                      "returned None, so T1 cannot be computed for them yet."]
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("records", nargs="+", help="TurnRecord JSONL paths or globs")
+    ap.add_argument("--out", default=None, help="write the summary CSV + JSON here (stem)")
+    ap.add_argument("--n-perm", type=int, default=10_000)
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    paths = sorted({p for pat in args.records for p in glob.glob(pat)})
+    if not paths:
+        raise SystemExit(f"no record files matched {args.records}")
+    rows = collect(paths)
+    if not rows:
+        raise SystemExit(f"{len(paths)} file(s) read but no non-cold record had a cold counterpart")
+    summary = summarise(rows, args.n_perm)
+    print(render(summary))
+
+    if args.out:
+        stem = Path(args.out)
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        import csv
+        with stem.with_suffix(".csv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(summary[0]))
+            w.writeheader()
+            w.writerows(summary)
+        stem.with_suffix(".json").write_text(json.dumps(
+            {"exhibit": "T1", "sources": paths, "n_pairs": len(rows), "summary": summary}, indent=2))
+        log.info("wrote %s.csv and %s.json", stem, stem)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

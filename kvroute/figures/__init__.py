@@ -1,0 +1,8 @@
+"""Owner D. One script per paper figure.
+
+Reads TurnRecord JSONL and RunMeta only -- never a model, never the GPU, never a hand-edited
+number. `make figures` regenerates all of them, and each writes its source data alongside the PNG
+so every plotted point is traceable to the records behind it.
+
+Not implemented yet.
+"""

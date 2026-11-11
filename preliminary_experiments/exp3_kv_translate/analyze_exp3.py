@@ -16,7 +16,7 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common import PLOTS, RESULTS, SEED  # noqa: E402
 
 # Signal -> sign so that larger oriented value = predicted worse transfer (fixed a priori, not fitted).

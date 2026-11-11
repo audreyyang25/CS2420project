@@ -1,0 +1,12 @@
+# Data and caches: turn records, KV caches, fitted translators. Never committed.
+kvroute/data/*
+!kvroute/data/.gitkeep
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+.DS_Store

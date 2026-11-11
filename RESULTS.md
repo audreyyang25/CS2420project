@@ -90,7 +90,7 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | 4 | +0.002 ± 0.016 | 0.057 ± 0.007 | 0.847 / 0.698 |
 | **8 (used)** | +0.008 ± 0.014 | **0.049 ± 0.007** | 0.854 / 0.713 |
 
-ΔNLL on the reference text could not separate the k values, because its noise (±0.03) exceeds the differences between them. KL to the cold-prefill distribution does separate them, so k was **selected by KL** (decision recorded; diagnostic in `exp3_kv_translate/diag_ksweep.py`, `results/exp3_ksweep_diag.json`). k = 1 is clearly worse, as expected.
+ΔNLL on the reference text could not separate the k values, because its noise (±0.03) exceeds the differences between them. KL to the cold-prefill distribution does separate them, so k was **selected by KL** (decision recorded; diagnostic in `preliminary_experiments/exp3_kv_translate/diag_ksweep.py`, `results/exp3_ksweep_diag.json`). k = 1 is clearly worse, as expected.
 
 **Quality on 300 held-out test conversations** (ultrachat test_sft, history 256–6k tokens, median 858):
 
@@ -182,6 +182,6 @@ All commands run on the GPU pod. `setup_pod.sh` installs everything (it needs `H
 
 | Step | Command |
 |---|---|
-| Exp 1 | `bash exp1_ttft/run_exp1.sh both`, then `python exp1_ttft/analyze_exp1.py` |
-| Exp 2 | `python exp2_traces/simulate.py` |
-| Exp 3 | `cd exp3_kv_translate && python smoke_checks.py && bash run_full.sh && python analyze_exp3.py` |
+| Exp 1 | `bash preliminary_experiments/exp1_ttft/run_exp1.sh both`, then `python preliminary_experiments/exp1_ttft/analyze_exp1.py` |
+| Exp 2 | `python preliminary_experiments/exp2_traces/simulate.py` |
+| Exp 3 | `cd preliminary_experiments/exp3_kv_translate && python smoke_checks.py && bash run_full.sh && python analyze_exp3.py` |

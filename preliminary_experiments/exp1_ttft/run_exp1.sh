@@ -2,7 +2,7 @@
 # Exp 1: serve one model at a time with vLLM (prefix caching on), benchmark, shut down.
 # Usage: bash exp1_ttft/run_exp1.sh small|large|both [--smoke]
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 source /root/venv/bin/activate
 export HF_HOME=/workspace/hf
 WHICH="${1:-both}"

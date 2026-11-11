@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kvroute"
+version = "0.1.0"
+description = "Quality-aware per-turn LLM routing with KV cache transfer"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "numpy>=1.26",
+    "pandas>=2.2",
+]
+
+[project.optional-dependencies]
+# Local dev (Apple Silicon, no GPU): tests, lint, figures.
+dev = ["pytest>=8.0", "ruff>=0.6", "matplotlib>=3.8", "scikit-learn>=1.5", "scipy>=1.13"]
+# The pod only. torch/vllm are installed there by setup_pod.sh, not pinned here.
+gpu = ["torch", "transformers", "vllm", "datasets", "hf_transfer"]
+
+[tool.setuptools.packages.find]
+include = ["kvroute*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "gpu: requires a CUDA device; skipped locally and in CI",
+    "slow: takes more than a few seconds",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+# The preliminary experiments and the vendored repo are frozen; lint only new code.
+extend-exclude = ["third_party_kvtransfer", "preliminary_experiments", "common.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["kvroute"]

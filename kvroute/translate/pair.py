@@ -1,0 +1,256 @@
+"""Loading a source/target model pair, and the compatibility checks that must happen before any fit.
+
+Two mismatches matter for this project and both are checked here rather than discovered later in a
+bad number:
+
+**Tokenizer.** Translation only means anything if both models saw the *same tokens at the same
+positions*. Llama 3 and Llama 3.1 ship different configs; `assert_same_tokens` re-tokenizes every
+calibration text with both tokenizers and raises on the first disagreement.
+
+**RoPE scaling.** Llama 3.1 uses `rope_scaling: {rope_type: llama3, ...}`; original Llama 3 does
+not. The content-space method is what makes that survivable: keys are un-rotated with the
+*source's* own rotary module and re-rotated with the *target's*, so differing theta or scaling is
+handled exactly (`RopeCodec` reads cos/sin from each model's rotary module instead of re-deriving
+frequencies). `compat_report()` records the mismatch so it can be stated in the paper, and
+`warn_rope_mismatch()` prints it once.
+
+**Matched-KV.** Heo et al. only validate pairs with the same KV-head count and per-head dim. Our
+primary pair is NOT one of those -- see `MATCHED_KV_NOTE`.
+"""
+from __future__ import annotations
+
+import sys
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "third_party_kvtransfer" / "src"))
+
+from kvtransfer.hf import (  # noqa: E402
+    ModelSpec,
+    cache_layer,
+    load_model,
+    load_tokenizer,
+    model_spec,
+    tokenizer_compatibility,
+)
+from kvtransfer.rope import RopeCodec  # noqa: E402
+
+from kvroute.schema import MODEL_PAIRS, MODEL_SLUGS  # noqa: E402
+
+MATCHED_KV_NOTE = """\
+llama-3.2-1b -> llama-3.1-8b is NOT a matched-KV pair: head_dim 64 vs 128 (KV heads are 8 on both).
+Heo et al. only validate matched-KV pairs, and our own Exp 3a used llama-3.2-3b -> llama-3.1-8b,
+which IS matched (8 x 128 both sides). Consequences:
+
+  * No head-to-head map exists. Each target head is regressed on the source layer's FULL width
+    (k * n_kv_s * d_h_s features), which is the only well-defined per-head fit when the geometries
+    differ. `RidgeTranslator` does this for every pair, so the primary and secondary pairs are
+    fitted by identical code.
+  * The Exp 3a quality numbers do NOT transfer to this pair. Re-establish them before trusting the
+    15%-of-cold sanity threshold here.
+  * llama-3.2-3b -> llama-3.1-8b remains available as the matched-KV control; prefer it when a
+    result needs to be comparable with Exp 3a or with the paper.
+"""
+
+
+@dataclass
+class CompatReport:
+    """Everything about a pair that a result needs to be interpreted against."""
+
+    src: dict
+    tgt: dict
+    matched_kv: bool
+    tokenizer: str              # "identical" | "compatible" | "incompatible"
+    rope_mismatch: bool
+    notes: list[str]
+
+    def to_dict(self) -> dict:
+        return {
+            "src": self.src, "tgt": self.tgt, "matched_kv": self.matched_kv,
+            "tokenizer": self.tokenizer, "rope_mismatch": self.rope_mismatch, "notes": self.notes,
+        }
+
+
+def _spec_dict(model, slug: str) -> dict:
+    spec = model_spec(model, slug)
+    cfg = model.config
+    text_cfg = getattr(cfg, "text_config", None) or cfg
+    return {
+        **spec.to_dict(),
+        "hf_id": MODEL_SLUGS.get(slug, slug),
+        "n_attention_heads": int(getattr(text_cfg, "num_attention_heads", 0)),
+        "hidden_size": int(getattr(text_cfg, "hidden_size", 0)),
+        "rope_scaling": getattr(text_cfg, "rope_scaling", None)
+        or getattr(text_cfg, "rope_parameters", None),
+        "dtype": str(next(model.parameters()).dtype),
+    }
+
+
+def resolve_pair(pair: str) -> tuple[str, str]:
+    """'primary' -> ('llama-3.2-1b', 'llama-3.1-8b'); also accepts 'src_slug->tgt_slug'."""
+    if pair in MODEL_PAIRS:
+        return MODEL_PAIRS[pair]
+    if "->" in pair:
+        src, tgt = (s.strip() for s in pair.split("->", 1))
+        for s in (src, tgt):
+            if s not in MODEL_SLUGS:
+                raise ValueError(f"unknown model slug {s!r}; add it to schema.MODEL_SLUGS first")
+        return src, tgt
+    raise ValueError(f"unknown pair {pair!r}; expected one of {sorted(MODEL_PAIRS)} or 'src->tgt'")
+
+
+class ModelPair:
+    """Source and target, their tokenizers, their RoPE codecs, and the compatibility report.
+
+    `load_models=False` builds tokenizers and the report only, which is what the sharded fit wants
+    between its two passes: it loads one model at a time so a 70B never shares the GPU with
+    the other model or with the moment statistics.
+    """
+
+    def __init__(self, src_slug: str, tgt_slug: str, device=None, dtype=None, load_models: bool = True,
+                 device_map: str | None = None):
+        self.src_slug, self.tgt_slug = src_slug, tgt_slug
+        self.src_id, self.tgt_id = MODEL_SLUGS[src_slug], MODEL_SLUGS[tgt_slug]
+        self.device = torch.device(
+            device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
+        )
+        self.dtype = dtype
+        self.device_map = device_map
+        self.tok = load_tokenizer(self.tgt_id)          # the target's tokenizer is the reference
+        self.tok_src = load_tokenizer(self.src_id)
+        self.src = self.tgt = None
+        self.src_codec = self.tgt_codec = None
+        if load_models:
+            self.load("src")
+            self.load("tgt")
+
+    # ---- model residency ---------------------------------------------------------------------
+
+    def load(self, role: str):
+        """Load one side. Idempotent. Use with `unload` to keep peak memory to one model."""
+        model_id = self.src_id if role == "src" else self.tgt_id
+        if getattr(self, role) is None:
+            model = load_model(model_id, device=self.device, dtype=self.dtype, device_map=self.device_map)
+            setattr(self, role, model)
+            setattr(self, f"{role}_codec", RopeCodec.from_model(model))
+        return getattr(self, role)
+
+    def unload(self, role: str) -> None:
+        setattr(self, role, None)
+        setattr(self, f"{role}_codec", None)
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    def spec(self, role: str) -> ModelSpec:
+        model = self.load(role)
+        return model_spec(model, self.src_slug if role == "src" else self.tgt_slug)
+
+    @property
+    def n_layers(self) -> tuple[int, int]:
+        return self.spec("src").n_layers, self.spec("tgt").n_layers
+
+    # ---- tokens ------------------------------------------------------------------------------
+
+    def encode(self, text_or_messages, max_len: int | None = None) -> list[int]:
+        """Tokenize a raw string or a chat message list with the target tokenizer."""
+        if isinstance(text_or_messages, str):
+            ids = self.tok(text_or_messages)["input_ids"]
+        else:
+            ids = self.tok.apply_chat_template(text_or_messages, add_generation_prompt=False)
+        return ids[:max_len] if max_len else ids
+
+    def assert_same_tokens(self, texts, max_len: int | None = None) -> str:
+        """Both tokenizers must produce identical ids on every calibration text.
+
+        This is the assertion the plan asks for. A pair that fails it cannot be translated at all:
+        the two caches would not describe the same positions, so the ridge would be fitted across
+        misaligned tokens and every downstream number would be meaningless.
+        """
+        for i, t in enumerate(texts):
+            a = self.encode(t, max_len)
+            b = (self.tok_src(t)["input_ids"] if isinstance(t, str)
+                 else self.tok_src.apply_chat_template(t, add_generation_prompt=False))[:max_len or None]
+            if list(a) != list(b):
+                where = next((j for j, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                raise AssertionError(
+                    f"{self.src_slug} and {self.tgt_slug} tokenize calibration text {i} differently "
+                    f"(first difference at position {where}: {a[where:where + 4]} vs {b[where:where + 4]}; "
+                    f"lengths {len(a)} vs {len(b)}). Translation requires identical tokens at identical "
+                    f"positions. Llama 3 and Llama 3.1 are the usual cause -- check the pair before "
+                    f"changing anything else."
+                )
+        return tokenizer_compatibility(self.tok_src, self.tok)
+
+    # ---- compatibility -----------------------------------------------------------------------
+
+    def compat_report(self) -> CompatReport:
+        src, tgt = _spec_dict(self.load("src"), self.src_slug), _spec_dict(self.load("tgt"), self.tgt_slug)
+        matched = (src["n_kv"], src["head_dim"]) == (tgt["n_kv"], tgt["head_dim"])
+        rope_mismatch = (
+            src["rope_theta"] != tgt["rope_theta"]
+            or bool(src["rope_scaling"]) != bool(tgt["rope_scaling"])
+            or src["attention_scaling"] != tgt["attention_scaling"]
+        )
+        notes = []
+        if not matched:
+            notes.append(
+                f"not a matched-KV pair: n_kv {src['n_kv']} vs {tgt['n_kv']}, head_dim "
+                f"{src['head_dim']} vs {tgt['head_dim']}. Each target head is regressed on the full "
+                f"source width; Heo et al. and our Exp 3a numbers do not transfer. See MATCHED_KV_NOTE."
+            )
+        if rope_mismatch:
+            notes.append(
+                f"RoPE differs (theta {src['rope_theta']} vs {tgt['rope_theta']}, scaling "
+                f"{src['rope_scaling']} vs {tgt['rope_scaling']}, attention_scaling "
+                f"{src['attention_scaling']} vs {tgt['attention_scaling']}). Handled exactly by the "
+                f"content-space map (strip with the source's rotary module, re-apply with the "
+                f"target's), but it must be stated wherever this pair's numbers appear."
+            )
+        return CompatReport(src, tgt, matched, tokenizer_compatibility(self.tok_src, self.tok),
+                            rope_mismatch, notes)
+
+    def warn_rope_mismatch(self) -> CompatReport:
+        rep = self.compat_report()
+        for n in rep.notes:
+            warnings.warn(f"[{self.src_slug} -> {self.tgt_slug}] {n}", stacklevel=2)
+        if rep.tokenizer != "identical":
+            warnings.warn(
+                f"[{self.src_slug} -> {self.tgt_slug}] tokenizers are {rep.tokenizer!r}, not identical; "
+                f"assert_same_tokens() still has to pass on the real calibration texts",
+                stacklevel=2,
+            )
+        return rep
+
+    # ---- caches ------------------------------------------------------------------------------
+
+    @torch.no_grad()
+    def content_kv(self, role: str, ids: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Run one model on ids [1, T]; return per-layer (K_content, V) as [T, width] fp32.
+
+        Keys are RoPE-stripped so the fit happens in content space (Heo et al. Sec. 3.3).
+        """
+        model = self.load(role)
+        codec = self.src_codec if role == "src" else self.tgt_codec
+        n_layers = model.config.num_hidden_layers
+        out = model(input_ids=ids.to(self.device), use_cache=True, logits_to_keep=1)
+        pos = torch.arange(ids.shape[1], device=self.device)
+        feats = []
+        for l in range(n_layers):
+            k, v = cache_layer(out.past_key_values, l)
+            feats.append((_flatten(codec.strip(k.float(), pos)), _flatten(v.float())))
+        del out
+        return feats
+
+
+def _flatten(t: torch.Tensor) -> torch.Tensor:
+    """[1, n_kv, T, d] -> [T, n_kv * d] fp32."""
+    return t[0].permute(1, 0, 2).reshape(t.shape[2], -1).float()
+
+
+def unflatten(x: torch.Tensor, n_kv: int) -> torch.Tensor:
+    """[T, n_kv * d] -> [1, n_kv, T, d]."""
+    return x.reshape(x.shape[0], n_kv, -1).permute(1, 0, 2).unsqueeze(0)

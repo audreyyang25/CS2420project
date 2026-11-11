@@ -1,0 +1,14 @@
+# Experiment: per-turn safety predictor. Fit on train, select on dev, report once on test.
+defaults: base
+records: [kvroute/data/records/labels_primary*.jsonl]   # glob: one file per --shard
+target: is_safe
+feature_sets:
+  cheap: [history_tokens, turn_idx]           # no model forward needed
+  probe: [probe.rel_l2_64, probe.cos_64]      # one short forward on the translated cache
+  both: [history_tokens, turn_idx, probe.rel_l2_64, probe.cos_64]
+models:
+  - {kind: logistic, C: [0.01, 0.1, 1.0, 10.0]}
+  - {kind: gbdt, max_depth: [2, 3], n_estimators: [100, 300]}
+metrics: [auroc, auprc, accuracy_at_operating_point]
+group_by: conv_id    # no conversation may straddle a CV fold
+out: kvroute/data/predict/{feature_set}_{model.kind}.json

@@ -1,0 +1,13 @@
+# Experiment: ground truth for the primary pair. Runs every condition on every turn and writes
+# TurnRecord JSONL. The only stage that measures quality.
+defaults: base
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+kl_tokens: 64              # first N tokens of the cold response, teacher-forced
+max_history_tokens: 32768  # skip turns longer than this rather than OOM mid-run
+splits: [train, dev, test]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}        # rel_l2_64, cos_64
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_primary.jsonl

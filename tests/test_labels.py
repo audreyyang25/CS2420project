@@ -1,0 +1,566 @@
+"""labels/: sharding, resume, the KL reference, and exhibit T1's statistics.
+
+The end-to-end test runs the real `LabelRunner` on tiny models, so the conditions, the timings,
+the teacher-forced KL and the record validation are all exercised without a GPU.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from conftest import StubTokenizer, needs_torch, tiny_llama
+from kvroute.labels.validate import collect, perm_pvalue, spearman, summarise
+from kvroute.schema import TurnRecord
+
+# ------------------------------------------------------------------- sharding and resume (no torch)
+
+
+def test_shard_of_is_stable_across_processes():
+    import subprocess
+    import sys
+    from kvroute.labels.run import shard_of
+    code = ("import sys; sys.path.insert(0, '.');"
+            "from kvroute.labels.run import shard_of; print(shard_of('bfcl_mt_0042', 4))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=str(__import__('pathlib').Path(__file__).resolve().parents[1]))
+    assert int(out.stdout.strip()) == shard_of("bfcl_mt_0042", 4), "crc32, not salted hash()"
+
+
+def test_shards_partition_the_conversations():
+    from kvroute.labels.run import shard_of
+    ids = [f"conv_{i:04d}" for i in range(500)]
+    for n in (1, 3, 4, 8):
+        buckets = [[] for _ in range(n)]
+        for c in ids:
+            buckets[shard_of(c, n)].append(c)
+        assert sum(len(b) for b in buckets) == len(ids)
+        assert len({c for b in buckets for c in b}) == len(ids), "no conversation in two shards"
+
+
+@pytest.mark.parametrize(("spec", "want"), [(None, (0, 1)), ("0/1", (0, 1)), ("2/4", (2, 4))])
+def test_parse_shard(spec, want):
+    from kvroute.labels.run import parse_shard
+    assert parse_shard(spec) == want
+
+
+@pytest.mark.parametrize("spec", ["4/4", "5/2", "-1/3"])
+def test_parse_shard_rejects_out_of_range(spec):
+    from kvroute.labels.run import parse_shard
+    with pytest.raises(ValueError):
+        parse_shard(spec)
+
+
+def test_shard_path_naming(tmp_path):
+    from kvroute.labels.run import shard_path
+    base = tmp_path / "labels_primary.jsonl"
+    assert shard_path(base, 0, 1) == base
+    assert shard_path(base, 2, 4).name == "labels_primary.shard2of4.jsonl"
+
+
+def _rec(**kw):
+    base = dict(conv_id="c1", benchmark="b", turn_idx=1, task_type="chat", history_tokens=100,
+                src_model="llama-3.2-1b", tgt_model="llama-3.1-8b", condition="cold",
+                translator=None, ttft_ms=10.0, prefill_ms=9.0, translate_ms=0.0,
+                seed=0, git_sha="abc")
+    base.update(kw)
+    return TurnRecord(**base)
+
+
+def test_resume_skips_written_records(tmp_path):
+    from kvroute.provenance import JsonlWriter, existing_keys, run_meta
+    p = tmp_path / "r.jsonl"
+    meta = run_meta("labels_primary.yaml", "0" * 64, 0)
+    with JsonlWriter(p, meta) as w:
+        w.write(_rec(condition="cold", kl_cold_vs_cond=0.0))
+        w.write(_rec(condition="translated", translator="ridge_k8", translate_ms=3.0,
+                     kl_cold_vs_cond=0.01))
+    done = existing_keys([p])
+    assert ("b", "c1", 1, "cold", "src") in done
+    assert ("b", "c1", 1, "translated", "src") in done
+    assert ("b", "c1", 1, "text", "src") not in done
+    assert ("b", "c1", 1, "cold", "tgt") not in done, "the tgt rollout is a separate record"
+
+
+def test_writer_appends_and_keeps_one_meta_header(tmp_path):
+    from kvroute.provenance import JsonlWriter, read_jsonl, read_meta, run_meta
+    p = tmp_path / "r.jsonl"
+    with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+        w.write(_rec())
+    with JsonlWriter(p, run_meta("c.yaml", "1" * 64, 0)) as w:
+        w.write(_rec(turn_idx=2))
+    lines = [json.loads(x) for x in p.read_text().splitlines()]
+    assert sum("_meta" in x for x in lines) == 1, "a resumed run must not add a second header"
+    assert len(list(read_jsonl(p))) == 2
+    assert read_meta(p).config_sha256 == "0" * 64
+
+
+def test_truncated_tail_does_not_break_resume(tmp_path):
+    from kvroute.provenance import JsonlWriter, existing_keys, run_meta
+    p = tmp_path / "r.jsonl"
+    with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+        w.write(_rec(condition="cold", kl_cold_vs_cond=0.0))
+    with p.open("a") as fh:
+        fh.write('{"conv_id": "c2", "benchm')      # killed mid-write
+    assert ("b", "c1", 1, "cold", "src") in existing_keys([p])
+
+
+# ----------------------------------------------------------------------------- the bench contract
+
+def test_jsonl_adapter_round_trip(tmp_path):
+    from kvroute.bench.base import Conversation, load_benchmark, write_jsonl_conversations
+    convs = [Conversation(conv_id=f"c{i}", benchmark="jsonl", task_type="chat",
+                          user_turns=["hi", "more"], reference=["a", "b"]) for i in range(3)]
+    p = write_jsonl_conversations(tmp_path / "c.jsonl", convs)
+    got = load_benchmark("jsonl", path=p, limit=2)
+    assert len(got) == 2 and got.conversations[0].n_turns == 2
+    assert got.scorer(got.conversations[0], 0, "anything") is None
+
+
+def test_real_adapters_say_they_are_unimplemented():
+    from kvroute.bench.base import load_benchmark
+    for name in ("bfcl_v4_mt", "tau2", "mrcr"):
+        with pytest.raises(NotImplementedError, match="owner D"):
+            load_benchmark(name)
+
+
+def test_reference_length_is_validated():
+    from kvroute.bench.base import Conversation
+    with pytest.raises(ValueError, match="references for"):
+        Conversation(conv_id="c", benchmark="b", task_type="t",
+                     user_turns=["a", "b"], reference=["only one"])
+
+
+# -------------------------------------------------------------------------------- exhibit T1 math
+
+def test_spearman_matches_known_values():
+    import numpy as np
+    assert spearman(np.array([1., 2, 3, 4]), np.array([1., 2, 3, 4])) == pytest.approx(1.0)
+    assert spearman(np.array([1., 2, 3, 4]), np.array([4., 3, 2, 1])) == pytest.approx(-1.0)
+    # monotone but not linear: Spearman sees 1.0 where Pearson would not
+    assert spearman(np.array([1., 2, 3, 4]), np.array([1., 4, 9, 16])) == pytest.approx(1.0)
+
+
+def test_spearman_handles_ties():
+    import numpy as np
+    r = spearman(np.array([1., 1, 2, 2]), np.array([1., 1, 2, 2]))
+    assert r == pytest.approx(1.0)
+
+
+def test_spearman_against_scipy_if_available():
+    import numpy as np
+    scipy_stats = pytest.importorskip("scipy.stats")
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        x, y = rng.normal(size=30), rng.normal(size=30)
+        assert spearman(x, y) == pytest.approx(scipy_stats.spearmanr(x, y).statistic, abs=1e-9)
+
+
+def test_perm_pvalue_is_small_for_a_real_correlation():
+    import numpy as np
+    x = np.arange(30.0)
+    y = x + np.random.default_rng(0).normal(scale=0.5, size=30)
+    assert perm_pvalue(x, y, n_perm=2000) < 0.01
+
+
+def test_collect_pairs_conditions_with_their_cold_reference(tmp_path):
+    from kvroute.provenance import JsonlWriter, run_meta
+    p = tmp_path / "r.jsonl"
+    with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+        for t in (1, 2):
+            w.write(_rec(turn_idx=t, condition="cold", task_score=1.0, kl_cold_vs_cond=0.0,
+                         ttft_ms=100.0))
+            w.write(_rec(turn_idx=t, condition="translated", translator="ridge_k8", translate_ms=3.0,
+                         task_score=0.5 if t == 1 else 1.0, kl_cold_vs_cond=0.2 if t == 1 else 0.01,
+                         ttft_ms=20.0))
+    rows = collect([p])
+    assert len(rows) == 2
+    by_turn = {r["turn_idx"]: r for r in rows}
+    assert by_turn[1]["score_drop"] == pytest.approx(0.5)
+    assert by_turn[2]["score_drop"] == pytest.approx(0.0)
+    # summarise groups by condition@rollout, so a trajectory's rows are never mixed
+    s = {(r["benchmark"], r["condition"]): r for r in summarise(rows, n_perm=200)}
+    assert s[("b", "translated@src")]["n_scored"] == 2
+    assert s[("b", "translated@src")]["mean_ttft_speedup_vs_cold"] == pytest.approx(5.0)
+    assert s[("b", "translated@src")]["underpowered"] is True
+    assert all(r["rollout"] == "src" for r in rows)
+
+
+def test_unscored_records_are_not_counted_as_zero_drop(tmp_path):
+    from kvroute.provenance import JsonlWriter, run_meta
+    p = tmp_path / "r.jsonl"
+    with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+        w.write(_rec(condition="cold", task_score=None, kl_cold_vs_cond=0.0))
+        w.write(_rec(condition="translated", translator="ridge_k8", task_score=None,
+                     kl_cold_vs_cond=0.3))
+    rows = collect([p])
+    assert rows[0]["score_drop"] is None
+    assert summarise(rows, n_perm=10)[0]["n_scored"] == 0
+
+
+# ------------------------------------------------------------------------------------ end to end
+
+def StubPair():
+    """A ModelPair over tiny models, labelled with real slugs so TurnRecord validation applies.
+
+    Subclasses the real `_AdHocPair` rather than re-implementing it, so the test exercises the
+    production tokenisation and KV-capture paths.
+    """
+    from kvroute.translate.ridge import _AdHocPair
+    pair = _AdHocPair(
+        tiny_llama(hidden=32, heads=4, kv_heads=2, layers=2, head_dim=8, seed=0),
+        tiny_llama(hidden=64, heads=4, kv_heads=2, layers=3, head_dim=16, seed=1),
+        StubTokenizer(), StubTokenizer(),
+    )
+    pair.src_slug, pair.tgt_slug = "llama-3.2-1b", "llama-3.1-8b"
+    return pair
+
+
+@pytest.fixture
+def runner_and_conv(calib_texts):
+    import torch
+
+    from kvroute.bench.base import Conversation, no_scorer
+    from kvroute.labels.run import LabelRunner
+    from kvroute.translate.ridge import fit
+    pair = StubPair()
+    tr = fit(pair.src, pair.tgt, calib_texts, k_src_layers=1, lam=0.01, pair=pair, stride=1,
+             max_len=64, progress=False, stats_device=torch.device("cpu"))
+    tr.bind(pair, use_tgt_bos=False)
+    runner = LabelRunner(pair, tr, max_new_tokens=6, kl_tokens=4, max_summary_tokens=6,
+                         probe_positions=4)
+    conv = Conversation(conv_id="c1", benchmark="stub", task_type="chat",
+                        user_turns=[{"role": "user", "content": "first question here"},
+                                    {"role": "user", "content": "second question here"}])
+    return runner, conv, no_scorer
+
+
+@needs_torch
+def test_run_turn_produces_a_valid_record_per_condition(runner_and_conv):
+    runner, conv, scorer = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    conditions = ["cold", "translated", "text", "hybrid_4"]
+    recs = runner.run_turn(conv, 1, history, conditions, scorer, seed=0, sha="abc",
+                           want=set(conditions))
+    got = {r.condition: r for r in recs}
+    assert set(got) == set(conditions), f"missing {set(conditions) - set(got)}"
+
+    for r in recs:
+        assert r.ttft_ms > 0
+        assert r.turn_idx == 1 and r.history_tokens > 0
+        assert r.output is not None
+        assert r.features["history_tokens"] == r.history_tokens
+
+    assert got["cold"].kl_cold_vs_cond == 0.0, "cold is the reference"
+    assert got["cold"].translate_ms == 0.0 and got["cold"].translator is None
+    assert got["translated"].translator == runner.tr.name
+    assert got["translated"].translate_ms > 0, "translation time must be recorded"
+    assert got["hybrid_4"].translator == runner.tr.name
+    assert got["text"].translator is None and got["text"].translate_ms > 0, "summariser time"
+    for cond in ("translated", "text", "hybrid_4"):
+        assert got[cond].kl_cold_vs_cond is not None and got[cond].kl_cold_vs_cond >= 0
+
+
+@needs_torch
+def test_probes_are_recorded_for_translating_conditions(runner_and_conv):
+    runner, conv, scorer = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "translated"], scorer, 0, "abc",
+                            want={"cold", "translated"})}
+    probe = recs["translated"].probe
+    assert set(probe) == {"rel_l2_4", "cos_4"}
+    assert probe["rel_l2_4"] >= 0 and -1.0 <= probe["cos_4"] <= 1.0
+
+
+@needs_torch
+def test_want_subset_limits_what_is_returned(runner_and_conv):
+    """Resume path: cold is always computed because KL needs it, but only wanted records come back."""
+    runner, conv, scorer = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer"}]
+    recs = runner.run_turn(conv, 1, history, ["cold", "translated"], scorer, 0, "abc",
+                           want={"translated"})
+    assert [r.condition for r in recs] == ["translated"]
+    assert recs[0].kl_cold_vs_cond is not None, "KL still measured against a recomputed cold"
+
+
+@needs_torch
+def test_non_prefix_stable_template_is_rejected(runner_and_conv):
+    from kvroute.bench.base import Conversation
+    runner, _, _ = runner_and_conv
+
+    class Unstable(StubTokenizer):
+        calls = 0
+
+        def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=True, **kw):
+            Unstable.calls += 1
+            ids = super().apply_chat_template(messages, add_generation_prompt, tokenize, **kw)
+            return ids[1:] if add_generation_prompt else ids
+
+    runner.pair.tok = Unstable()
+    conv = Conversation(conv_id="c", benchmark="b", task_type="t", user_turns=["one", "two"])
+    with pytest.raises(RuntimeError, match="not prefix-stable"):
+        runner.split_prompt(conv, 1, [conv.user_turns[0], {"role": "assistant", "content": "x"}])
+
+
+# ----------------------------------------------------------------- rollouts, warm, and is_safe
+
+def test_conditions_for_rollout():
+    from kvroute.labels.run import conditions_for_rollout
+    asked = ["warm", "cold", "translated", "text", "hybrid_64", "hybrid_256"]
+    src = conditions_for_rollout(asked, "src")
+    assert src[0] == "cold", "cold is always first: it is the reference"
+    assert "warm" not in src, "the target never held a source-generated history"
+    assert {"translated", "text", "hybrid_64", "hybrid_256"} <= set(src)
+
+    tgt = conditions_for_rollout(asked, "tgt")
+    assert set(tgt) == {"cold", "warm"}, "translating from the target into itself is the identity"
+
+
+def test_cold_is_added_even_if_not_requested():
+    from kvroute.labels.run import conditions_for_rollout
+    assert conditions_for_rollout(["translated"], "src")[0] == "cold"
+
+
+@pytest.mark.parametrize(("drop", "kl", "want"), [
+    (0.0, 0.01, True),      # no score loss, small divergence
+    (1.0, 0.01, False),     # lost the turn
+    (0.0, 0.90, False),     # score held but the distribution moved a lot
+])
+def test_safety_rule(drop, kl, want):
+    from kvroute.labels.safety import SafetyThresholds
+    t = SafetyThresholds(max_kl=0.05, max_score_drop=0.0)
+    safe, rule = t.label("b", drop, kl)
+    assert safe is want and "score_drop" in rule and "kl" in rule
+
+
+def test_safety_falls_back_to_kl_when_unscored_and_says_so():
+    from kvroute.labels.safety import SafetyThresholds
+    t = SafetyThresholds(max_kl=0.05, max_score_drop=0.0)
+    safe, rule = t.label("b", None, 0.01)
+    assert safe is True and rule == "kl<=0.05 (no task_score)"
+    assert t.label("b", None, None) == (None, None), "nothing to judge -> no label"
+
+
+def test_safety_per_benchmark_override():
+    from kvroute.labels.safety import SafetyThresholds
+    t = SafetyThresholds(max_kl=0.05, max_score_drop=0.0,
+                         per_benchmark={"mrcr": {"max_score_drop": 0.1}})
+    assert t.label("mrcr", 0.05, 0.01)[0] is True
+    assert t.label("bfcl_v4_mt", 0.05, 0.01)[0] is False
+
+
+@needs_torch
+def test_tgt_rollout_records_warm(runner_and_conv):
+    """warm only exists when the target generated the history, and it must prefill the prompt
+    only -- acquiring the history cache is not part of its cost."""
+    runner, conv, scorer = runner_and_conv
+    runner.rollout = "tgt"
+    runner.rollout_role = "tgt"
+    runner.history_model_slug = runner.pair.tgt_slug
+
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the target"}]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "warm"], scorer, 0, "abc",
+                            want={"cold", "warm"}, with_probe=False)}
+    assert set(recs) == {"cold", "warm"}
+    warm, cold = recs["warm"], recs["cold"]
+    assert warm.rollout == "tgt" and warm.src_model == warm.tgt_model
+    assert warm.translate_ms == 0.0
+    assert warm.prefill_tokens < cold.prefill_tokens, "warm prefills the prompt, cold the history too"
+    assert warm.prefill_ms > 0, "warm still prefills this turn's prompt"
+    assert cold.prefill_tokens == warm.prefill_tokens + cold.history_tokens
+
+
+@needs_torch
+def test_rollout_is_recorded_and_keys_do_not_collide(runner_and_conv):
+    runner, conv, scorer = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer"}]
+    src_rec = runner.run_turn(conv, 1, history, ["cold"], scorer, 0, "abc", want={"cold"},
+                              with_probe=False)[0]
+    runner.rollout, runner.rollout_role = "tgt", "tgt"
+    runner.history_model_slug = runner.pair.tgt_slug
+    tgt_rec = runner.run_turn(conv, 1, history, ["cold"], scorer, 0, "abc", want={"cold"},
+                              with_probe=False)[0]
+    assert src_rec.rollout == "src" and tgt_rec.rollout == "tgt"
+    assert src_rec.key != tgt_rec.key
+    assert src_rec.src_model == "llama-3.2-1b" and tgt_rec.src_model == "llama-3.1-8b"
+
+
+@needs_torch
+def test_labels_are_written_with_their_rule(runner_and_conv):
+    runner, conv, scorer = runner_and_conv
+    from kvroute.labels.safety import COLD_RULE, SafetyThresholds
+    runner.safety = SafetyThresholds(max_kl=10.0, max_score_drop=0.0)
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer"}]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "translated"], scorer, 0, "abc",
+                            want={"cold", "translated"}, with_probe=False)}
+    assert recs["cold"].is_safe is True and recs["cold"].label_rule == COLD_RULE
+    assert recs["cold"].score_drop is None, "cold is the reference, not a drop from itself"
+    # the stub benchmark scores nothing, so the label must come from KL and say so
+    assert recs["translated"].label_rule == "kl<=10.0 (no task_score)"
+    assert recs["translated"].is_safe is True
+    assert recs["translated"].score_drop is None
+
+
+@needs_torch
+def test_score_drop_uses_the_cold_score_of_the_same_turn(runner_and_conv):
+    """With a real scorer, score_drop must be cold_score - cond_score, and is_safe must use it."""
+    runner, conv, _ = runner_and_conv
+    from kvroute.labels.safety import SafetyThresholds
+    runner.safety = SafetyThresholds(max_kl=10.0, max_score_drop=0.0)
+
+    def scorer(c, t, output):
+        return 1.0 if "cold" not in getattr(scorer, "seen", "") else 0.0
+
+    calls = {"n": 0}
+
+    def alternating(c, t, output):
+        calls["n"] += 1
+        return 1.0 if calls["n"] == 1 else 0.25     # cold scores first
+
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer"}]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "translated"], alternating, 0, "abc",
+                            want={"cold", "translated"}, with_probe=False)}
+    assert recs["cold"].task_score == 1.0
+    assert recs["translated"].task_score == 0.25
+    assert recs["translated"].score_drop == pytest.approx(0.75)
+    assert recs["translated"].is_safe is False, "0.75 of score lost is not safe"
+    assert recs["translated"].label_rule == "score_drop<=0.0 and kl<=10.0"
+
+
+def test_kl_float_error_is_clamped_but_real_negatives_raise():
+    """`warm` reliably produces a KL of about -1e-9: its KV for the history is numerically
+    identical to cold's. That is float error. A genuinely negative KL is misalignment."""
+    from kvroute.labels.run import KL_FLOOR_TOL, _clamp_kl
+    assert _clamp_kl(0.5, "translated", "c", 1) == 0.5
+    assert _clamp_kl(-9.19e-09, "warm", "c", 1) == 0.0
+    assert _clamp_kl(-KL_FLOOR_TOL / 2, "warm", "c", 1) == 0.0
+    with pytest.raises(RuntimeError, match="negative beyond float error"):
+        _clamp_kl(-0.4, "translated", "c", 1)
+
+
+@needs_torch
+def test_warm_matches_cold_quality(runner_and_conv):
+    """The design claim behind `warm`: a prefix cache is exactly correct, so warm loses nothing.
+    Its KL to cold must be ~0 while a translated cache's is not."""
+    runner, conv, scorer = runner_and_conv
+    runner.rollout, runner.rollout_role = "tgt", "tgt"
+    runner.history_model_slug = runner.pair.tgt_slug
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the target"}]
+    warm = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "warm"], scorer, 0, "abc",
+                            want={"cold", "warm"}, with_probe=False)}["warm"]
+    assert warm.kl_cold_vs_cond == pytest.approx(0.0, abs=1e-5)
+    assert warm.output is not None
+
+
+# --------------------------------------------------------------- resume_N and bidirectional
+
+def test_resume_prefix_len():
+    from kvroute.labels.run import _resume_prefix_len
+    assert _resume_prefix_len(1000, 256) == 744
+    with pytest.raises(RuntimeError, match="just 'cold'"):
+        _resume_prefix_len(100, 256)      # nothing would stay cached
+
+
+def test_resume_is_offered_only_on_the_tgt_rollout():
+    from kvroute.labels.run import conditions_for_rollout
+    asked = ["warm", "cold", "translated", "hybrid_64", "resume_256"]
+    assert "resume_256" not in conditions_for_rollout(asked, "src")
+    assert "resume_256" in conditions_for_rollout(asked, "tgt")
+    assert "hybrid_64" not in conditions_for_rollout(asked, "tgt")
+
+
+@needs_torch
+def test_resume_costs_less_than_cold_and_loses_nothing(runner_and_conv):
+    """The design claim for resume_N: a retained prefix is exactly correct, so quality equals
+    cold's while only the gap is prefilled."""
+    runner, conv, scorer = runner_and_conv
+    runner.rollout, runner.rollout_role = "tgt", "tgt"
+    runner.history_model_slug = runner.pair.tgt_slug
+    history = [conv.user_turns[0], {"role": "assistant", "content": "a longer answer from the target "
+                                   "so that the history has enough tokens to leave a prefix"}]
+    conds = ["cold", "warm", "resume_8"]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, conds, scorer, 0, "abc", want=set(conds),
+                            with_probe=False)}
+    assert set(recs) == set(conds)
+    res, warm, cold = recs["resume_8"], recs["warm"], recs["cold"]
+    assert res.resume_gap == 8
+    assert res.translator is None and res.translate_ms == 0.0
+    assert res.src_model == res.tgt_model, "resume reuses the target's own cache"
+    # cost ordering: warm prefills the prompt, resume the prompt + gap, cold the whole history
+    assert warm.prefill_tokens < res.prefill_tokens < cold.prefill_tokens
+    assert res.prefill_tokens == warm.prefill_tokens + 8
+    # and it is lossless
+    assert res.kl_cold_vs_cond == pytest.approx(0.0, abs=1e-5)
+
+
+@needs_torch
+def test_resume_does_not_disturb_the_shared_cache(runner_and_conv):
+    """resume_N crops a copy; if it cropped the shared cache, every later condition would silently
+    see a truncated history."""
+    runner, conv, scorer = runner_and_conv
+    runner.rollout, runner.rollout_role = "tgt", "tgt"
+    runner.history_model_slug = runner.pair.tgt_slug
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer long enough to crop"}]
+    conds = ["cold", "resume_4", "warm"]          # warm runs AFTER resume on purpose
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, conds, scorer, 0, "abc", want=set(conds),
+                            with_probe=False)}
+    assert recs["warm"].prefill_tokens < recs["resume_4"].prefill_tokens
+    assert recs["warm"].kl_cold_vs_cond == pytest.approx(0.0, abs=1e-5)
+
+
+@needs_torch
+def test_downgrade_scores_against_the_stronger_model(runner_and_conv):
+    """Switching down: score_drop must reference the STRONGER model, not the small model's own
+    cold answer -- otherwise a faithful translation of a worse answer counts as safe."""
+    runner, conv, _ = runner_and_conv
+    from kvroute.labels.safety import SafetyThresholds
+    # flip the pair into a downgrade: 8b (history, reference) -> 1b (takes over)
+    runner.pair.src_slug, runner.pair.tgt_slug = "llama-3.1-8b", "llama-3.2-1b"
+    runner.history_model_slug = "llama-3.1-8b"
+    runner.direction, runner.reference_role = "down", "src"
+    runner.reference_slug = "llama-3.1-8b"
+    runner.safety = SafetyThresholds(max_kl=10.0, max_score_drop=0.0)
+
+    scores = iter([1.0, 0.2, 0.1])      # reference (8B), then cold(1B), then translated(1B)
+    def scorer(c, t, output):
+        return next(scores, 0.0)
+
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the 8b"}]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "translated"], scorer, 0, "abc",
+                            want={"cold", "translated"}, with_probe=False,
+                            rollout_answer="the 8b answer")}
+    for r in recs.values():
+        assert r.direction == "down"
+        assert r.score_reference == "llama-3.1-8b", "not 'cold'"
+    # cold on the 1B carries the pure capability cost, which is the point of the decomposition
+    assert recs["cold"].score_drop == pytest.approx(0.8)
+    assert recs["cold"].is_safe is False, "the 1B alone already loses the turn"
+    assert recs["translated"].score_drop == pytest.approx(0.9)
+
+
+@needs_torch
+def test_escalation_still_references_cold(runner_and_conv):
+    runner, conv, _ = runner_and_conv
+    from kvroute.labels.safety import SafetyThresholds
+    runner.safety = SafetyThresholds(max_kl=10.0, max_score_drop=0.0)
+    calls = {"n": 0}
+    def scorer(c, t, output):
+        calls["n"] += 1
+        return 1.0 if calls["n"] == 1 else 0.5
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer"}]
+    recs = {r.condition: r for r in
+            runner.run_turn(conv, 1, history, ["cold", "translated"], scorer, 0, "abc",
+                            want={"cold", "translated"}, with_probe=False,
+                            rollout_answer="ignored on an escalation")}
+    assert runner.direction == "up"
+    assert recs["cold"].score_drop is None and recs["cold"].score_reference is None
+    assert recs["translated"].score_reference == "cold"
+    assert recs["translated"].score_drop == pytest.approx(0.5)

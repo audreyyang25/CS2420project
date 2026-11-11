@@ -17,7 +17,7 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common import RESULTS, SEED, chat_ids, load_ultrachat, log_config, set_seed  # noqa: E402
 
 LENGTHS = [1024, 2048, 4096, 8192, 16384, 32768]

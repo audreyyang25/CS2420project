@@ -1,0 +1,22 @@
+# Experiment: ground truth for switching DOWN, llama-3.1-8b -> llama-3.2-1b.
+#
+# The router has to know when to go cheaper, not only when to escalate. Two references come apart
+# here and labels/run.py handles it automatically from MODEL_RANK:
+#   kl_cold_vs_cond  references the 1B's own cold answer -- it measures handoff fidelity.
+#   score_drop       references the 8B's answer (score_reference = llama-3.1-8b) -- it measures
+#                    what the user actually loses. Scoring a downgrade against the 1B's own cold
+#                    answer would call it safe whenever the translation was merely faithful to a
+#                    worse answer.
+# cold's score_drop is therefore NOT zero on this pass: it is the pure capability cost of being on
+# the smaller model, separated from any handoff loss.
+defaults: base
+pair: primary_down
+translator_ckpt: kvroute/data/translators/primary_down_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+kl_tokens: 64
+max_history_tokens: 32768
+splits: [train, dev, test]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_primary_down.jsonl

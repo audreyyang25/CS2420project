@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common import LARGE_FP8, PLOTS, RESULTS, SEED, append_results_md, chat_ids, load_ultrachat, log_config  # noqa: E402
 
 BFCL = "https://raw.githubusercontent.com/ShishirPatil/gorilla/main/berkeley-function-call-leaderboard/bfcl_eval/data"

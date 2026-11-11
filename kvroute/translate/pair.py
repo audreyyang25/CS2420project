@@ -15,7 +15,7 @@ frequencies). `compat_report()` records the mismatch so it can be stated in the 
 `warn_rope_mismatch()` prints it once.
 
 **Matched-KV.** Heo et al. only validate pairs with the same KV-head count and per-head dim. Our
-primary pair is NOT one of those -- see `MATCHED_KV_NOTE`.
+every shipped pair is one of those -- see `MATCHED_KV_NOTE`.
 """
 from __future__ import annotations
 
@@ -42,18 +42,21 @@ from kvtransfer.rope import RopeCodec  # noqa: E402
 from kvroute.schema import MODEL_PAIRS, MODEL_SLUGS  # noqa: E402
 
 MATCHED_KV_NOTE = """\
-llama-3.2-1b -> llama-3.1-8b is NOT a matched-KV pair: head_dim 64 vs 128 (KV heads are 8 on both).
-Heo et al. only validate matched-KV pairs, and our own Exp 3a used llama-3.2-3b -> llama-3.1-8b,
-which IS matched (8 x 128 both sides). Consequences:
+Every pair in MODEL_PAIRS is matched-KV: 8 KV heads x head_dim 128 on llama-3.2-3b, llama-3.1-8b
+and both 70Bs. That is the regime Heo et al. validate, and the primary pair is now exactly what
+Exp 3a measured (llama-3.2-3b -> llama-3.1-8b), so Exp 3a's numbers -- including the
+15%-of-cold sanity threshold -- apply directly rather than having to be re-established.
 
-  * No head-to-head map exists. Each target head is regressed on the source layer's FULL width
-    (k * n_kv_s * d_h_s features), which is the only well-defined per-head fit when the geometries
-    differ. `RidgeTranslator` does this for every pair, so the primary and secondary pairs are
-    fitted by identical code.
-  * The Exp 3a quality numbers do NOT transfer to this pair. Re-establish them before trusting the
-    15%-of-cold sanity threshold here.
-  * llama-3.2-3b -> llama-3.1-8b remains available as the matched-KV control; prefer it when a
-    result needs to be comparable with Exp 3a or with the paper.
+`compat_report().matched_kv` is still checked at run time and still warns, because:
+
+  * nothing stops a caller passing an ad-hoc 'src->tgt' pair with different geometry, and
+  * the fit itself does not depend on matching. Each target head is regressed on the source
+    layer's FULL width (k * n_kv_s * d_h_s features), which is well defined either way and is the
+    only well-defined per-head fit when the geometries differ. One code path fits every pair.
+
+So a mismatched pair is supported and tested (tests/test_ridge.py builds one from tiny models);
+it is simply not something any pair we ship is, and a warning from a shipped pair means the
+registry and the checkpoint have drifted apart.
 """
 
 
@@ -91,7 +94,7 @@ def _spec_dict(model, slug: str) -> dict:
 
 
 def resolve_pair(pair: str) -> tuple[str, str]:
-    """'primary' -> ('llama-3.2-1b', 'llama-3.1-8b'); also accepts 'src_slug->tgt_slug'."""
+    """'primary' -> ('llama-3.2-3b', 'llama-3.1-8b'); also accepts 'src_slug->tgt_slug'."""
     if pair in MODEL_PAIRS:
         return MODEL_PAIRS[pair]
     if "->" in pair:
@@ -200,7 +203,9 @@ class ModelPair:
             notes.append(
                 f"not a matched-KV pair: n_kv {src['n_kv']} vs {tgt['n_kv']}, head_dim "
                 f"{src['head_dim']} vs {tgt['head_dim']}. Each target head is regressed on the full "
-                f"source width; Heo et al. and our Exp 3a numbers do not transfer. See MATCHED_KV_NOTE."
+                f"source width, so the fit is still well defined, but Heo et al. and our Exp 3a numbers "
+                f"do not transfer. No pair in MODEL_PAIRS is mismatched, so from a named pair "
+                f"this means the registry and the checkpoint have drifted. See MATCHED_KV_NOTE."
             )
         if rope_mismatch:
             notes.append(

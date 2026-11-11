@@ -1,4 +1,4 @@
-# Experiment: the DOWNGRADE translator, llama-3.1-8b -> llama-3.2-1b.
+# Experiment: the DOWNGRADE translator, llama-3.1-8b -> llama-3.2-3b.
 # The ridge is directional, so this is a separate fit from translate_fit_primary. It should fit
 # more easily: 32 layers x 1024 of source features compress into 16 x 512 of target, so there is
 # more input information than output dimensions.

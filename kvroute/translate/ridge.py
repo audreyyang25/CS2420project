@@ -19,7 +19,7 @@ sharing one Gram factorisation across the heads is what makes it affordable (Heo
 
 Each target head is regressed on the *full* source width, not on a matched source head. For a
 matched-KV pair (3b -> 8b, 8b -> 70b) that is a superset of the head-matched fit; for a
-mismatched one (our primary 1b -> 8b, head_dim 64 vs 128) it is the only well-defined fit.
+mismatched one (head_dim differing) it is the only well-defined fit, so one path fits every pair.
 See `pair.MATCHED_KV_NOTE`.
 
 Keys are mapped in content space and re-rotated with the *target's* RoPE on apply, so a
@@ -376,7 +376,7 @@ def fit(src_model, tgt_model, calib_texts, k_src_layers: int = DEFAULT_K, lam: f
         *, tokenizer=None, tokenizer_src=None, stride: int = DEFAULT_STRIDE, max_len: int = 2048,
         max_tokens: int | None = None, stats_device=None, progress: bool = True,
         pair: ModelPair | None = None) -> RidgeTranslator:
-    """Fit a translator with both models resident. The 1b -> 8b path.
+    """Fit a translator with both models resident. The 3b -> 8b path.
 
     `calib_texts` is an iterable of raw strings or chat message lists. Both models are run on the
     *same* token ids, and `assert_same_tokens` has to pass first -- a pair that tokenizes

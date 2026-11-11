@@ -1,4 +1,4 @@
-# Experiment: fit the ridge translator for the primary pair, llama-3.2-1b -> llama-3.1-8b.
+# Experiment: fit the ridge translator for the primary pair, llama-3.2-3b -> llama-3.1-8b.
 defaults: base
 pair: primary
 translator:

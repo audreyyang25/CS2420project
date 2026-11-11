@@ -4,7 +4,16 @@ seed: 0
 data_dir: kvroute/data
 splits_dir: splits
 
-benchmarks: [bfcl_v4_mt, tau2, mrcr]
+# Headline suite, fixed 2026-11-11. Two comparability axes plus an agentic anchor:
+#   scienceworld  direct comparison with MTRouter (arXiv 2604.23530), which routes per turn but
+#                 models cost in dollars and never measures latency or cache -- our gap.
+#   coqa, quac    direct comparison with KV-Lingo (arXiv 2609.32610) section 4.7, and the only
+#                 benchmarks here where every turn is history-dependent (shared passage) while
+#                 difficulty varies turn to turn. Programmatic F1, no LLM judge.
+#   tau2          agentic anchor; user turns must be FROZEN from a recorded run (see bench/).
+# mrcr and bfcl_v4_mt stay registerable as probes but are out of the headline: MRCR has one real
+# task per conversation, so it carries no per-turn routing signal.
+benchmarks: [scienceworld, coqa, quac, tau2]
 
 # Conditions per turn. hybrid_N carries N in the name (schema.CONDITION_RE).
 # 'warm' is a routing action, not a labelling condition: labels/ builds each history with the

@@ -4,7 +4,8 @@ labels/run.py consumes `Conversation`s and nothing else, so the benchmark adapte
 and changed independently. An adapter supplies, per conversation: a stable id, the task family, the
 user turns, and a scorer for the model's response at a given turn.
 
-Adapters for bfcl_v4_mt, tau2 and mrcr are owner D's work and are NOT implemented here.
+Adapters for scienceworld, coqa, quac and tau2 are owner D's work and are NOT
+implemented here (nor the mrcr / bfcl_v4_mt probes).
 `register_adapter` is how they plug in; `jsonl` is a real adapter over a local file, which is what
 `labels/run.py --dry-run` and the CPU tests use so the pipeline is runnable before the benchmarks
 land.
@@ -99,17 +100,32 @@ def available_adapters() -> list[str]:
 
 def load_benchmark(name: str, split: str | None = None, limit: int | None = None, **kw) -> Benchmark:
     """Load a registered benchmark. Raises a directive error for the three real benchmarks until
-    their adapters exist, so an unimplemented adapter can never be mistaken for an empty one."""
+    their adapters exist, so an unimplemented adapter can never be mistaken for an empty one.
+
+    **Split filtering happens here, not in the adapter.** An adapter returns every conversation it
+    knows about; this applies `splits/<benchmark>.json` centrally so three adapters cannot drift
+    into three slightly different notions of "the test set". `split` is still passed through for
+    an adapter that can use it to avoid work, and the central filter is idempotent, so doing both
+    is safe. `limit` is applied last, after filtering, so `--limit 20 --split dev` means twenty
+    dev conversations rather than however many of the first twenty happened to be dev.
+    """
     if name not in _REGISTRY:
         known = available_adapters()
-        if name in ("bfcl_v4_mt", "tau2", "mrcr"):
+        if name in ("scienceworld", "coqa", "quac", "tau2", "bfcl_v4_mt", "mrcr"):
             raise NotImplementedError(
                 f"the {name!r} adapter is not written yet (owner D). Register it with "
                 f"@register_adapter({name!r}) in kvroute/bench/, returning a Benchmark of "
                 f"Conversations. Registered so far: {known}"
             )
         raise KeyError(f"unknown benchmark {name!r}; registered: {known}")
-    return _REGISTRY[name](split=split, limit=limit, **kw)
+    bench = _REGISTRY[name](split=split, limit=None, **kw)
+
+    from kvroute.bench.splits import filter_to_split  # local: splits imports base
+
+    bench = filter_to_split(bench, split)
+    if limit is not None:
+        bench = Benchmark(bench.name, bench.conversations[:limit], bench.scorer)
+    return bench
 
 
 def no_scorer(conv: Conversation, turn_idx: int, output: str) -> float | None:

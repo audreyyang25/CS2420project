@@ -14,7 +14,7 @@ PLAN_EXAMPLE = {
     "turn_idx": 3,
     "task_type": "function_call",
     "history_tokens": 4180,
-    "src_model": "llama-3.2-1b",
+    "src_model": "llama-3.2-3b",
     "tgt_model": "llama-3.1-8b",
     "condition": "translated",
     "translator": "ridge_k8",
@@ -203,7 +203,7 @@ def test_model_slug_must_be_registered():
 
 
 def test_both_pairs_from_the_plan_are_registered():
-    for slug in ("llama-3.2-1b", "llama-3.1-8b", "llama-3-70b", "llama-3.1-70b"):
+    for slug in ("llama-3.2-3b", "llama-3.1-8b", "llama-3-70b", "llama-3.1-70b"):
         assert slug in MODEL_SLUGS
 
 
@@ -268,7 +268,7 @@ def test_resume_reuses_the_targets_own_cache():
             rollout="tgt")
     assert r.reuses_own_cache and r.direction == "same"
     with pytest.raises(ValidationError, match="must equal tgt_model"):
-        rec(condition="resume_256", src_model="llama-3.2-1b", translator=None, translate_ms=0.0)
+        rec(condition="resume_256", src_model="llama-3.2-3b", translator=None, translate_ms=0.0)
 
 
 def test_resume_runs_no_translator():
@@ -286,8 +286,8 @@ def test_bad_resume_conditions(cond):
 
 
 @pytest.mark.parametrize(("src", "tgt", "want"), [
-    ("llama-3.2-1b", "llama-3.1-8b", "up"),
-    ("llama-3.1-8b", "llama-3.2-1b", "down"),
+    ("llama-3.2-3b", "llama-3.1-8b", "up"),
+    ("llama-3.1-8b", "llama-3.2-3b", "down"),
     ("llama-3.1-8b", "llama-3.1-8b", "same"),
     ("llama-3-70b", "llama-3.1-70b", "same"),       # same tier
 ])
@@ -300,7 +300,7 @@ def test_direction(src, tgt, want):
 def test_downgrade_cold_may_carry_a_real_score_drop():
     """On a downgrade, cold-on-the-smaller-model is genuinely worse than the stronger model's
     answer, and that gap is the capability cost. Only a cold-referenced cold must be zero."""
-    r = rec(condition="cold", src_model="llama-3.1-8b", tgt_model="llama-3.2-1b", translator=None,
+    r = rec(condition="cold", src_model="llama-3.1-8b", tgt_model="llama-3.2-3b", translator=None,
             translate_ms=0.0, kl_cold_vs_cond=0.0, score_drop=0.4,
             score_reference="llama-3.1-8b", is_safe=False, label_rule="score_drop<=0.0")
     assert r.direction == "down" and r.score_drop == 0.4
@@ -319,4 +319,23 @@ def test_both_directions_of_each_pair_are_registered():
     up, down = MODEL_PAIRS["primary"], MODEL_PAIRS["primary_down"]
     assert up == tuple(reversed(down))
     assert MODEL_RANK[up[0]] < MODEL_RANK[up[1]]
-    assert MODEL_PAIRS["control_matched"] == ("llama-3.2-3b", "llama-3.1-8b")
+    assert MODEL_PAIRS["primary"] == ("llama-3.2-3b", "llama-3.1-8b"), \
+        "the primary pair is the matched-KV pair Exp 3a measured"
+
+
+def test_every_registered_pair_uses_a_registered_slug():
+    """A pair naming a slug we never download is a run that dies at model load, not a typo
+    that surfaces in review."""
+    from kvroute.schema import MODEL_PAIRS, MODEL_RANK, MODEL_SLUGS
+    for name, (src, tgt) in MODEL_PAIRS.items():
+        assert src in MODEL_SLUGS, f"{name}: unknown src slug {src}"
+        assert tgt in MODEL_SLUGS, f"{name}: unknown tgt slug {tgt}"
+        assert src in MODEL_RANK and tgt in MODEL_RANK, f"{name}: unranked slug"
+
+
+def test_the_1b_is_not_registered():
+    """Dropped on 2026-11-11: it was the only mismatched-KV model we shipped, and keeping it
+    would have meant re-establishing Exp 3a's thresholds for the primary pair."""
+    from kvroute.schema import MODEL_RANK, MODEL_SLUGS
+    assert "llama-3.2-1b" not in MODEL_SLUGS
+    assert "llama-3.2-1b" not in MODEL_RANK

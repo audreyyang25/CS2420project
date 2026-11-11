@@ -53,7 +53,6 @@ SAME_MODEL_CONDITIONS = ("warm",)         # plus every resume_N: the target reus
 
 MODEL_SLUGS: dict[str, str] = {
     # slug -> HF id. Slugs are what goes in src_model / tgt_model.
-    "llama-3.2-1b": "meta-llama/Llama-3.2-1B-Instruct",
     "llama-3.2-3b": "meta-llama/Llama-3.2-3B-Instruct",
     "llama-3.1-8b": "meta-llama/Llama-3.1-8B-Instruct",
     "llama-3-70b": "meta-llama/Meta-Llama-3-70B-Instruct",
@@ -66,7 +65,6 @@ FP8, and that must be flagged wherever it appears."""
 
 MODEL_RANK: dict[str, int] = {
     # Capability order, used only to tell an escalation from a downgrade. Equal rank = same tier.
-    "llama-3.2-1b": 1,
     "llama-3.2-3b": 2,
     "llama-3.1-8b": 3,
     "llama-3-70b": 4,
@@ -75,13 +73,12 @@ MODEL_RANK: dict[str, int] = {
 
 MODEL_PAIRS: dict[str, tuple[str, str]] = {
     # Escalation: a small model hands off to a larger one.
-    "primary": ("llama-3.2-1b", "llama-3.1-8b"),
+    "primary": ("llama-3.2-3b", "llama-3.1-8b"),      # matched-KV; exactly what Exp 3a measured
     "secondary": ("llama-3.1-8b", "llama-3-70b"),
     "secondary_fallback": ("llama-3.1-8b", "llama-3.1-70b"),
-    "control_matched": ("llama-3.2-3b", "llama-3.1-8b"),   # matched-KV, what Exp 3a measured
     # Downgrade: the router must also know when to switch BACK to a cheaper model. The ridge is
     # directional, so each of these needs its own fit.
-    "primary_down": ("llama-3.1-8b", "llama-3.2-1b"),
+    "primary_down": ("llama-3.1-8b", "llama-3.2-3b"),
     "secondary_down": ("llama-3-70b", "llama-3.1-8b"),
 }
 

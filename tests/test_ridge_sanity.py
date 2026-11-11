@@ -8,10 +8,11 @@ cache. The last two are what rule out the trivial explanation -- if a shuffled c
 as well, the target would simply be ignoring the history and the translation would be proving
 nothing.
 
-Pair comes from KVROUTE_SANITY_PAIR (default: the matched-KV control, 3b -> 8b, which is what
-Exp 3a actually measured). Set it to `primary` to test llama-3.2-1b -> llama-3.1-8b, but read
-`pair.MATCHED_KV_NOTE` first: that pair is mismatched-KV and the 15% threshold is not established
-for it.
+Pair comes from KVROUTE_SANITY_PAIR and defaults to `primary`, which since the 1B was dropped
+(2026-11-11) IS the pair Exp 3a measured, 3b -> 8b, matched-KV. So the 15% threshold is
+established for the default and this test is a true reproduction rather than a new measurement.
+Set it to `secondary` to check 8b -> 70b, where the threshold is NOT established -- that pair
+also crosses the Llama 3 / 3.1 tokenizer and RoPE boundary.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ pytestmark = [needs_torch, needs_cuda, pytest.mark.gpu, pytest.mark.slow]
 
 N_HELDOUT = 20
 WITHIN = float(os.environ.get("KVROUTE_SANITY_WITHIN", "0.15"))
-PAIR = os.environ.get("KVROUTE_SANITY_PAIR", "llama-3.2-3b->llama-3.1-8b")
+PAIR = os.environ.get("KVROUTE_SANITY_PAIR", "primary")
 BETTER_BY = 1.5   # empty/shuffled must be at least this many times worse in excess NLL over cold
 
 

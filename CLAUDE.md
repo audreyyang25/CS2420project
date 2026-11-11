@@ -39,22 +39,24 @@ information than output dimensions. `MODEL_RANK` gives each slug a capability ti
 
 Defined in `kvroute.schema.MODEL_PAIRS`.
 
-- **primary** — `llama-3.2-1b` → `llama-3.1-8b`. Cheap; used for all experiments.
+Three models only: **3B, 8B, 70B**. `llama-3.2-1b` was dropped on 2026-11-11.
+
+- **primary** — `llama-3.2-3b` → `llama-3.1-8b`. Cheap; used for all experiments.
 - **secondary** — `llama-3.1-8b` → `llama-3-70b`. The headline latency story; fewer conversations.
 - **secondary_fallback** — `llama-3.1-8b` → `llama-3.1-70b`.
 
-**The primary pair is not matched-KV.** `llama-3.2-1b` has `head_dim` 64, `llama-3.1-8b` has 128
-(both have 8 KV heads). Heo et al. only validate matched-KV pairs, and Exp 3a used
-`llama-3.2-3b -> llama-3.1-8b`, which *is* matched. Consequences, in full in
-`translate/pair.py::MATCHED_KV_NOTE`:
+**Every shipped pair is matched-KV** — 8 KV heads × `head_dim` 128 on all three models. That is
+the regime Heo et al. validate, and the primary pair is now *exactly* the pair Exp 3a measured, so
+**Exp 3a's numbers apply directly**, including the 15%-of-cold sanity threshold. That is the whole
+reason the 1B went: at `head_dim` 64 it was the only mismatched model we shipped, and keeping it
+would have meant re-establishing those thresholds before any of them could be trusted.
 
-- no head-to-head map exists, so each target head is regressed on the **full** source width. The
-  code does this for every pair, so both pairs are fitted by identical math.
-- **the Exp 3a quality numbers do not transfer to this pair.** Re-establish them before trusting
-  the 15%-of-cold sanity threshold here.
-- `llama-3.2-3b -> llama-3.1-8b` stays available as the matched-KV control (`MODEL_PAIRS`
-  accepts `'src->tgt'` too). Prefer it for anything that must be comparable with Exp 3a or the
-  paper.
+Mismatched geometry is still supported and still tested, because the fit never depended on
+matching: each target head is regressed on the **full** source width, which is well defined either
+way, so one code path fits every pair (`tests/test_ridge.py` builds a mismatched pair from tiny
+models). `compat_report().matched_kv` is checked at run time and warns — and from a *named* pair
+that warning now means the registry and the checkpoint have drifted apart, not a known limitation.
+Full note in `translate/pair.py::MATCHED_KV_NOTE`.
 
 **Llama 3 and Llama 3.1 differ in tokenizer and in RoPE scaling.** The secondary pair crosses that
 boundary, so check it first when its ridge maps look wrong. If they cannot be made to work, fall
@@ -67,7 +69,49 @@ that must be flagged wherever its numbers appear.**
 
 ### Benchmarks
 
-`bfcl_v4_mt` (multi-turn function calling), `tau2`, `mrcr`. One adapter each in `kvroute/bench/`.
+Fixed 2026-11-11. One adapter each in `kvroute/bench/`, chosen for two comparability axes plus an
+agentic anchor:
+
+| benchmark | why | structure |
+|---|---|---|
+| `scienceworld` | direct comparison with **MTRouter** (arXiv 2604.23530) | text sim, 1 command/turn, ≤50 steps, terminal score −100…100, 13 in-dist + 12 OOD task types, split 60/20/20 by variation |
+| `coqa`, `quac` | direct comparison with **KV-Lingo** (arXiv 2609.32610 §4.7) | conversational QA over a **shared passage**: every turn is history-dependent while difficulty varies turn to turn. Programmatic F1 |
+| `tau2` | agentic anchor | user turns must be **frozen** from a recorded run — see below |
+
+`mrcr` and `bfcl_v4_mt` stay registerable as probes but are out of the headline suite. MRCR has
+one real task per conversation (the rest is haystack), so it carries no per-turn routing signal;
+it is useful only as a translation-fidelity probe, and KV-Lingo already reports that long-context
+retrieval (RULER) is where translation breaks.
+
+**User turns must be static.** Every condition at turn *t* must see an identical history, or
+`kl_cold_vs_cond` compares two different conversations. A live user simulator (τ²) makes `cold`
+and `translated` diverge from turn 1, so τ² runs in **replay mode**: record the simulator once
+against a reference agent, freeze the user turns, and say so in the paper.
+
+**What must vary is handoff sensitivity, not task type.** If a turn does not depend on its
+history, every handoff is free and the router trivially learns "always cheapest"; if every turn is
+hard and history-dependent, it learns "always cold". Both are null results. CoQA/QuAC are in the
+suite precisely because shared-passage QA keeps history-dependence high while difficulty varies.
+Before trusting a new benchmark, check the spread of `score_drop` across turns within a
+conversation — near-zero spread means no routing signal, whatever its task taxonomy says.
+
+### Related work this project must differentiate from
+
+- **MTRouter** (ACL 2026, arXiv 2604.23530) routes per turn under a **dollar** budget
+  (`max E[S_final] s.t. Σc_t ≤ B`, B = $2/episode). It **never measures latency**, and treats
+  prompt-cache effects qualitatively only — they are in neither the objective nor the reported
+  costs. Quantifying exactly that is this project's contribution.
+- **KV-Lingo** (arXiv 2609.32610) is the closest prior method: linear maps, one per target layer,
+  applied per token to K and V — the same architecture as our ridge, but fitted by **distillation**
+  against the target's own next-token distribution rather than closed form. It already runs a
+  multi-turn repeated-switch experiment (Qwen3-4B/8B, 10 CoQA turns, also QuAC and
+  MultiChallenge), and its "alternated" strategy — each model keeps its own cache, translating
+  only tokens generated since the last switch — is essentially our `hybrid_N` / `resume_N`.
+  It reports translation quality **varies by task type**: it "fails on long context, mostly on
+  RULER" while short-context tasks come within ~0.01 of the native cache.
+  **So our differentiator is not the translator — it is the per-turn quality-aware decision and
+  the measured TTFT.** Expect to be asked why ridge rather than distillation; see
+  `translate/ridge.py`.
 
 ## Turn record
 
@@ -79,7 +123,7 @@ validates — do not hand-build these dicts.
 {
   "conv_id": "bfcl_mt_0042", "benchmark": "bfcl_v4_mt", "turn_idx": 3,
   "task_type": "function_call", "history_tokens": 4180,
-  "src_model": "llama-3.2-1b", "tgt_model": "llama-3.1-8b",
+  "src_model": "llama-3.2-3b", "tgt_model": "llama-3.1-8b",
   "condition": "translated", "translator": "ridge_k8",
   "ttft_ms": 41.2, "prefill_ms": 38.0, "translate_ms": 3.2,
   "output": "...", "task_score": 1.0,
@@ -162,7 +206,7 @@ that per-head map; `fit_r2[kind][lt][h]` is its per-head R².
 
 | mode | what is resident | use |
 |---|---|---|
-| `memory` | both models + moments | 1b → 8b |
+| `memory` | both models + moments | 3b → 8b |
 | `sharded` | one model at a time; moments accumulated against on-disk shards; the ridge solved with no model loaded | 8b → 70b |
 
 `estimate_fit_memory()` prints the budget *before* anything large is loaded, so an over-budget fit
@@ -272,6 +316,7 @@ configs/        one YAML per experiment, all inheriting base.yaml
 splits/         committed conv_id lists, one file per benchmark
 tests/          CPU tests on tiny Llamas; GPU tests marked `gpu`
 tests/fixtures/ dryrun_conversations.jsonl, for --dry-run and the CPU tests
+slurm/          env.sh + sbatch scripts for the HPC cluster (logs/ gitignored)
 preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 traces,
                            exp3 KV translate) + their RESULTS.md. Frozen; not linted.
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
@@ -315,10 +360,47 @@ deliberately mismatched-KV pair, so the ridge mathematics and the cache plumbing
 real without a download. The Exp 3a reproduction is `tests/test_ridge_sanity.py`, marked `gpu`:
 
 ```sh
-pytest tests/test_ridge_sanity.py -m gpu -s        # 3b -> 8b control by default
-KVROUTE_SANITY_PAIR=primary pytest tests/test_ridge_sanity.py -m gpu -s
+pytest tests/test_ridge_sanity.py -m gpu -s             # `primary` (3b -> 8b) by default
+KVROUTE_SANITY_PAIR=secondary pytest tests/test_ridge_sanity.py -m gpu -s
 ```
 
-Local dev is an Apple Silicon Mac with no GPU (`pip install -e '.[dev]'`). GPU work runs on a
-Runpod 1×H200 pod; `setup_pod.sh` provisions it and installs the `gpu` extra. Keep CPU-only code
+Local dev is an Apple Silicon Mac with no GPU (`pip install -e '.[dev]'`). Keep CPU-only code
 importable without `torch`.
+
+### GPU: Slurm cluster (primary) or a Runpod pod
+
+Nothing under `kvroute/` is host-specific — it goes through `torch.cuda.is_available()` and
+repo-relative paths. Only the provisioning scripts differ.
+
+**Slurm.** Two steps on a **login** node, then batch jobs:
+
+```sh
+HF_HOME=/scratch/$USER/hf bash setup_cluster.sh    # venv, no root; refuses HF_HOME inside $HOME
+HF_TOKEN=... HF_HOME=/scratch/$USER/hf bash stage_models.sh
+
+sbatch slurm/fit_translator.sbatch translate_fit_primary
+sbatch slurm/label.sbatch labels_primary src       # array: one shard per task
+sbatch slurm/label.sbatch labels_primary tgt
+```
+
+Three cluster facts the scripts encode, each of which otherwise costs a day:
+
+- **Compute nodes have no internet**, so `slurm/env.sh` sets `HF_HUB_OFFLINE=1` and everything is
+  staged first. That includes the ridge **calibration texts**: `fit.py` otherwise streams
+  UltraChat from the Hub, which cannot work offline, so `stage_models.sh` dumps them to
+  `kvroute/data/calib/ultrachat_train_sft.jsonl` and the sbatch passes `--texts-jsonl`.
+- **`HF_HOME` must not be `$HOME`.** The three checkpoints are ~93 GB (3B ~6, 8B ~16, 70B-FP8
+  ~71) against a typical 20–50 GB home quota, and filling a home quota wedges the account rather
+  than failing cleanly. `setup_cluster.sh` hard-refuses a path under `$HOME`. Watch for scratch
+  purge policies — the cache can vanish between sessions.
+- **Jobs die at the wall clock.** `--requeue` plus `run.py`'s skip-existing resume means a killed
+  task resumes where it stopped, and one JSONL per shard means array tasks never contend. This is
+  what makes a 12-hour limit survivable.
+
+**FP8 and the GPU generation.** `RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8` needs Hopper or Ada
+(sm_89+). On H100/H200 it is correct and fits one card. **On A100 (sm_80) there is no native FP8**
+— vLLM refuses it or silently dequantizes to bf16 and OOMs past 80 GB — so an A100 cluster needs
+bf16 70B across 2 cards or an int4 quant, which changes `MODEL_SLUGS`.
+
+**Runpod** (the pod used for the preliminary experiments): `setup_pod.sh`, which assumes root,
+`/workspace` and an always-online container, and downloads inline.

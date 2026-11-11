@@ -60,7 +60,7 @@ def test_shard_path_naming(tmp_path):
 
 def _rec(**kw):
     base = dict(conv_id="c1", benchmark="b", turn_idx=1, task_type="chat", history_tokens=100,
-                src_model="llama-3.2-1b", tgt_model="llama-3.1-8b", condition="cold",
+                src_model="llama-3.2-3b", tgt_model="llama-3.1-8b", condition="cold",
                 translator=None, ttft_ms=10.0, prefill_ms=9.0, translate_ms=0.0,
                 seed=0, git_sha="abc")
     base.update(kw)
@@ -212,7 +212,7 @@ def StubPair():
         tiny_llama(hidden=64, heads=4, kv_heads=2, layers=3, head_dim=16, seed=1),
         StubTokenizer(), StubTokenizer(),
     )
-    pair.src_slug, pair.tgt_slug = "llama-3.2-1b", "llama-3.1-8b"
+    pair.src_slug, pair.tgt_slug = "llama-3.2-3b", "llama-3.1-8b"
     return pair
 
 
@@ -384,7 +384,7 @@ def test_rollout_is_recorded_and_keys_do_not_collide(runner_and_conv):
                               with_probe=False)[0]
     assert src_rec.rollout == "src" and tgt_rec.rollout == "tgt"
     assert src_rec.key != tgt_rec.key
-    assert src_rec.src_model == "llama-3.2-1b" and tgt_rec.src_model == "llama-3.1-8b"
+    assert src_rec.src_model == "llama-3.2-3b" and tgt_rec.src_model == "llama-3.1-8b"
 
 
 @needs_torch
@@ -521,14 +521,14 @@ def test_downgrade_scores_against_the_stronger_model(runner_and_conv):
     cold answer -- otherwise a faithful translation of a worse answer counts as safe."""
     runner, conv, _ = runner_and_conv
     from kvroute.labels.safety import SafetyThresholds
-    # flip the pair into a downgrade: 8b (history, reference) -> 1b (takes over)
-    runner.pair.src_slug, runner.pair.tgt_slug = "llama-3.1-8b", "llama-3.2-1b"
+    # flip the pair into a downgrade: 8b (history, reference) -> 3b (takes over)
+    runner.pair.src_slug, runner.pair.tgt_slug = "llama-3.1-8b", "llama-3.2-3b"
     runner.history_model_slug = "llama-3.1-8b"
     runner.direction, runner.reference_role = "down", "src"
     runner.reference_slug = "llama-3.1-8b"
     runner.safety = SafetyThresholds(max_kl=10.0, max_score_drop=0.0)
 
-    scores = iter([1.0, 0.2, 0.1])      # reference (8B), then cold(1B), then translated(1B)
+    scores = iter([1.0, 0.2, 0.1])      # reference (8B), then cold(3B), then translated(3B)
     def scorer(c, t, output):
         return next(scores, 0.0)
 
@@ -540,9 +540,9 @@ def test_downgrade_scores_against_the_stronger_model(runner_and_conv):
     for r in recs.values():
         assert r.direction == "down"
         assert r.score_reference == "llama-3.1-8b", "not 'cold'"
-    # cold on the 1B carries the pure capability cost, which is the point of the decomposition
+    # cold on the 3B carries the pure capability cost, which is the point of the decomposition
     assert recs["cold"].score_drop == pytest.approx(0.8)
-    assert recs["cold"].is_safe is False, "the 1B alone already loses the turn"
+    assert recs["cold"].is_safe is False, "the 3B alone already loses the turn"
     assert recs["translated"].score_drop == pytest.approx(0.9)
 
 
@@ -564,3 +564,68 @@ def test_escalation_still_references_cold(runner_and_conv):
     assert recs["cold"].score_drop is None and recs["cold"].score_reference is None
     assert recs["translated"].score_reference == "cold"
     assert recs["translated"].score_drop == pytest.approx(0.5)
+
+
+# ------------------------------------------------------------------ kappa calibration (T1)
+
+def _cal_rows(n=60, bench="b", noise=0.0):
+    """KL and score_drop that agree perfectly below/above a true threshold of 0.04."""
+    rows = []
+    for i in range(n):
+        kl = 0.002 * i                      # 0 .. 0.118
+        drop = 0.0 if kl <= 0.04 else 1.0   # ground truth flips at 0.04
+        if noise and i % noise == 0:
+            drop = 1.0 - drop
+        rows.append({"benchmark": bench, "kl": kl, "score_drop": drop})
+    return rows
+
+
+def test_kappa_calibration_recovers_the_true_threshold():
+    from kvroute.labels.validate import calibrate_kappa
+    cal = {c["benchmark"]: c for c in calibrate_kappa(_cal_rows(), eps=0.0, configured=0.05)}
+    c = cal["b"]
+    assert not c["degenerate"]
+    assert c["kappa_best"] == pytest.approx(0.04, abs=0.0021), c
+    assert c["youden_j"] == pytest.approx(1.0), "a separable problem should reach J = 1"
+    assert c["accuracy"] == pytest.approx(1.0)
+
+
+def test_kappa_calibration_reports_the_configured_value_alongside():
+    from kvroute.labels.validate import calibrate_kappa
+    c = calibrate_kappa(_cal_rows(), eps=0.0, configured=0.05)[0]
+    # 0.05 is too permissive against a true 0.04, so it must score strictly worse than k*
+    assert c["configured_kappa"] == 0.05
+    assert c["youden_j_at_configured"] < c["youden_j"]
+
+
+def test_kappa_calibration_flags_degenerate_labels():
+    """All-safe or none-safe carries no information; the sweep must say so, not pick a number."""
+    from kvroute.labels.validate import calibrate_kappa
+    allsafe = [{"benchmark": "b", "kl": 0.001 * i, "score_drop": 0.0} for i in range(40)]
+    out = calibrate_kappa(allsafe, eps=0.0)[0]
+    assert out["degenerate"] and out["kappa_best"] is None and out["base_rate_safe"] == 1.0
+
+    nonesafe = [{"benchmark": "b", "kl": 0.001 * i, "score_drop": 1.0} for i in range(40)]
+    assert calibrate_kappa(nonesafe, eps=0.0)[0]["degenerate"]
+
+
+def test_kappa_calibration_skips_unscored_rows_and_small_samples():
+    from kvroute.labels.validate import calibrate_kappa
+    rows = _cal_rows(60) + [{"benchmark": "b", "kl": 0.5, "score_drop": None},
+                            {"benchmark": "b", "kl": None, "score_drop": 1.0}]
+    assert calibrate_kappa(rows, eps=0.0)[0]["n"] == 60
+    assert calibrate_kappa(_cal_rows(10), eps=0.0, min_n=20)[0]["degenerate"] is True
+
+
+def test_kappa_calibration_has_an_all_row_across_benchmarks():
+    from kvroute.labels.validate import calibrate_kappa
+    rows = _cal_rows(60, "b1") + _cal_rows(60, "b2")
+    names = [c["benchmark"] for c in calibrate_kappa(rows, eps=0.0)]
+    assert names == ["b1", "b2", "ALL"], "ALL must come last so the per-benchmark rows read first"
+    assert calibrate_kappa(rows, eps=0.0)[-1]["n"] == 120
+
+
+def test_render_kappa_is_printable():
+    from kvroute.labels.validate import calibrate_kappa, render_kappa
+    text = render_kappa(calibrate_kappa(_cal_rows(), eps=0.0, configured=0.05))
+    assert "kappa calibration" in text and "max_kl_cold_vs_cond" in text

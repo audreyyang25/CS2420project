@@ -4,15 +4,16 @@ CLAUDE.md > Conventions: every output file records its git sha and its config. T
 here rather than remembered -- `JsonlWriter` writes a `RunMeta` as the file's first line, and
 `TurnRecord`s carry `seed` and `git_sha` per line so concatenated runs stay traceable.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import platform
 import subprocess
-from datetime import datetime, timezone
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable, Iterator
 
 from kvroute import __version__
 from kvroute.schema import RunMeta, TurnRecord
@@ -33,8 +34,9 @@ def git_dirty() -> bool:
     """True if the tree has uncommitted changes. A number produced from a dirty tree is not a
     result yet -- flag it or re-run it clean."""
     try:
-        out = subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True,
-                             text=True, check=True).stdout
+        out = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=REPO, capture_output=True, text=True, check=True
+        ).stdout
     except (subprocess.CalledProcessError, FileNotFoundError):
         return False
     # Untracked files alone do not make a run unreproducible; tracked modifications do.
@@ -56,7 +58,7 @@ def run_meta(config_name: str, config_sha256: str, seed: int, notes: str | None 
         config_name=config_name,
         config_sha256=config_sha256,
         seed=seed,
-        created_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        created_utc=datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         kvroute_version=__version__,
         host=os.environ.get("RUNPOD_POD_ID") or platform.node(),
         gpu=gpu_name(),
@@ -88,12 +90,12 @@ class JsonlWriter:
 
     def write(self, rec: TurnRecord) -> None:
         self.fh.write(rec.model_dump_json() + "\n")
-        self.fh.flush()   # a GPU run can die at any time; a flushed line is a resumable line
+        self.fh.flush()  # a GPU run can die at any time; a flushed line is a resumable line
 
     def close(self) -> None:
         self.fh.close()
 
-    def __enter__(self) -> "JsonlWriter":
+    def __enter__(self) -> JsonlWriter:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -137,6 +139,6 @@ def existing_keys(paths: Iterable[str | Path]) -> set[tuple[str, str, int, str]]
         try:
             for rec in read_jsonl(p):
                 done.add(rec.key)
-        except Exception as e:  # noqa: BLE001 - truncated tail or a bad line; keep what parsed
+        except Exception as e:
             print(f"[resume] {p}: stopped reading at {type(e).__name__}: {e}", flush=True)
     return done

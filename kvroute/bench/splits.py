@@ -26,14 +26,15 @@ ones would break the split:
 So the guarantee is: split by conv_id, keep everything about a conversation together, and
 rollouts and handoffs balance themselves. What needs active work is task_type and depth.
 """
+
 from __future__ import annotations
 
 import json
 import zlib
 from collections import defaultdict
-from datetime import datetime, timezone
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable, Sequence
 
 from kvroute.bench.base import Benchmark, Conversation
 from kvroute.schema import SPLITS
@@ -42,7 +43,7 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_SPLITS_DIR = REPO / "splits"
 
 DEPTH_BUCKETS: tuple[tuple[int, str], ...] = (
-    (3, "2-3"),       # a handoff needs >= 2 turns; turn 0 is always cold
+    (3, "2-3"),  # a handoff needs >= 2 turns; turn 0 is always cold
     (7, "4-7"),
     (15, "8-15"),
     (10**9, "16+"),
@@ -86,8 +87,12 @@ def _largest_remainder(n: int, fractions: dict[str, float]) -> dict[str, int]:
     return counts
 
 
-def make_splits(convs: Iterable[Conversation], fractions: dict[str, float], seed: int = 0,
-                stratify_by: Sequence[str] = ("task_type", "depth")) -> dict[str, list[str]]:
+def make_splits(
+    convs: Iterable[Conversation],
+    fractions: dict[str, float],
+    seed: int = 0,
+    stratify_by: Sequence[str] = ("task_type", "depth"),
+) -> dict[str, list[str]]:
     """Assign whole conversations to splits, stratified, deterministically.
 
     Within each stratum the conversations are ordered by crc32(seed:conv_id) and sliced by the
@@ -110,13 +115,16 @@ def make_splits(convs: Iterable[Conversation], fractions: dict[str, float], seed
         counts = _largest_remainder(len(ids), fractions)
         at = 0
         for name in fractions:
-            out[name].extend(ids[at:at + counts[name]])
+            out[name].extend(ids[at : at + counts[name]])
             at += counts[name]
     return {k: sorted(v) for k, v in out.items()}
 
 
-def split_report(convs: Sequence[Conversation], splits: dict[str, list[str]],
-                 stratify_by: Sequence[str] = ("task_type", "depth")) -> str:
+def split_report(
+    convs: Sequence[Conversation],
+    splits: dict[str, list[str]],
+    stratify_by: Sequence[str] = ("task_type", "depth"),
+) -> str:
     """Human-readable check that the split is actually balanced, printed before committing."""
     by_id = {c.conv_id: c for c in convs}
     where = {cid: s for s, ids in splits.items() for cid in ids}
@@ -131,23 +139,22 @@ def split_report(convs: Sequence[Conversation], splits: dict[str, list[str]],
         for s in splits:
             totals[s] += counts[s]
         flag = "  <- too small to split" if len(ids) < len(splits) else ""
-        rows.append(f"{'/'.join(key):34s} {len(ids):5d} "
-                    + " ".join(f"{counts[s]:7d}" for s in splits) + flag)
+        rows.append(
+            f"{'/'.join(key):34s} {len(ids):5d} " + " ".join(f"{counts[s]:7d}" for s in splits) + flag
+        )
     n = len(convs)
     rows.append(f"{'TOTAL':34s} {n:5d} " + " ".join(f"{totals[s]:7d}" for s in splits))
-    rows.append(f"{'':34s} {'':5s} "
-                + " ".join(f"{(totals[s] / n if n else 0):6.1%} " for s in splits))
+    rows.append(f"{'':34s} {'':5s} " + " ".join(f"{(totals[s] / n if n else 0):6.1%} " for s in splits))
     # depth and turn mass, which conversation counts alone can hide
     turns = {s: sum(by_id[i].n_turns for i in ids if i in by_id) for s, ids in splits.items()}
     tt = sum(turns.values())
-    rows.append(f"{'turns (not conversations)':34s} {tt:5d} "
-                + " ".join(f"{turns[s]:7d}" for s in splits))
-    rows.append(f"{'':34s} {'':5s} "
-                + " ".join(f"{(turns[s] / tt if tt else 0):6.1%} " for s in splits))
+    rows.append(f"{'turns (not conversations)':34s} {tt:5d} " + " ".join(f"{turns[s]:7d}" for s in splits))
+    rows.append(f"{'':34s} {'':5s} " + " ".join(f"{(turns[s] / tt if tt else 0):6.1%} " for s in splits))
     return "\n".join(rows)
 
 
 # ------------------------------------------------------------------------------------ reading
+
 
 def split_path(benchmark: str, splits_dir: Path | str | None = None) -> Path:
     return Path(splits_dir or DEFAULT_SPLITS_DIR) / f"{benchmark}.json"
@@ -170,8 +177,7 @@ def load_split(benchmark: str, split: str, splits_dir: Path | str | None = None)
     return set(obj[split])
 
 
-def filter_to_split(bench: Benchmark, split: str | None,
-                    splits_dir: Path | str | None = None) -> Benchmark:
+def filter_to_split(bench: Benchmark, split: str | None, splits_dir: Path | str | None = None) -> Benchmark:
     """Keep only the conversations in `split`. A no-op when split is None or no file exists,
     and idempotent, so it is safe to apply on top of an adapter that already filtered."""
     if split is None:
@@ -184,9 +190,15 @@ def filter_to_split(bench: Benchmark, split: str | None,
 
 # ------------------------------------------------------------------------------------ writing
 
-def write_splits(benchmark: str, splits: dict[str, list[str]], seed: int,
-                 stratify_by: Sequence[str], splits_dir: Path | str | None = None,
-                 n_conversations: int | None = None) -> Path:
+
+def write_splits(
+    benchmark: str,
+    splits: dict[str, list[str]],
+    seed: int,
+    stratify_by: Sequence[str],
+    splits_dir: Path | str | None = None,
+    n_conversations: int | None = None,
+) -> Path:
     from kvroute.provenance import git_sha
 
     p = split_path(benchmark, splits_dir)
@@ -195,9 +207,10 @@ def write_splits(benchmark: str, splits: dict[str, list[str]], seed: int,
         "benchmark": benchmark,
         "seed": seed,
         "stratify_by": list(stratify_by),
-        "n_conversations": n_conversations if n_conversations is not None
+        "n_conversations": n_conversations
+        if n_conversations is not None
         else sum(len(v) for v in splits.values()),
-        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_sha": git_sha(),
         **{s: splits.get(s, []) for s in SPLITS},
     }
@@ -217,8 +230,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--benchmarks", default=None, help="comma-separated; default: the config's")
     ap.add_argument("--jsonl", default=None, help="score a local JSONL instead of a benchmark")
     ap.add_argument("--splits-dir", default=None)
-    ap.add_argument("--write", action="store_true",
-                    help="actually write splits/<benchmark>.json; otherwise print the report only")
+    ap.add_argument(
+        "--write",
+        action="store_true",
+        help="actually write splits/<benchmark>.json; otherwise print the report only",
+    )
     ap.add_argument("--force", action="store_true", help="overwrite an existing split file")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -227,8 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     fractions = dict(cfg["fractions"])
     stratify_by = list(cfg.get("stratify_by", ["task_type", "depth"]))
     seed = int(cfg["seed"])
-    names = ([b.strip() for b in args.benchmarks.split(",")] if args.benchmarks
-             else list(cfg["benchmarks"]))
+    names = [b.strip() for b in args.benchmarks.split(",")] if args.benchmarks else list(cfg["benchmarks"])
     if args.jsonl:
         names = ["jsonl"]
 
@@ -250,8 +265,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[dry run] would write {dest} -- pass --write to commit it")
             continue
         if dest.exists() and not args.force:
-            logging.error("[%s] %s already exists. These are meant to be fixed once; "
-                          "pass --force only with a commit explaining why.", name, dest)
+            logging.error(
+                "[%s] %s already exists. These are meant to be fixed once; "
+                "pass --force only with a commit explaining why.",
+                name,
+                dest,
+            )
             rc = 1
             continue
         write_splits(name, splits, seed, stratify_by, args.splits_dir, len(convs))

@@ -1,4 +1,5 @@
 """Every experiment config must parse and obey the project conventions."""
+
 from pathlib import Path
 
 import pytest

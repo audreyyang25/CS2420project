@@ -25,15 +25,16 @@ See `pair.MATCHED_KV_NOTE`.
 Keys are mapped in content space and re-rotated with the *target's* RoPE on apply, so a
 source/target RoPE-scaling difference (3.1 vs 3) is handled exactly rather than approximately.
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
 
 import numpy as np
 import torch
@@ -53,16 +54,22 @@ from kvroute.translate.shards import ShardReader, ShardWriter  # noqa: E402
 log = logging.getLogger("kvroute.translate")
 
 KINDS = ("K", "V")
-DEFAULT_K = 8        # selected by KL-to-cold in Exp 3a
+DEFAULT_K = 8  # selected by KL-to-cold in Exp 3a
 DEFAULT_LAM = 0.01
-DEFAULT_STRIDE = 4   # calibration token subsampling
-BOS_OFFSET = 1       # position 0 excluded from the fit; the target's own BOS KV is used instead
+DEFAULT_STRIDE = 4  # calibration token subsampling
+BOS_OFFSET = 1  # position 0 excluded from the fit; the target's own BOS KV is used instead
 
 
 # ------------------------------------------------------------------------------------- budgeting
 
-def estimate_fit_memory(src: ModelSpec, tgt: ModelSpec, k: int = DEFAULT_K,
-                        tokens_per_batch: int = 8192, stats_dtype_bytes: int = 4) -> dict:
+
+def estimate_fit_memory(
+    src: ModelSpec,
+    tgt: ModelSpec,
+    k: int = DEFAULT_K,
+    tokens_per_batch: int = 8192,
+    stats_dtype_bytes: int = 4,
+) -> dict:
     """Bytes needed by each phase, so "does this fit on our GPU" is answered before a 70B is loaded.
 
     Returned keys are bytes. `gram` + `cross` + `batch` is the accumulation peak for ONE kind
@@ -72,7 +79,8 @@ def estimate_fit_memory(src: ModelSpec, tgt: ModelSpec, k: int = DEFAULT_K,
     q = tgt.n_layers * tgt.kv_width
     pk = k * src.kv_width
     out = {
-        "p": p, "q": q,
+        "p": p,
+        "q": q,
         "gram": p * p * stats_dtype_bytes,
         "cross": p * q * stats_dtype_bytes,
         "batch": tokens_per_batch * (p + q) * stats_dtype_bytes,
@@ -87,12 +95,15 @@ def estimate_fit_memory(src: ModelSpec, tgt: ModelSpec, k: int = DEFAULT_K,
 
 def format_memory(est: dict) -> str:
     gb = lambda n: f"{n / 2**30:.1f} GiB"  # noqa: E731
-    return (f"p={est['p']} q={est['q']} | gram {gb(est['gram'])} cross {gb(est['cross'])} "
-            f"batch {gb(est['batch'])} | accumulate peak {gb(est['accumulate_peak'])}, "
-            f"solve peak {gb(est['solve_peak'])}, weights {gb(est['weights'])}")
+    return (
+        f"p={est['p']} q={est['q']} | gram {gb(est['gram'])} cross {gb(est['cross'])} "
+        f"batch {gb(est['batch'])} | accumulate peak {gb(est['accumulate_peak'])}, "
+        f"solve peak {gb(est['solve_peak'])}, weights {gb(est['weights'])}"
+    )
 
 
 # ------------------------------------------------------------------------------------ translator
+
 
 @dataclass
 class RidgeTranslator:
@@ -100,10 +111,10 @@ class RidgeTranslator:
 
     src_spec: ModelSpec
     tgt_spec: ModelSpec
-    selected: np.ndarray                      # [L_t, k] source layers per target layer, best first
+    selected: np.ndarray  # [L_t, k] source layers per target layer, best first
     lam: float
-    W: dict = field(default_factory=dict)     # kind -> [L_t] of [k*src_width, tgt_width]
-    b: dict = field(default_factory=dict)     # kind -> [L_t] of [tgt_width]
+    W: dict = field(default_factory=dict)  # kind -> [L_t] of [k*src_width, tgt_width]
+    b: dict = field(default_factory=dict)  # kind -> [L_t] of [tgt_width]
     fit_r2: dict = field(default_factory=dict)  # kind -> [L_t][n_kv_t] per-head in-sample R^2
     meta: dict = field(default_factory=dict)
 
@@ -131,20 +142,22 @@ class RidgeTranslator:
         These are the exact per-head ridge solutions of Eq. 3 -- see the module docstring.
         """
         d = self.tgt_spec.head_dim
-        return self.W[kind][lt][:, h * d:(h + 1) * d], self.b[kind][lt][h * d:(h + 1) * d]
+        return self.W[kind][lt][:, h * d : (h + 1) * d], self.b[kind][lt][h * d : (h + 1) * d]
 
     def mean_r2(self, kind: str = "K") -> float:
         return float(np.nanmean(self.fit_r2[kind])) if self.fit_r2.get(kind) else float("nan")
 
     def summary(self) -> str:
         n = sum(int(w.numel()) for ws in self.W.values() for w in ws)
-        return (f"{self.src_spec.name} -> {self.tgt_spec.name}: {self.name}, lambda={self.lam}, "
-                f"{n / 1e6:.1f}M weights ({n * 4 / 2**30:.2f} GiB fp32), in-sample per-head R^2 "
-                f"K={self.mean_r2('K'):.3f} V={self.mean_r2('V'):.3f}")
+        return (
+            f"{self.src_spec.name} -> {self.tgt_spec.name}: {self.name}, lambda={self.lam}, "
+            f"{n / 1e6:.1f}M weights ({n * 4 / 2**30:.2f} GiB fp32), in-sample per-head R^2 "
+            f"K={self.mean_r2('K'):.3f} V={self.mean_r2('V'):.3f}"
+        )
 
     # ---- binding ----------------------------------------------------------------------------
 
-    def bind(self, pair: ModelPair, use_tgt_bos: bool = True) -> "RidgeTranslator":
+    def bind(self, pair: ModelPair, use_tgt_bos: bool = True) -> RidgeTranslator:
         """Attach the live models' RoPE codecs so `apply` can re-rotate keys.
 
         Also caches the target's own BOS key/value. Position 0 attends only to itself, so its KV is
@@ -161,13 +174,13 @@ class RidgeTranslator:
                 with torch.no_grad():
                     out = pair.tgt(input_ids=ids, use_cache=True, logits_to_keep=1)
                 self.tgt_bos_kv = [
-                    tuple(t.detach().clone() for t in cache_layer(out.past_key_values, l))
-                    for l in range(self.tgt_spec.n_layers)
+                    tuple(t.detach().clone() for t in cache_layer(out.past_key_values, li))
+                    for li in range(self.tgt_spec.n_layers)
                 ]
         self.to(device=pair.device)
         return self
 
-    def to(self, device=None, dtype=None) -> "RidgeTranslator":
+    def to(self, device=None, dtype=None) -> RidgeTranslator:
         for kind in list(self.W):
             self.W[kind] = [w.to(device=device, dtype=dtype) for w in self.W[kind]]
             self.b[kind] = [x.to(device=device, dtype=dtype) for x in self.b[kind]]
@@ -176,8 +189,14 @@ class RidgeTranslator:
     # ---- application ------------------------------------------------------------------------
 
     @torch.no_grad()
-    def apply(self, src_cache, n_tokens: int | None = None, positions: torch.Tensor | None = None,
-              out_dtype=None, use_tgt_bos: bool = True):
+    def apply(
+        self,
+        src_cache,
+        n_tokens: int | None = None,
+        positions: torch.Tensor | None = None,
+        out_dtype=None,
+        use_tgt_bos: bool = True,
+    ):
         """Map a source `DynamicCache` into a target-shaped HF `DynamicCache`.
 
         Timed end to end; the elapsed wall time lands in `self.last_translate_ms`, which is what
@@ -194,8 +213,8 @@ class RidgeTranslator:
 
         n_src = cache_num_layers(src_cache)
         src_kv = []
-        for l in range(n_src):
-            k, v = cache_layer(src_cache, l)
+        for li in range(n_src):
+            k, v = cache_layer(src_cache, li)
             if n_tokens is not None:
                 k, v = k[:, :, :n_tokens], v[:, :, :n_tokens]
             src_kv.append((k, v))
@@ -203,20 +222,23 @@ class RidgeTranslator:
         if positions is None:
             positions = torch.arange(T, device=dev)
         wdt = self.W["K"][0].dtype
-        out_dtype = out_dtype or (next(self.target_model.parameters()).dtype
-                                  if self.target_model is not None else src_kv[0][0].dtype)
+        out_dtype = out_dtype or (
+            next(self.target_model.parameters()).dtype
+            if self.target_model is not None
+            else src_kv[0][0].dtype
+        )
 
         needed = sorted({int(x) for x in self.selected.flatten()})
         # content space: strip the SOURCE's RoPE (fp32, exact) then flatten to [T, src_width]
-        kc = {l: _flat(self.src_codec.strip(src_kv[l][0].float(), positions)).to(wdt) for l in needed}
-        vc = {l: _flat(src_kv[l][1].float()).to(wdt) for l in needed}
+        kc = {li: _flat(self.src_codec.strip(src_kv[li][0].float(), positions)).to(wdt) for li in needed}
+        vc = {li: _flat(src_kv[li][1].float()).to(wdt) for li in needed}
 
         n_kv_t = self.tgt_spec.n_kv
         mapped = []
         for lt in range(self.tgt_spec.n_layers):
             layers = [int(x) for x in self.selected[lt]]
-            xk = torch.cat([kc[l] for l in layers], dim=-1)
-            xv = torch.cat([vc[l] for l in layers], dim=-1)
+            xk = torch.cat([kc[li] for li in layers], dim=-1)
+            xv = torch.cat([vc[li] for li in layers], dim=-1)
             k_hat = unflatten(xk @ self.W["K"][lt] + self.b["K"][lt], n_kv_t)
             v_hat = unflatten(xv @ self.W["V"][lt] + self.b["V"][lt], n_kv_t)
             # re-rotate with the TARGET's RoPE: this is what absorbs a 3.1-vs-3 scaling difference
@@ -250,21 +272,29 @@ class RidgeTranslator:
                 tensors[f"{kind}.W.{lt}"] = self.W[kind][lt].detach().float().cpu().contiguous()
                 tensors[f"{kind}.b.{lt}"] = self.b[kind][lt].detach().float().cpu().contiguous()
         save_file(tensors, str(path / "ridge.safetensors"))
-        (path / "ridge.json").write_text(json.dumps({
-            "format": "kvroute.ridge.v1",
-            "translator": self.name,
-            "src_spec": self.src_spec.to_dict(),
-            "tgt_spec": self.tgt_spec.to_dict(),
-            "k": self.k,
-            "lam": self.lam,
-            "selected": self.selected.tolist(),
-            "fit_r2": {kind: [list(map(float, r)) for r in self.fit_r2.get(kind, [])] for kind in KINDS},
-            "meta": self.meta,
-        }, indent=2, default=str))
+        (path / "ridge.json").write_text(
+            json.dumps(
+                {
+                    "format": "kvroute.ridge.v1",
+                    "translator": self.name,
+                    "src_spec": self.src_spec.to_dict(),
+                    "tgt_spec": self.tgt_spec.to_dict(),
+                    "k": self.k,
+                    "lam": self.lam,
+                    "selected": self.selected.tolist(),
+                    "fit_r2": {
+                        kind: [list(map(float, r)) for r in self.fit_r2.get(kind, [])] for kind in KINDS
+                    },
+                    "meta": self.meta,
+                },
+                indent=2,
+                default=str,
+            )
+        )
         return path
 
     @classmethod
-    def load(cls, path: str | Path, device=None, dtype=None) -> "RidgeTranslator":
+    def load(cls, path: str | Path, device=None, dtype=None) -> RidgeTranslator:
         path = Path(path)
         meta = json.loads((path / "ridge.json").read_text())
         t = load_file(str(path / "ridge.safetensors"))
@@ -290,8 +320,10 @@ def _flat(t: torch.Tensor) -> torch.Tensor:
 
 # ------------------------------------------------------------------------------------------ fit
 
-def _new_stats(src: ModelSpec, tgt: ModelSpec, stride: int, device, dtype=torch.float32,
-               kinds: Sequence[str] = KINDS) -> CalibrationStats:
+
+def _new_stats(
+    src: ModelSpec, tgt: ModelSpec, stride: int, device, dtype=torch.float32, kinds: Sequence[str] = KINDS
+) -> CalibrationStats:
     stats = CalibrationStats(src, tgt, stride, seq_len=0)
     p, q = src.n_layers * src.kv_width, tgt.n_layers * tgt.kv_width
     for kind in kinds:
@@ -305,8 +337,13 @@ def _subsample(feats, stride: int, offset: int = BOS_OFFSET):
     return [(k[sel], v[sel]) for k, v in feats]
 
 
-def _solve_all_layers(stats: CalibrationStats, selected: np.ndarray, lam: float,
-                      solve_dtype=torch.float64, progress: bool = False) -> tuple[dict, dict, dict]:
+def _solve_all_layers(
+    stats: CalibrationStats,
+    selected: np.ndarray,
+    lam: float,
+    solve_dtype=torch.float64,
+    progress: bool = False,
+) -> tuple[dict, dict, dict]:
     """Per target layer, the closed-form ridge for every target head at once.
 
     Target layers that select the same source layers share one regularised Gram, so it is factored
@@ -326,45 +363,66 @@ def _solve_all_layers(stats: CalibrationStats, selected: np.ndarray, lam: float,
             acc = stats.acc[kind]
             if len(lts) == 1:
                 lt = lts[0]
-                w, b, _ = acc.solve(lam, rows=stats.src_rows([int(x) for x in selected[lt]]),
-                                    cols=stats.tgt_cols(lt), solve_dtype=solve_dtype)
+                w, b, _ = acc.solve(
+                    lam,
+                    rows=stats.src_rows([int(x) for x in selected[lt]]),
+                    cols=stats.tgt_cols(lt),
+                    solve_dtype=solve_dtype,
+                )
                 W[kind][lt], B[kind][lt] = w.float().cpu(), b.float().cpu()
                 R2[kind][lt] = acc.block_r2(*acc.last_column_residuals, block=stats.target.head_dim)
                 continue
-            rows = stats.src_rows(list(layers))                 # canonical (sorted) group order
-            slot = {l: i for i, l in enumerate(layers)}
-            solved = acc.solve_shared(lam, rows, [stats.tgt_cols(lt) for lt in lts],
-                                      solve_dtype=solve_dtype)
-            for lt, (w, b, _pooled, resid) in zip(lts, solved):
+            rows = stats.src_rows(list(layers))  # canonical (sorted) group order
+            slot = {li: i for i, li in enumerate(layers)}
+            solved = acc.solve_shared(lam, rows, [stats.tgt_cols(lt) for lt in lts], solve_dtype=solve_dtype)
+            for lt, (w, b, _pooled, resid) in zip(lts, solved, strict=True):
                 # reorder W's rows from the group's sorted order into this layer's best-first order
-                perm = torch.cat([torch.arange(slot[int(l)] * src_w, (slot[int(l)] + 1) * src_w)
-                                  for l in selected[lt]])
+                perm = torch.cat(
+                    [torch.arange(slot[int(li)] * src_w, (slot[int(li)] + 1) * src_w) for li in selected[lt]]
+                )
                 W[kind][lt] = w[perm.to(w.device)].float().cpu()
                 B[kind][lt] = b.float().cpu()
                 R2[kind][lt] = acc.block_r2(*resid, block=stats.target.head_dim)
         if progress:
             for lt in lts:
-                log.info("[fit] target layer %d <- src %s | per-head R^2 K=%.3f V=%.3f", lt,
-                         [int(x) for x in selected[lt]], float(np.nanmean(R2["K"][lt])),
-                         float(np.nanmean(R2["V"][lt])))
+                log.info(
+                    "[fit] target layer %d <- src %s | per-head R^2 K=%.3f V=%.3f",
+                    lt,
+                    [int(x) for x in selected[lt]],
+                    float(np.nanmean(R2["K"][lt])),
+                    float(np.nanmean(R2["V"][lt])),
+                )
     return W, B, R2
 
 
-def _finish(stats: CalibrationStats, k_src_layers: int, lam: float, score: np.ndarray,
-            extra_meta: dict, progress: bool) -> RidgeTranslator:
+def _finish(
+    stats: CalibrationStats,
+    k_src_layers: int,
+    lam: float,
+    score: np.ndarray,
+    extra_meta: dict,
+    progress: bool,
+) -> RidgeTranslator:
     selected = top_k_layers(score, k_src_layers)
     W, B, R2 = _solve_all_layers(stats, selected, lam, progress=progress)
     tr = RidgeTranslator(
-        src_spec=stats.source, tgt_spec=stats.target, selected=selected, lam=lam,
-        W=W, b=B, fit_r2=R2,
+        src_spec=stats.source,
+        tgt_spec=stats.target,
+        selected=selected,
+        lam=lam,
+        W=W,
+        b=B,
+        fit_r2=R2,
         meta={
-            "stride": stats.stride, "n_seqs": stats.n_seqs, "max_seq_len": stats.seq_len,
+            "stride": stats.stride,
+            "n_seqs": stats.n_seqs,
+            "max_seq_len": stats.seq_len,
             "n_calib_tokens": {kind: int(acc.n) for kind, acc in stats.acc.items()},
             "selection_score": score.tolist(),
             "bos_excluded": True,
             "per_head_note": "each target head regressed on the full k * src_width source features; "
-                             "ridge output columns are independent, so these are the exact per-head "
-                             "closed-form solutions",
+            "ridge output columns are independent, so these are the exact per-head "
+            "closed-form solutions",
             **extra_meta,
         },
     )
@@ -372,10 +430,22 @@ def _finish(stats: CalibrationStats, k_src_layers: int, lam: float, score: np.nd
     return tr
 
 
-def fit(src_model, tgt_model, calib_texts, k_src_layers: int = DEFAULT_K, lam: float = DEFAULT_LAM,
-        *, tokenizer=None, tokenizer_src=None, stride: int = DEFAULT_STRIDE, max_len: int = 2048,
-        max_tokens: int | None = None, stats_device=None, progress: bool = True,
-        pair: ModelPair | None = None) -> RidgeTranslator:
+def fit(
+    src_model,
+    tgt_model,
+    calib_texts,
+    k_src_layers: int = DEFAULT_K,
+    lam: float = DEFAULT_LAM,
+    *,
+    tokenizer=None,
+    tokenizer_src=None,
+    stride: int = DEFAULT_STRIDE,
+    max_len: int = 2048,
+    max_tokens: int | None = None,
+    stats_device=None,
+    progress: bool = True,
+    pair: ModelPair | None = None,
+) -> RidgeTranslator:
     """Fit a translator with both models resident. The 3b -> 8b path.
 
     `calib_texts` is an iterable of raw strings or chat message lists. Both models are run on the
@@ -404,8 +474,7 @@ def fit(src_model, tgt_model, calib_texts, k_src_layers: int = DEFAULT_K, lam: f
         s = _subsample(pair.content_kv("src", ids), stride)
         t = _subsample(pair.content_kv("tgt", ids), stride)
         for ki, kind in enumerate(KINDS):
-            stats.acc[kind].update(torch.cat([f[ki] for f in s], dim=1),
-                                   torch.cat([f[ki] for f in t], dim=1))
+            stats.acc[kind].update(torch.cat([f[ki] for f in s], dim=1), torch.cat([f[ki] for f in t], dim=1))
         if progress and (i + 1) % 25 == 0:
             log.info("[fit] %d/%d texts, %d calibration tokens", i + 1, len(texts), stats.acc["K"].n)
         if max_tokens and stats.acc["K"].n >= max_tokens:
@@ -413,14 +482,23 @@ def fit(src_model, tgt_model, calib_texts, k_src_layers: int = DEFAULT_K, lam: f
             break
 
     score = selection_score(stats, 0.0)["mean"]
-    return _finish(stats, k_src_layers, lam, score,
-                   {"mode": "memory", "compat": report.to_dict()}, progress)
+    return _finish(stats, k_src_layers, lam, score, {"mode": "memory", "compat": report.to_dict()}, progress)
 
 
-def fit_sharded(pair: ModelPair, calib_texts, k_src_layers: int = DEFAULT_K, lam: float = DEFAULT_LAM,
-                *, shard_dir: str | Path, stride: int = DEFAULT_STRIDE, max_len: int = 2048,
-                tokens_per_shard: int = 8192, stats_device=None, keep_shards: bool = False,
-                progress: bool = True) -> RidgeTranslator:
+def fit_sharded(
+    pair: ModelPair,
+    calib_texts,
+    k_src_layers: int = DEFAULT_K,
+    lam: float = DEFAULT_LAM,
+    *,
+    shard_dir: str | Path,
+    stride: int = DEFAULT_STRIDE,
+    max_len: int = 2048,
+    tokens_per_shard: int = 8192,
+    stats_device=None,
+    keep_shards: bool = False,
+    progress: bool = True,
+) -> RidgeTranslator:
     """Fit without ever holding a model and the full statistics together. The 8b -> 70b path.
 
     Pass 1: the source model is resident and its content-space activations are streamed to disk in
@@ -440,8 +518,9 @@ def fit_sharded(pair: ModelPair, calib_texts, k_src_layers: int = DEFAULT_K, lam
     # ---- pass 1: source -> disk
     src_spec = pair.spec("src")
     token_ids: list[list[int]] = []
-    with ShardWriter(shard_dir, "src", src_spec.n_layers, src_spec.kv_width,
-                     tokens_per_shard=tokens_per_shard) as w:
+    with ShardWriter(
+        shard_dir, "src", src_spec.n_layers, src_spec.kv_width, tokens_per_shard=tokens_per_shard
+    ) as w:
         for i, text in enumerate(texts):
             ids_list = pair.encode(text, max_len)
             token_ids.append(ids_list)
@@ -491,12 +570,23 @@ def fit_sharded(pair: ModelPair, calib_texts, k_src_layers: int = DEFAULT_K, lam
     pair.unload("tgt")
 
     score = selection_score(stats, 0.0)["mean"]
-    tr = _finish(stats, k_src_layers, lam, score,
-                 {"mode": "sharded", "compat": report.to_dict(),
-                  "shard_dir": str(shard_dir), "tokens_per_shard": tokens_per_shard,
-                  "memory_estimate_bytes": est}, progress)
+    tr = _finish(
+        stats,
+        k_src_layers,
+        lam,
+        score,
+        {
+            "mode": "sharded",
+            "compat": report.to_dict(),
+            "shard_dir": str(shard_dir),
+            "tokens_per_shard": tokens_per_shard,
+            "memory_estimate_bytes": est,
+        },
+        progress,
+    )
     if not keep_shards:
         from kvroute.translate.shards import clear_shards
+
         clear_shards(shard_dir)
     return tr
 
@@ -513,5 +603,6 @@ class _AdHocPair(ModelPair):
         self.dtype = next(tgt_model.parameters()).dtype
         self.device_map = None
         from kvtransfer.rope import RopeCodec
+
         self.src_codec = RopeCodec.from_model(src_model)
         self.tgt_codec = RopeCodec.from_model(tgt_model)

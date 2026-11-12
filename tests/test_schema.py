@@ -1,5 +1,6 @@
 """Validation contract for TurnRecord. These tests are the executable form of the rules in
 CLAUDE.md > Turn record, so a schema change that breaks a rule shows up here first."""
+
 import json
 
 import pytest
@@ -107,21 +108,27 @@ def test_warm_requires_same_model_on_both_sides():
 def test_warm_prefills_the_prompt_but_not_the_history():
     """`prefill_ms` counts whatever was not already cached, which for warm is this turn's prompt.
     Warm's saving is the history, not the prompt, so a non-zero prefill_ms is correct."""
-    r = rec(condition="warm", src_model="llama-3.1-8b", translator=None, translate_ms=0.0,
-            prefill_ms=2.5, prefill_tokens=18, rollout="tgt")
+    r = rec(
+        condition="warm",
+        src_model="llama-3.1-8b",
+        translator=None,
+        translate_ms=0.0,
+        prefill_ms=2.5,
+        prefill_tokens=18,
+        rollout="tgt",
+    )
     assert r.prefill_ms == 2.5 and r.prefill_tokens == 18
 
 
 def test_translating_into_the_same_model_is_rejected():
     """A cache translated from a model into itself is the identity -- that is `warm`, not a map."""
-    with pytest.raises(ValidationError, match="into\\s*\\n?\\s*itself|identity"):
+    with pytest.raises(ValidationError, match=r"into\s*\n?\s*itself|identity"):
         rec(src_model="llama-3.1-8b", tgt_model="llama-3.1-8b", translator="ridge_k8")
 
 
 def test_cold_cannot_have_a_score_drop():
-    with pytest.raises(ValidationError, match="score_drop must be 0.0 or None"):
-        rec(condition="cold", translator=None, translate_ms=0.0, kl_cold_vs_cond=0.0,
-            score_drop=0.3)
+    with pytest.raises(ValidationError, match=r"score_drop must be 0\.0 or None"):
+        rec(condition="cold", translator=None, translate_ms=0.0, kl_cold_vs_cond=0.0, score_drop=0.3)
 
 
 def test_is_safe_and_label_rule_must_travel_together():
@@ -160,7 +167,7 @@ def test_translated_requires_a_source_model():
 
 
 def test_cold_cannot_diverge_from_itself():
-    with pytest.raises(ValidationError, match="kl_cold_vs_cond must be 0.0 or None"):
+    with pytest.raises(ValidationError, match=r"kl_cold_vs_cond must be 0\.0 or None"):
         rec(condition="cold", translator=None, translate_ms=0.0, kl_cold_vs_cond=0.012)
 
 
@@ -246,10 +253,17 @@ def test_run_meta_validates():
 
 # ------------------------------------------------------------------- resume_N and direction
 
-@pytest.mark.parametrize(("cond", "kind", "n"), [
-    ("resume_256", "resume", 256), ("hybrid_64", "hybrid", 64),
-    ("warm", "warm", None), ("cold", "cold", None), ("translated", "translated", None),
-])
+
+@pytest.mark.parametrize(
+    ("cond", "kind", "n"),
+    [
+        ("resume_256", "resume", 256),
+        ("hybrid_64", "hybrid", 64),
+        ("warm", "warm", None),
+        ("cold", "cold", None),
+        ("translated", "translated", None),
+    ],
+)
 def test_condition_kind_and_gap(cond, kind, n):
     over = {"condition": cond, "translator": "ridge_k8" if kind in ("hybrid", "translated") else None}
     if kind in ("warm", "resume"):
@@ -264,8 +278,9 @@ def test_condition_kind_and_gap(cond, kind, n):
 
 def test_resume_reuses_the_targets_own_cache():
     """resume_N means the TARGET held an earlier prefix, so both sides must be the same model."""
-    r = rec(condition="resume_256", src_model="llama-3.1-8b", translator=None, translate_ms=0.0,
-            rollout="tgt")
+    r = rec(
+        condition="resume_256", src_model="llama-3.1-8b", translator=None, translate_ms=0.0, rollout="tgt"
+    )
     assert r.reuses_own_cache and r.direction == "same"
     with pytest.raises(ValidationError, match="must equal tgt_model"):
         rec(condition="resume_256", src_model="llama-3.2-3b", translator=None, translate_ms=0.0)
@@ -275,8 +290,7 @@ def test_resume_runs_no_translator():
     with pytest.raises(ValidationError, match="translate_ms must be 0"):
         rec(condition="resume_256", src_model="llama-3.1-8b", translator=None, translate_ms=5.0)
     with pytest.raises(ValidationError, match="only meaningful for a translating condition"):
-        rec(condition="resume_256", src_model="llama-3.1-8b", translator="ridge_k8",
-            translate_ms=0.0)
+        rec(condition="resume_256", src_model="llama-3.1-8b", translator="ridge_k8", translate_ms=0.0)
 
 
 @pytest.mark.parametrize("cond", ["resume", "resume_0", "resume_-1"])
@@ -285,28 +299,52 @@ def test_bad_resume_conditions(cond):
         rec(condition=cond)
 
 
-@pytest.mark.parametrize(("src", "tgt", "want"), [
-    ("llama-3.2-3b", "llama-3.1-8b", "up"),
-    ("llama-3.1-8b", "llama-3.2-3b", "down"),
-    ("llama-3.1-8b", "llama-3.1-8b", "same"),
-    ("llama-3-70b", "llama-3.1-70b", "same"),       # same tier
-])
+@pytest.mark.parametrize(
+    ("src", "tgt", "want"),
+    [
+        ("llama-3.2-3b", "llama-3.1-8b", "up"),
+        ("llama-3.1-8b", "llama-3.2-3b", "down"),
+        ("llama-3.1-8b", "llama-3.1-8b", "same"),
+        ("llama-3-70b", "llama-3.1-70b", "same"),  # same tier
+    ],
+)
 def test_direction(src, tgt, want):
-    over = {"src_model": src, "tgt_model": tgt, "condition": "cold", "translator": None,
-            "translate_ms": 0.0, "kl_cold_vs_cond": 0.0}
+    over = {
+        "src_model": src,
+        "tgt_model": tgt,
+        "condition": "cold",
+        "translator": None,
+        "translate_ms": 0.0,
+        "kl_cold_vs_cond": 0.0,
+    }
     assert TurnRecord(**(PLAN_EXAMPLE | over)).direction == want
 
 
 def test_downgrade_cold_may_carry_a_real_score_drop():
     """On a downgrade, cold-on-the-smaller-model is genuinely worse than the stronger model's
     answer, and that gap is the capability cost. Only a cold-referenced cold must be zero."""
-    r = rec(condition="cold", src_model="llama-3.1-8b", tgt_model="llama-3.2-3b", translator=None,
-            translate_ms=0.0, kl_cold_vs_cond=0.0, score_drop=0.4,
-            score_reference="llama-3.1-8b", is_safe=False, label_rule="score_drop<=0.0")
+    r = rec(
+        condition="cold",
+        src_model="llama-3.1-8b",
+        tgt_model="llama-3.2-3b",
+        translator=None,
+        translate_ms=0.0,
+        kl_cold_vs_cond=0.0,
+        score_drop=0.4,
+        score_reference="llama-3.1-8b",
+        is_safe=False,
+        label_rule="score_drop<=0.0",
+    )
     assert r.direction == "down" and r.score_drop == 0.4
-    with pytest.raises(ValidationError, match="score_drop\\s*\\n?\\s*must be 0.0 or None"):
-        rec(condition="cold", translator=None, translate_ms=0.0, kl_cold_vs_cond=0.0,
-            score_drop=0.4, score_reference="cold")
+    with pytest.raises(ValidationError, match=r"score_drop\s*\n?\s*must be 0\.0 or None"):
+        rec(
+            condition="cold",
+            translator=None,
+            translate_ms=0.0,
+            kl_cold_vs_cond=0.0,
+            score_drop=0.4,
+            score_reference="cold",
+        )
 
 
 def test_score_drop_requires_a_named_reference():
@@ -316,17 +354,20 @@ def test_score_drop_requires_a_named_reference():
 
 def test_both_directions_of_each_pair_are_registered():
     from kvroute.schema import MODEL_PAIRS, MODEL_RANK
+
     up, down = MODEL_PAIRS["primary"], MODEL_PAIRS["primary_down"]
     assert up == tuple(reversed(down))
     assert MODEL_RANK[up[0]] < MODEL_RANK[up[1]]
-    assert MODEL_PAIRS["primary"] == ("llama-3.2-3b", "llama-3.1-8b"), \
+    assert MODEL_PAIRS["primary"] == ("llama-3.2-3b", "llama-3.1-8b"), (
         "the primary pair is the matched-KV pair Exp 3a measured"
+    )
 
 
 def test_every_registered_pair_uses_a_registered_slug():
     """A pair naming a slug we never download is a run that dies at model load, not a typo
     that surfaces in review."""
     from kvroute.schema import MODEL_PAIRS, MODEL_RANK, MODEL_SLUGS
+
     for name, (src, tgt) in MODEL_PAIRS.items():
         assert src in MODEL_SLUGS, f"{name}: unknown src slug {src}"
         assert tgt in MODEL_SLUGS, f"{name}: unknown tgt slug {tgt}"
@@ -337,5 +378,6 @@ def test_the_1b_is_not_registered():
     """Dropped on 2026-11-11: it was the only mismatched-KV model we shipped, and keeping it
     would have meant re-establishing Exp 3a's thresholds for the primary pair."""
     from kvroute.schema import MODEL_RANK, MODEL_SLUGS
+
     assert "llama-3.2-1b" not in MODEL_SLUGS
     assert "llama-3.2-1b" not in MODEL_RANK

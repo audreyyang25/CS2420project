@@ -15,12 +15,13 @@ Layout: one safetensors file per shard per role, holding `"{kind}.{layer}"` -> [
 themselves accumulate in fp32/fp64). `safe_open` reads only the layers a given solve asks for, so
 peak host memory is a few layers, not the whole shard set.
 """
+
 from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Iterator, Sequence
 
 import torch
 from safetensors.torch import load_file, safe_open, save_file
@@ -31,13 +32,20 @@ KINDS = ("K", "V")
 class ShardWriter:
     """Buffers per-layer [T, width] features and flushes a shard once it holds `tokens_per_shard`."""
 
-    def __init__(self, root: str | Path, role: str, n_layers: int, width: int,
-                 tokens_per_shard: int = 16_384, dtype: torch.dtype = torch.float16):
+    def __init__(
+        self,
+        root: str | Path,
+        role: str,
+        n_layers: int,
+        width: int,
+        tokens_per_shard: int = 16_384,
+        dtype: torch.dtype = torch.float16,
+    ):
         self.dir = Path(root) / role
         self.dir.mkdir(parents=True, exist_ok=True)
         self.role, self.n_layers, self.width = role, n_layers, width
         self.tokens_per_shard, self.dtype = tokens_per_shard, dtype
-        self.buf: dict[str, list[torch.Tensor]] = {f"{k}.{l}": [] for k in KINDS for l in range(n_layers)}
+        self.buf: dict[str, list[torch.Tensor]] = {f"{k}.{li}": [] for k in KINDS for li in range(n_layers)}
         self.buffered = 0
         self.n_shards = 0
         self.n_tokens = 0
@@ -48,9 +56,9 @@ class ShardWriter:
         if len(feats) != self.n_layers:
             raise ValueError(f"expected {self.n_layers} layers, got {len(feats)}")
         n = feats[0][0].shape[0]
-        for l, (k, v) in enumerate(feats):
-            self.buf[f"K.{l}"].append(k.detach().to("cpu", self.dtype))
-            self.buf[f"V.{l}"].append(v.detach().to("cpu", self.dtype))
+        for li, (k, v) in enumerate(feats):
+            self.buf[f"K.{li}"].append(k.detach().to("cpu", self.dtype))
+            self.buf[f"V.{li}"].append(v.detach().to("cpu", self.dtype))
         self.buffered += n
         self.n_tokens += n
         if self.buffered >= self.tokens_per_shard:
@@ -70,14 +78,18 @@ class ShardWriter:
     def close(self) -> dict:
         self.flush()
         meta = {
-            "role": self.role, "n_layers": self.n_layers, "width": self.width,
-            "n_shards": self.n_shards, "n_tokens": self.n_tokens,
-            "shard_tokens": self.shard_tokens, "dtype": str(self.dtype).replace("torch.", ""),
+            "role": self.role,
+            "n_layers": self.n_layers,
+            "width": self.width,
+            "n_shards": self.n_shards,
+            "n_tokens": self.n_tokens,
+            "shard_tokens": self.shard_tokens,
+            "dtype": str(self.dtype).replace("torch.", ""),
         }
         (self.dir / "meta.json").write_text(json.dumps(meta, indent=2))
         return meta
 
-    def __enter__(self) -> "ShardWriter":
+    def __enter__(self) -> ShardWriter:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -106,25 +118,28 @@ class ShardReader:
     def __len__(self) -> int:
         return len(self.paths)
 
-    def read(self, i: int, kind: str, layers: Sequence[int] | None = None,
-             device=None, dtype=torch.float32) -> torch.Tensor:
+    def read(
+        self, i: int, kind: str, layers: Sequence[int] | None = None, device=None, dtype=torch.float32
+    ) -> torch.Tensor:
         """Shard `i`, kind `K`/`V`, layers concatenated along the feature axis -> [n_tok, len(layers)*width].
 
         Only the requested layers are read off disk.
         """
         layers = list(range(self.n_layers)) if layers is None else list(layers)
         with safe_open(str(self.paths[i]), framework="pt", device="cpu") as f:
-            parts = [f.get_tensor(f"{kind}.{l}") for l in layers]
+            parts = [f.get_tensor(f"{kind}.{li}") for li in layers]
         x = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
         return x.to(device=device, dtype=dtype) if (device is not None or dtype is not None) else x
 
-    def iter_batches(self, kind: str, layers: Sequence[int] | None = None, device=None,
-                     dtype=torch.float32) -> Iterator[torch.Tensor]:
+    def iter_batches(
+        self, kind: str, layers: Sequence[int] | None = None, device=None, dtype=torch.float32
+    ) -> Iterator[torch.Tensor]:
         for i in range(len(self.paths)):
             yield self.read(i, kind, layers, device=device, dtype=dtype)
 
-    def all_tokens(self, kind: str, layers: Sequence[int] | None = None, device=None,
-                   dtype=torch.float32) -> torch.Tensor:
+    def all_tokens(
+        self, kind: str, layers: Sequence[int] | None = None, device=None, dtype=torch.float32
+    ) -> torch.Tensor:
         """Every token, concatenated. Only for held-out evaluation sets small enough to fit."""
         return torch.cat(list(self.iter_batches(kind, layers, device=device, dtype=dtype)))
 

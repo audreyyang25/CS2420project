@@ -1,4 +1,5 @@
 """Conversation-level splits: determinism, no leakage, balance, and the None-vs-empty rule."""
+
 import json
 
 import pytest
@@ -22,8 +23,14 @@ def convs(n, benchmark="b", task_types=("chat",), depths=(4,)):
     for i in range(n):
         tt = task_types[i % len(task_types)]
         d = depths[i % len(depths)]
-        out.append(Conversation(conv_id=f"{benchmark}_{i:04d}", benchmark=benchmark,
-                                task_type=tt, user_turns=[f"turn {t}" for t in range(d)]))
+        out.append(
+            Conversation(
+                conv_id=f"{benchmark}_{i:04d}",
+                benchmark=benchmark,
+                task_type=tt,
+                user_turns=[f"turn {t}" for t in range(d)],
+            )
+        )
     return out
 
 
@@ -63,8 +70,7 @@ def test_stratifies_task_type_and_depth():
     by_id = {x.conv_id: x for x in c}
     for tt in ("chat", "function_call", "retrieval"):
         for bucket in ("2-3", "4-7", "8-15", "16+"):
-            ids = [i for i, x in by_id.items()
-                   if x.task_type == tt and depth_bucket(x.n_turns) == bucket]
+            ids = [i for i, x in by_id.items() if x.task_type == tt and depth_bucket(x.n_turns) == bucket]
             if len(ids) < 5:
                 continue
             train = sum(1 for i in ids if where[i] == "train")
@@ -130,9 +136,11 @@ def test_load_benchmark_applies_the_split_and_limit_in_the_right_order(tmp_path,
     import kvroute.bench.splits as sp
 
     path = tmp_path / "c.jsonl"
-    path.write_text("\n".join(
-        json.dumps({"conv_id": f"x{i}", "task_type": "chat", "user_turns": ["a", "b"]})
-        for i in range(60)))
+    path.write_text(
+        "\n".join(
+            json.dumps({"conv_id": f"x{i}", "task_type": "chat", "user_turns": ["a", "b"]}) for i in range(60)
+        )
+    )
     all_convs = list(load_benchmark("jsonl", path=path))
     s = make_splits(all_convs, FRACTIONS)
     write_splits("jsonl", s, seed=0, stratify_by=("task_type",), splits_dir=tmp_path)

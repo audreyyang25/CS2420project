@@ -15,6 +15,7 @@ line. Every stage reads and writes it:
 
 Nothing here computes anything: these are declarative models with validation only.
 """
+
 from __future__ import annotations
 
 import re
@@ -24,8 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 # ------------------------------------------------------------------------------------ conditions
 
-CONDITION_RE = re.compile(
-    r"^(?:warm|cold|translated|text|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*))$")
+CONDITION_RE = re.compile(r"^(?:warm|cold|translated|text|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*))$")
 """Allowed values of `TurnRecord.condition`, the handoff used to give the target model the history.
 
 warm        target already holds the history in its own KV cache (no transfer, no prefill)
@@ -47,7 +47,7 @@ that cache is still resident, which is a serving-system assumption, not a model 
 
 BASE_CONDITIONS = ("warm", "cold", "translated", "text")
 TRANSLATING_CONDITIONS = ("translated",)  # plus every hybrid_N; see `TurnRecord.is_translating`
-SAME_MODEL_CONDITIONS = ("warm",)         # plus every resume_N: the target reuses its OWN cache
+SAME_MODEL_CONDITIONS = ("warm",)  # plus every resume_N: the target reuses its OWN cache
 
 # ---------------------------------------------------------------------------------------- models
 
@@ -73,7 +73,7 @@ MODEL_RANK: dict[str, int] = {
 
 MODEL_PAIRS: dict[str, tuple[str, str]] = {
     # Escalation: a small model hands off to a larger one.
-    "primary": ("llama-3.2-3b", "llama-3.1-8b"),      # matched-KV; exactly what Exp 3a measured
+    "primary": ("llama-3.2-3b", "llama-3.1-8b"),  # matched-KV; exactly what Exp 3a measured
     "secondary": ("llama-3.1-8b", "llama-3-70b"),
     "secondary_fallback": ("llama-3.1-8b", "llama-3.1-70b"),
     # Downgrade: the router must also know when to switch BACK to a cheaper model. The ridge is
@@ -165,7 +165,8 @@ class TurnRecord(BaseModel):
         "prefills the prompt only, not the history.",
     )
     prefill_tokens: int | None = Field(
-        default=None, ge=0,
+        default=None,
+        ge=0,
         description="how many tokens that prefill covered. Lets route/ model cost in tokens rather "
         "than inferring it from milliseconds measured on one GPU.",
     )
@@ -232,7 +233,7 @@ class TurnRecord(BaseModel):
     def condition_kind(self) -> str:
         """'warm' | 'cold' | 'translated' | 'text' | 'hybrid' | 'resume'."""
         m = CONDITION_RE.match(self.condition)
-        return (m.group("kind") if m and m.group("kind") else self.condition)
+        return m.group("kind") if m and m.group("kind") else self.condition
 
     @property
     def gap_n(self) -> int | None:
@@ -294,9 +295,8 @@ class TurnRecord(BaseModel):
 
     @model_validator(mode="after")
     def _check_condition_consistency(self) -> TurnRecord:
-        if self.is_translating or self.reuses_own_cache:
-            if self.src_model is None:
-                raise ValueError(f"condition={self.condition!r} requires src_model")
+        if (self.is_translating or self.reuses_own_cache) and self.src_model is None:
+            raise ValueError(f"condition={self.condition!r} requires src_model")
         if self.reuses_own_cache and self.src_model != self.tgt_model:
             raise ValueError(
                 f"condition={self.condition!r} continues from the target's own cache, so src_model "
@@ -341,8 +341,10 @@ class TurnRecord(BaseModel):
         if (self.is_safe is None) != (self.label_rule is None):
             raise ValueError("is_safe and label_rule must be set together, or both left None")
         if self.score_drop is not None and self.score_reference is None:
-            raise ValueError("score_drop needs score_reference: a drop from an unnamed baseline "
-                             "cannot be compared with anything")
+            raise ValueError(
+                "score_drop needs score_reference: a drop from an unnamed baseline "
+                "cannot be compared with anything"
+            )
         return self
 
     @model_validator(mode="after")
@@ -350,8 +352,7 @@ class TurnRecord(BaseModel):
         # Turn 0 has no history, so there is no cache to hand off.
         if self.turn_idx == 0 and self.condition != "cold":
             raise ValueError(
-                f"turn_idx=0 has no history to hand off; condition must be 'cold', got "
-                f"{self.condition!r}"
+                f"turn_idx=0 has no history to hand off; condition must be 'cold', got {self.condition!r}"
             )
         if self.turn_idx == 0 and self.history_tokens != 0:
             raise ValueError(f"turn_idx=0 must have history_tokens=0, got {self.history_tokens}")

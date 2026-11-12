@@ -10,14 +10,16 @@ implemented here (nor the mrcr / bfcl_v4_mt probes).
 `labels/run.py --dry-run` and the CPU tests use so the pipeline is runnable before the benchmarks
 land.
 """
+
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Protocol
+from typing import Protocol
 
-Message = dict        # {"role": "user" | "assistant" | "system", "content": str}
+Message = dict  # {"role": "user" | "assistant" | "system", "content": str}
 
 
 @dataclass
@@ -91,6 +93,7 @@ def register_adapter(name: str) -> Callable[[AdapterFn], AdapterFn]:
     def deco(fn: AdapterFn) -> AdapterFn:
         _REGISTRY[name] = fn
         return fn
+
     return deco
 
 
@@ -135,9 +138,16 @@ def no_scorer(conv: Conversation, turn_idx: int, output: str) -> float | None:
 
 # --------------------------------------------------------------------------- the jsonl adapter
 
+
 @register_adapter("jsonl")
-def jsonl_adapter(path: str | Path | None = None, split: str | None = None, limit: int | None = None,
-                  benchmark: str = "jsonl", scorer: Scorer | None = None, **_) -> Benchmark:
+def jsonl_adapter(
+    path: str | Path | None = None,
+    split: str | None = None,
+    limit: int | None = None,
+    benchmark: str = "jsonl",
+    scorer: Scorer | None = None,
+    **_,
+) -> Benchmark:
     """Conversations from a local JSONL file, one object per conversation:
 
         {"conv_id": "x1", "task_type": "chat", "user_turns": ["hi", "and then?"],
@@ -154,16 +164,17 @@ def jsonl_adapter(path: str | Path | None = None, split: str | None = None, limi
         if not line:
             continue
         obj = json.loads(line)
-        convs.append(Conversation(
-            conv_id=obj["conv_id"],
-            benchmark=obj.get("benchmark", benchmark),
-            task_type=obj.get("task_type", "chat"),
-            user_turns=[_msg(m, "user") for m in obj["user_turns"]],
-            reference=[_msg(m, "assistant") if m is not None else None
-                       for m in obj.get("reference", [])],
-            system=obj.get("system"),
-            meta=obj.get("meta", {}),
-        ))
+        convs.append(
+            Conversation(
+                conv_id=obj["conv_id"],
+                benchmark=obj.get("benchmark", benchmark),
+                task_type=obj.get("task_type", "chat"),
+                user_turns=[_msg(m, "user") for m in obj["user_turns"]],
+                reference=[_msg(m, "assistant") if m is not None else None for m in obj.get("reference", [])],
+                system=obj.get("system"),
+                meta=obj.get("meta", {}),
+            )
+        )
         if limit and len(convs) >= limit:
             break
     return Benchmark(benchmark, convs, scorer or no_scorer)
@@ -179,9 +190,18 @@ def write_jsonl_conversations(path: str | Path, convs: Iterable[Conversation]) -
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         for c in convs:
-            fh.write(json.dumps({
-                "conv_id": c.conv_id, "benchmark": c.benchmark, "task_type": c.task_type,
-                "user_turns": c.user_turns, "reference": c.reference, "system": c.system,
-                "meta": c.meta,
-            }) + "\n")
+            fh.write(
+                json.dumps(
+                    {
+                        "conv_id": c.conv_id,
+                        "benchmark": c.benchmark,
+                        "task_type": c.task_type,
+                        "user_turns": c.user_turns,
+                        "reference": c.reference,
+                        "system": c.system,
+                        "meta": c.meta,
+                    }
+                )
+                + "\n"
+            )
     return path

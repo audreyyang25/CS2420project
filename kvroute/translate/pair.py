@@ -17,6 +17,7 @@ frequencies). `compat_report()` records the mismatch so it can be stated in the 
 **Matched-KV.** Heo et al. only validate pairs with the same KV-head count and per-head dim. Our
 every shipped pair is one of those -- see `MATCHED_KV_NOTE`.
 """
+
 from __future__ import annotations
 
 import sys
@@ -67,14 +68,18 @@ class CompatReport:
     src: dict
     tgt: dict
     matched_kv: bool
-    tokenizer: str              # "identical" | "compatible" | "incompatible"
+    tokenizer: str  # "identical" | "compatible" | "incompatible"
     rope_mismatch: bool
     notes: list[str]
 
     def to_dict(self) -> dict:
         return {
-            "src": self.src, "tgt": self.tgt, "matched_kv": self.matched_kv,
-            "tokenizer": self.tokenizer, "rope_mismatch": self.rope_mismatch, "notes": self.notes,
+            "src": self.src,
+            "tgt": self.tgt,
+            "matched_kv": self.matched_kv,
+            "tokenizer": self.tokenizer,
+            "rope_mismatch": self.rope_mismatch,
+            "notes": self.notes,
         }
 
 
@@ -87,8 +92,7 @@ def _spec_dict(model, slug: str) -> dict:
         "hf_id": MODEL_SLUGS.get(slug, slug),
         "n_attention_heads": int(getattr(text_cfg, "num_attention_heads", 0)),
         "hidden_size": int(getattr(text_cfg, "hidden_size", 0)),
-        "rope_scaling": getattr(text_cfg, "rope_scaling", None)
-        or getattr(text_cfg, "rope_parameters", None),
+        "rope_scaling": getattr(text_cfg, "rope_scaling", None) or getattr(text_cfg, "rope_parameters", None),
         "dtype": str(next(model.parameters()).dtype),
     }
 
@@ -114,8 +118,15 @@ class ModelPair:
     the other model or with the moment statistics.
     """
 
-    def __init__(self, src_slug: str, tgt_slug: str, device=None, dtype=None, load_models: bool = True,
-                 device_map: str | None = None):
+    def __init__(
+        self,
+        src_slug: str,
+        tgt_slug: str,
+        device=None,
+        dtype=None,
+        load_models: bool = True,
+        device_map: str | None = None,
+    ):
         self.src_slug, self.tgt_slug = src_slug, tgt_slug
         self.src_id, self.tgt_id = MODEL_SLUGS[src_slug], MODEL_SLUGS[tgt_slug]
         self.device = torch.device(
@@ -123,7 +134,7 @@ class ModelPair:
         )
         self.dtype = dtype
         self.device_map = device_map
-        self.tok = load_tokenizer(self.tgt_id)          # the target's tokenizer is the reference
+        self.tok = load_tokenizer(self.tgt_id)  # the target's tokenizer is the reference
         self.tok_src = load_tokenizer(self.src_id)
         self.src = self.tgt = None
         self.src_codec = self.tgt_codec = None
@@ -175,13 +186,19 @@ class ModelPair:
         """
         for i, t in enumerate(texts):
             a = self.encode(t, max_len)
-            b = (self.tok_src(t)["input_ids"] if isinstance(t, str)
-                 else self.tok_src.apply_chat_template(t, add_generation_prompt=False))[:max_len or None]
+            b = (
+                self.tok_src(t)["input_ids"]
+                if isinstance(t, str)
+                else self.tok_src.apply_chat_template(t, add_generation_prompt=False)
+            )[: max_len or None]
             if list(a) != list(b):
-                where = next((j for j, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                where = next(
+                    (j for j, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b))
+                )
                 raise AssertionError(
                     f"{self.src_slug} and {self.tgt_slug} tokenize calibration text {i} differently "
-                    f"(first difference at position {where}: {a[where:where + 4]} vs {b[where:where + 4]}; "
+                    f"(first difference at position {where}: "
+                    f"{a[where : where + 4]} vs {b[where : where + 4]}; "
                     f"lengths {len(a)} vs {len(b)}). Translation requires identical tokens at identical "
                     f"positions. Llama 3 and Llama 3.1 are the usual cause -- check the pair before "
                     f"changing anything else."
@@ -215,8 +232,9 @@ class ModelPair:
                 f"content-space map (strip with the source's rotary module, re-apply with the "
                 f"target's), but it must be stated wherever this pair's numbers appear."
             )
-        return CompatReport(src, tgt, matched, tokenizer_compatibility(self.tok_src, self.tok),
-                            rope_mismatch, notes)
+        return CompatReport(
+            src, tgt, matched, tokenizer_compatibility(self.tok_src, self.tok), rope_mismatch, notes
+        )
 
     def warn_rope_mismatch(self) -> CompatReport:
         rep = self.compat_report()
@@ -244,8 +262,8 @@ class ModelPair:
         out = model(input_ids=ids.to(self.device), use_cache=True, logits_to_keep=1)
         pos = torch.arange(ids.shape[1], device=self.device)
         feats = []
-        for l in range(n_layers):
-            k, v = cache_layer(out.past_key_values, l)
+        for li in range(n_layers):
+            k, v = cache_layer(out.past_key_values, li)
             feats.append((_flatten(codec.strip(k.float(), pos)), _flatten(v.float())))
         del out
         return feats

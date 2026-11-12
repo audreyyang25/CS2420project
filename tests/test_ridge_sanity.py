@@ -14,12 +14,12 @@ established for the default and this test is a true reproduction rather than a n
 Set it to `secondary` to check 8b -> 70b, where the threshold is NOT established -- that pair
 also crosses the Llama 3 / 3.1 tokenizer and RoPE boundary.
 """
+
 from __future__ import annotations
 
 import os
 
 import pytest
-
 from conftest import needs_cuda, needs_torch
 
 pytestmark = [needs_torch, needs_cuda, pytest.mark.gpu, pytest.mark.slow]
@@ -27,7 +27,7 @@ pytestmark = [needs_torch, needs_cuda, pytest.mark.gpu, pytest.mark.slow]
 N_HELDOUT = 20
 WITHIN = float(os.environ.get("KVROUTE_SANITY_WITHIN", "0.15"))
 PAIR = os.environ.get("KVROUTE_SANITY_PAIR", "primary")
-BETTER_BY = 1.5   # empty/shuffled must be at least this many times worse in excess NLL over cold
+BETTER_BY = 1.5  # empty/shuffled must be at least this many times worse in excess NLL over cold
 
 
 def _held_out_texts(n=N_HELDOUT, min_chars=600):
@@ -35,6 +35,7 @@ def _held_out_texts(n=N_HELDOUT, min_chars=600):
     without a dataset download."""
     try:
         from datasets import load_dataset
+
         ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="test_sft", streaming=True)
         out = []
         for row in ds:
@@ -43,11 +44,12 @@ def _held_out_texts(n=N_HELDOUT, min_chars=600):
                 out.append(text[:4000])
             if len(out) >= n:
                 return out
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[sanity] ultrachat unavailable ({type(e).__name__}); using repo prose")
     from pathlib import Path
+
     repo = Path(__file__).resolve().parents[1]
-    docs = sorted(repo.glob("kvroute/**/*.py")) + [repo / "CLAUDE.md"]
+    docs = [*sorted(repo.glob("kvroute/**/*.py")), repo / "CLAUDE.md"]
     texts = [p.read_text()[:4000] for p in docs if p.stat().st_size > min_chars]
     assert len(texts) >= n, f"only {len(texts)} fallback texts; lower N_HELDOUT"
     return texts[:n]
@@ -59,17 +61,28 @@ def fitted(tmp_path_factory):
 
     from kvroute.translate.pair import ModelPair, resolve_pair
     from kvroute.translate.ridge import fit
+
     src, tgt = resolve_pair(PAIR)
     pair = ModelPair(src, tgt)
     report = pair.compat_report()
-    print(f"\n[sanity] {src} -> {tgt}: matched_kv={report.matched_kv} "
-          f"tokenizer={report.tokenizer} rope_mismatch={report.rope_mismatch}")
+    print(
+        f"\n[sanity] {src} -> {tgt}: matched_kv={report.matched_kv} "
+        f"tokenizer={report.tokenizer} rope_mismatch={report.rope_mismatch}"
+    )
     for note in report.notes:
         print(f"[sanity] NOTE: {note}")
     calib = _held_out_texts(60)[:40]
-    held = _held_out_texts(60)[40:40 + N_HELDOUT]
-    tr = fit(pair.src, pair.tgt, calib, k_src_layers=8, lam=0.01, pair=pair, max_len=2048,
-             stats_device=torch.device("cuda"))
+    held = _held_out_texts(60)[40 : 40 + N_HELDOUT]
+    tr = fit(
+        pair.src,
+        pair.tgt,
+        calib,
+        k_src_layers=8,
+        lam=0.01,
+        pair=pair,
+        max_len=2048,
+        stats_device=torch.device("cuda"),
+    )
     tr.bind(pair)
     return pair, tr, held
 
@@ -78,21 +91,25 @@ def _nll(pair, cache, past_len, tail_ids):
     """Mean NLL the target assigns to `tail_ids` continuing from `cache`."""
     import torch
     import torch.nn.functional as F
-
     from kvtransfer.hf import forward_with_cache
+
     x = torch.tensor([tail_ids], device=pair.device)
     with torch.no_grad():
-        out = (pair.tgt(input_ids=x, use_cache=False) if cache is None
-               else forward_with_cache(pair.tgt, cache, x, past_len=past_len))
+        out = (
+            pair.tgt(input_ids=x, use_cache=False)
+            if cache is None
+            else forward_with_cache(pair.tgt, cache, x, past_len=past_len)
+        )
     logp = F.log_softmax(out.logits[0].float(), -1)
     return float(-logp[:-1].gather(1, x[0, 1:, None])[:, 0].mean())
 
 
 def test_translated_cache_is_within_15_percent_of_cold(fitted):
     import torch
+    from kvtransfer.hf import cache_layer, crop_cache, list_to_cache
 
     from kvroute.translate.ridge import RidgeTranslator  # noqa: F401
-    from kvtransfer.hf import cache_layer, crop_cache, list_to_cache
+
     pair, tr, held = fitted
 
     rows = []
@@ -101,10 +118,14 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
         split = len(ids) // 2
         hist, tail = ids[:split], ids[split:]
         with torch.no_grad():
-            src_cache = crop_cache(pair.src(input_ids=torch.tensor([hist], device=pair.device),
-                                            use_cache=True).past_key_values, len(hist))
-            tgt_cache = crop_cache(pair.tgt(input_ids=torch.tensor([hist], device=pair.device),
-                                            use_cache=True).past_key_values, len(hist))
+            src_cache = crop_cache(
+                pair.src(input_ids=torch.tensor([hist], device=pair.device), use_cache=True).past_key_values,
+                len(hist),
+            )
+            tgt_cache = crop_cache(
+                pair.tgt(input_ids=torch.tensor([hist], device=pair.device), use_cache=True).past_key_values,
+                len(hist),
+            )
 
         cold = _nll(pair, tgt_cache, len(hist), tail)
         translated = _nll(pair, tr.apply(src_cache), len(hist), tail)
@@ -114,8 +135,12 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
         trans = tr.apply(src_cache)
         perm = torch.randperm(len(hist), device=pair.device)
         shuffled = list_to_cache(
-            [(k[:, :, perm], v[:, :, perm]) for k, v in
-             (cache_layer(trans, l) for l in range(tr.tgt_spec.n_layers))], pair.tgt)
+            [
+                (k[:, :, perm], v[:, :, perm])
+                for k, v in (cache_layer(trans, li) for li in range(tr.tgt_spec.n_layers))
+            ],
+            pair.tgt,
+        )
         shuf = _nll(pair, shuffled, len(hist), tail)
 
         rows.append((cold, translated, empty, shuf))
@@ -123,10 +148,13 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
         torch.cuda.empty_cache()
 
     import statistics as st
+
     cold, translated, empty, shuf = (st.mean([r[i] for r in rows]) for i in range(4))
     rel = (translated - cold) / cold
-    print(f"\n[sanity] n={len(rows)} mean NLL  cold={cold:.4f}  translated={translated:.4f} "
-          f"({rel:+.1%})  empty={empty:.4f}  shuffled={shuf:.4f}")
+    print(
+        f"\n[sanity] n={len(rows)} mean NLL  cold={cold:.4f}  translated={translated:.4f} "
+        f"({rel:+.1%})  empty={empty:.4f}  shuffled={shuf:.4f}"
+    )
 
     assert rel <= WITHIN, (
         f"translated NLL is {rel:.1%} above cold, over the {WITHIN:.0%} budget. "

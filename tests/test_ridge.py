@@ -5,11 +5,11 @@ test_ridge_sanity.py. They check the things that would silently produce wrong nu
 identity pair reproduces the target's own cache, that the per-head maps really are the per-head
 solutions, that shapes survive a mismatched-KV pair, and that save/load is lossless.
 """
+
 from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from conftest import StubTokenizer, needs_torch, tiny_llama
 
 pytestmark = needs_torch
@@ -22,18 +22,30 @@ def fitted_identity(tmp_path, calib_texts):
     import torch
 
     from kvroute.translate.ridge import fit
+
     m = tiny_llama()
     tok = StubTokenizer()
-    tr = fit(m, m, calib_texts, k_src_layers=1, lam=1e-6, tokenizer=tok, stride=1, max_len=64,
-             progress=False, stats_device=torch.device("cpu"))
+    tr = fit(
+        m,
+        m,
+        calib_texts,
+        k_src_layers=1,
+        lam=1e-6,
+        tokenizer=tok,
+        stride=1,
+        max_len=64,
+        progress=False,
+        stats_device=torch.device("cpu"),
+    )
     return tr, m, tok
 
 
 def test_identity_pair_recovers_the_target_cache(fitted_identity, calib_texts):
     import torch
+    from kvtransfer.hf import cache_layer
 
     from kvroute.translate.ridge import _AdHocPair
-    from kvtransfer.hf import cache_layer
+
     tr, m, tok = fitted_identity
     pair = _AdHocPair(m, m, tok, tok)
     tr.bind(pair, use_tgt_bos=False)
@@ -44,14 +56,14 @@ def test_identity_pair_recovers_the_target_cache(fitted_identity, calib_texts):
     translated = tr.apply(out.past_key_values)
 
     # per-layer R^2 of the translated cache against the model's own
-    for l in range(tr.tgt_spec.n_layers):
+    for li in range(tr.tgt_spec.n_layers):
         for i in (0, 1):
-            true = cache_layer(out.past_key_values, l)[i].float()
-            got = cache_layer(translated, l)[i].float()
+            true = cache_layer(out.past_key_values, li)[i].float()
+            got = cache_layer(translated, li)[i].float()
             sse = ((got - true) ** 2).sum()
             sst = ((true - true.mean()) ** 2).sum()
             r2 = float(1 - sse / sst)
-            assert r2 > 0.9, f"layer {l} {'KV'[i]}: identity pair only reached R^2={r2:.3f}"
+            assert r2 > 0.9, f"layer {li} {'KV'[i]}: identity pair only reached R^2={r2:.3f}"
 
 
 def test_in_sample_r2_is_high_for_an_identity_pair(fitted_identity):
@@ -71,19 +83,21 @@ def test_head_map_is_the_column_block_of_the_layer_solve(fitted_identity):
     """The per-head map must BE the layer solve's columns for that head -- that equivalence is the
     whole reason one Gram can be shared across a layer's heads."""
     import torch
+
     tr, _, _ = fitted_identity
     d = tr.tgt_spec.head_dim
     for h in range(tr.tgt_spec.n_kv):
         W_h, b_h = tr.head_map(0, h, "K")
         assert W_h.shape == (tr.k * tr.src_spec.kv_width, d)
-        assert torch.equal(W_h, tr.W["K"][0][:, h * d:(h + 1) * d])
-        assert torch.equal(b_h, tr.b["K"][0][h * d:(h + 1) * d])
+        assert torch.equal(W_h, tr.W["K"][0][:, h * d : (h + 1) * d])
+        assert torch.equal(b_h, tr.b["K"][0][h * d : (h + 1) * d])
 
 
 def test_translate_ms_is_recorded(fitted_identity):
     import torch
 
     from kvroute.translate.ridge import _AdHocPair
+
     tr, m, tok = fitted_identity
     tr.bind(_AdHocPair(m, m, tok, tok), use_tgt_bos=False)
     ids = torch.tensor([tok.encode("timing probe")])
@@ -92,7 +106,7 @@ def test_translate_ms_is_recorded(fitted_identity):
     assert tr.last_translate_ms is None
     tr.apply(src)
     assert tr.last_translate_ms is not None and tr.last_translate_ms > 0
-    cache, ms = tr.apply_timed(src)
+    _cache, ms = tr.apply_timed(src)
     assert ms > 0
 
 
@@ -111,6 +125,7 @@ def test_save_load_round_trip(fitted_identity, tmp_path):
     import torch
 
     from kvroute.translate.ridge import RidgeTranslator
+
     tr, _, _ = fitted_identity
     out = tr.save(tmp_path / "tr")
     assert (out / "ridge.safetensors").exists() and (out / "ridge.json").exists()
@@ -118,16 +133,17 @@ def test_save_load_round_trip(fitted_identity, tmp_path):
     assert back.name == tr.name and back.lam == tr.lam
     assert np.array_equal(back.selected, tr.selected)
     for kind in ("K", "V"):
-        for a, b in zip(back.W[kind], tr.W[kind]):
+        for a, b in zip(back.W[kind], tr.W[kind], strict=True):
             assert torch.allclose(a, b)
     assert back.meta["bos_excluded"] is True
 
 
 def test_n_tokens_truncates_the_translated_cache(fitted_identity):
     import torch
+    from kvtransfer.hf import cache_layer
 
     from kvroute.translate.ridge import _AdHocPair
-    from kvtransfer.hf import cache_layer
+
     tr, m, tok = fitted_identity
     tr.bind(_AdHocPair(m, m, tok, tok), use_tgt_bos=False)
     ids = torch.tensor([tok.encode("a longer sentence for truncation")])
@@ -141,14 +157,25 @@ def test_mismatched_kv_pair_fits_and_has_target_shapes(calib_texts):
     """Our primary pair is mismatched (head_dim 64 vs 128). The fit must still work and produce a
     cache shaped like the TARGET, not the source."""
     import torch
+    from kvtransfer.hf import cache_layer
 
     from kvroute.translate.ridge import _AdHocPair, fit
-    from kvtransfer.hf import cache_layer
+
     src = tiny_llama(hidden=32, heads=4, kv_heads=2, layers=2, head_dim=8, seed=0)
     tgt = tiny_llama(hidden=64, heads=4, kv_heads=2, layers=3, head_dim=16, seed=1)
     tok = StubTokenizer()
-    tr = fit(src, tgt, calib_texts, k_src_layers=2, lam=0.01, tokenizer=tok, stride=1, max_len=64,
-             progress=False, stats_device=torch.device("cpu"))
+    tr = fit(
+        src,
+        tgt,
+        calib_texts,
+        k_src_layers=2,
+        lam=0.01,
+        tokenizer=tok,
+        stride=1,
+        max_len=64,
+        progress=False,
+        stats_device=torch.device("cpu"),
+    )
     assert tr.src_spec.head_dim == 8 and tr.tgt_spec.head_dim == 16
     assert tr.meta["compat"]["matched_kv"] is False
     assert tr.meta["compat"]["notes"], "a mismatched pair must carry an explanatory note"
@@ -158,7 +185,7 @@ def test_mismatched_kv_pair_fits_and_has_target_shapes(calib_texts):
     with torch.no_grad():
         src_cache = src(input_ids=ids, use_cache=True).past_key_values
     got = tr.apply(src_cache)
-    k, v = cache_layer(got, 0)
+    k, _v = cache_layer(got, 0)
     assert k.shape[1] == tr.tgt_spec.n_kv and k.shape[3] == tr.tgt_spec.head_dim
     assert len(got.layers if hasattr(got, "layers") else got.key_cache) == tr.tgt_spec.n_layers
 
@@ -184,8 +211,10 @@ def test_selected_layers_shape(fitted_identity):
 
 
 def test_memory_estimate_is_monotone_in_k():
-    from kvroute.translate.ridge import estimate_fit_memory, format_memory
     from kvtransfer.hf import ModelSpec
+
+    from kvroute.translate.ridge import estimate_fit_memory, format_memory
+
     src = ModelSpec("s", n_layers=32, n_kv=8, head_dim=128, rope_theta=5e5, attention_scaling=1.0)
     tgt = ModelSpec("t", n_layers=80, n_kv=8, head_dim=128, rope_theta=5e5, attention_scaling=1.0)
     e8 = estimate_fit_memory(src, tgt, 8)

@@ -16,6 +16,7 @@ signal rather than calibrating its scale.
 
     python -m kvroute.labels.validate kvroute/data/records/labels_primary*.jsonl
 """
+
 from __future__ import annotations
 
 import argparse
@@ -30,7 +31,7 @@ import numpy as np
 from kvroute.provenance import read_jsonl
 
 log = logging.getLogger("kvroute.labels.validate")
-MIN_N = 8   # below this a rank correlation is noise; reported but flagged
+MIN_N = 8  # below this a rank correlation is noise; reported but flagged
 
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float:
@@ -82,22 +83,36 @@ def collect(paths) -> list[dict]:
         for cond, rec in conds.items():
             if cond == "cold":
                 continue
-            drop = (None if (cold.task_score is None or rec.task_score is None)
-                    else float(cold.task_score) - float(rec.task_score))
-            rows.append({
-                "benchmark": bench, "conv_id": conv_id, "turn_idx": turn, "condition": cond,
-                "rollout": rollout,
-                "kl": rec.kl_cold_vs_cond, "score_drop": drop,
-                "cold_score": cold.task_score, "cond_score": rec.task_score,
-                "ttft_ms": rec.ttft_ms, "cold_ttft_ms": cold.ttft_ms,
-                "history_tokens": rec.history_tokens, "is_safe": rec.is_safe,
-                "label_rule": rec.label_rule, "recorded_score_drop": rec.score_drop,
-            })
+            drop = (
+                None
+                if (cold.task_score is None or rec.task_score is None)
+                else float(cold.task_score) - float(rec.task_score)
+            )
+            rows.append(
+                {
+                    "benchmark": bench,
+                    "conv_id": conv_id,
+                    "turn_idx": turn,
+                    "condition": cond,
+                    "rollout": rollout,
+                    "kl": rec.kl_cold_vs_cond,
+                    "score_drop": drop,
+                    "cold_score": cold.task_score,
+                    "cond_score": rec.task_score,
+                    "ttft_ms": rec.ttft_ms,
+                    "cold_ttft_ms": cold.ttft_ms,
+                    "history_tokens": rec.history_tokens,
+                    "is_safe": rec.is_safe,
+                    "label_rule": rec.label_rule,
+                    "recorded_score_drop": rec.score_drop,
+                }
+            )
     return rows
 
 
-def calibrate_kappa(rows: list[dict], eps: float = 0.0, configured: float = 0.05,
-                    min_n: int = 20) -> list[dict]:
+def calibrate_kappa(
+    rows: list[dict], eps: float = 0.0, configured: float = 0.05, min_n: int = 20
+) -> list[dict]:
     """Pick the KL threshold kappa from data instead of asserting it.
 
     `is_safe` is `score_drop <= eps AND kl <= kappa`. The task score is the thing we actually
@@ -123,18 +138,30 @@ def calibrate_kappa(rows: list[dict], eps: float = 0.0, configured: float = 0.05
         kl = np.array([float(r["kl"]) for r in rs])
         safe = np.array([float(r["score_drop"]) <= eps for r in rs])
         n, n_safe = len(rs), int(safe.sum())
-        rec = {"benchmark": bench, "n": n, "eps": eps,
-               "base_rate_safe": n_safe / n if n else float("nan"),
-               "configured_kappa": configured}
+        rec = {
+            "benchmark": bench,
+            "n": n,
+            "eps": eps,
+            "base_rate_safe": n_safe / n if n else float("nan"),
+            "configured_kappa": configured,
+        }
         # Degenerate: with no positives or no negatives there is nothing to separate, and any
         # kappa scores identically. Say so rather than reporting a meaningless optimum.
         if n < min_n or n_safe == 0 or n_safe == n:
-            rec.update(degenerate=True, kappa_best=None, youden_j=None, accuracy=None,
-                       tpr=None, fpr=None, accuracy_at_configured=None, youden_j_at_configured=None)
+            rec.update(
+                degenerate=True,
+                kappa_best=None,
+                youden_j=None,
+                accuracy=None,
+                tpr=None,
+                fpr=None,
+                accuracy_at_configured=None,
+                youden_j_at_configured=None,
+            )
             out.append(rec)
             continue
 
-        def scores(k):
+        def scores(k, kl=kl, safe=safe, n=n):
             pred = kl <= k
             tp = float(((pred == 1) & (safe == 1)).sum())
             fp = float(((pred == 1) & (safe == 0)).sum())
@@ -147,34 +174,53 @@ def calibrate_kappa(rows: list[dict], eps: float = 0.0, configured: float = 0.05
         best = max(((scores(k), k) for k in sorted(set(kl.tolist()))), key=lambda t: (t[0][0], -t[1]))
         (j, acc, tpr, fpr), k_best = best
         j_cfg, acc_cfg, _, _ = scores(configured)
-        rec.update(degenerate=False, kappa_best=float(k_best), youden_j=float(j),
-                   accuracy=float(acc), tpr=float(tpr), fpr=float(fpr),
-                   accuracy_at_configured=float(acc_cfg), youden_j_at_configured=float(j_cfg))
+        rec.update(
+            degenerate=False,
+            kappa_best=float(k_best),
+            youden_j=float(j),
+            accuracy=float(acc),
+            tpr=float(tpr),
+            fpr=float(fpr),
+            accuracy_at_configured=float(acc_cfg),
+            youden_j_at_configured=float(j_cfg),
+        )
         out.append(rec)
     return out
 
 
 def render_kappa(cal: list[dict]) -> str:
-    head = (f"{'benchmark':16s} {'n':>5s} {'safe%':>6s} {'k*':>7s} {'J':>6s} {'acc':>6s} "
-            f"{'TPR':>5s} {'FPR':>5s} {'k_cfg':>7s} {'J@cfg':>6s} {'acc@cfg':>8s}")
-    lines = ["kappa calibration  (ground truth: score_drop <= eps; rule: kl <= kappa)", head,
-             "-" * len(head)]
+    head = (
+        f"{'benchmark':16s} {'n':>5s} {'safe%':>6s} {'k*':>7s} {'J':>6s} {'acc':>6s} "
+        f"{'TPR':>5s} {'FPR':>5s} {'k_cfg':>7s} {'J@cfg':>6s} {'acc@cfg':>8s}"
+    )
+    lines = ["kappa calibration  (ground truth: score_drop <= eps; rule: kl <= kappa)", head, "-" * len(head)]
     for c in cal:
         if c["degenerate"]:
-            why = ("no scored pairs" if c["n"] == 0 else
-                   "all safe" if c["base_rate_safe"] == 1 else
-                   "none safe" if c["base_rate_safe"] == 0 else "too few")
-            lines.append(f"{c['benchmark']:16s} {c['n']:5d} {c['base_rate_safe']:5.0%}  "
-                         f"-- degenerate: {why}; kappa carries no information here")
+            why = (
+                "no scored pairs"
+                if c["n"] == 0
+                else "all safe"
+                if c["base_rate_safe"] == 1
+                else "none safe"
+                if c["base_rate_safe"] == 0
+                else "too few"
+            )
+            lines.append(
+                f"{c['benchmark']:16s} {c['n']:5d} {c['base_rate_safe']:5.0%}  "
+                f"-- degenerate: {why}; kappa carries no information here"
+            )
             continue
         lines.append(
             f"{c['benchmark']:16s} {c['n']:5d} {c['base_rate_safe']:5.0%} {c['kappa_best']:7.4f} "
             f"{c['youden_j']:6.3f} {c['accuracy']:6.1%} {c['tpr']:5.0%} {c['fpr']:5.0%} "
             f"{c['configured_kappa']:7.4f} {c['youden_j_at_configured']:6.3f} "
-            f"{c['accuracy_at_configured']:8.1%}")
+            f"{c['accuracy_at_configured']:8.1%}"
+        )
     lines.append("")
-    lines.append("k* is the kappa maximising Youden's J. If it differs much from k_cfg, change "
-                 "safety.max_kl_cold_vs_cond")
+    lines.append(
+        "k* is the kappa maximising Youden's J. If it differs much from k_cfg, change "
+        "safety.max_kl_cold_vs_cond"
+    )
     lines.append("in configs/base.yaml and re-label -- a hand-picked kappa is a reviewer question.")
     return "\n".join(lines)
 
@@ -194,18 +240,23 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
         drop = np.array([r["score_drop"] for r in usable], dtype=float)
         rho = spearman(kl, drop) if len(usable) >= 2 else float("nan")
         row = {
-            "benchmark": bench, "condition": cond,
-            "n_records": len(rs), "n_scored": len(usable),
+            "benchmark": bench,
+            "condition": cond,
+            "n_records": len(rs),
+            "n_scored": len(usable),
             "spearman_kl_vs_score_drop": rho,
             "p_permutation": perm_pvalue(kl, drop, n_perm) if len(usable) >= 3 else float("nan"),
-            "n_with_kl": int(len(kl_all)),
+            "n_with_kl": len(kl_all),
             "mean_kl": float(kl_all.mean()) if len(kl_all) else float("nan"),
             "median_kl": float(np.median(kl_all)) if len(kl_all) else float("nan"),
             "p90_kl": float(np.quantile(kl_all, 0.9)) if len(kl_all) else float("nan"),
             "mean_score_drop": float(drop.mean()) if len(drop) else float("nan"),
             "frac_turns_score_dropped": float((drop > 0).mean()) if len(drop) else float("nan"),
-            "mean_ttft_speedup_vs_cold": float(np.mean([r["cold_ttft_ms"] / r["ttft_ms"]
-                                                        for r in rs if r["ttft_ms"] > 0])) if rs else float("nan"),
+            "mean_ttft_speedup_vs_cold": float(
+                np.mean([r["cold_ttft_ms"] / r["ttft_ms"] for r in rs if r["ttft_ms"] > 0])
+            )
+            if rs
+            else float("nan"),
             "underpowered": len(usable) < MIN_N,
         }
         out.append(row)
@@ -213,7 +264,10 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
 
 
 def render(summary: list[dict]) -> str:
-    hdr = f"{'benchmark':<14}{'condition':<12}{'n':>6}{'scored':>8}{'rho':>8}{'p':>8}{'mean_KL':>10}{'mean_drop':>11}{'ttft_x':>8}"
+    hdr = (
+        f"{'benchmark':<14}{'condition':<12}{'n':>6}{'scored':>8}{'rho':>8}{'p':>8}"
+        f"{'mean_KL':>10}{'mean_drop':>11}{'ttft_x':>8}"
+    )
     lines = ["Exhibit T1 -- does KL to cold predict the task-score drop?", "", hdr, "-" * len(hdr)]
     for r in summary:
         flag = "  (underpowered)" if r["underpowered"] else ""
@@ -225,8 +279,11 @@ def render(summary: list[dict]) -> str:
         )
     unscored = [r for r in summary if r["n_scored"] == 0]
     if unscored:
-        lines += ["", "Rows with scored=0 have no task_score on either side: the benchmark's scorer "
-                      "returned None, so T1 cannot be computed for them yet."]
+        lines += [
+            "",
+            "Rows with scored=0 have no task_score on either side: the benchmark's scorer "
+            "returned None, so T1 cannot be computed for them yet.",
+        ]
     return "\n".join(lines)
 
 
@@ -235,11 +292,19 @@ def main(argv=None) -> int:
     ap.add_argument("records", nargs="+", help="TurnRecord JSONL paths or globs")
     ap.add_argument("--out", default=None, help="write the summary CSV + JSON here (stem)")
     ap.add_argument("--n-perm", type=int, default=10_000)
-    ap.add_argument("--eps", type=float, default=0.0,
-                    help="score_drop <= eps counts as safe (ground truth for calibration)")
-    ap.add_argument("--kappa", type=float, default=None,
-                    help="the configured KL threshold to compare against; "
-                         "default: safety.max_kl_cold_vs_cond from configs/base.yaml")
+    ap.add_argument(
+        "--eps",
+        type=float,
+        default=0.0,
+        help="score_drop <= eps counts as safe (ground truth for calibration)",
+    )
+    ap.add_argument(
+        "--kappa",
+        type=float,
+        default=None,
+        help="the configured KL threshold to compare against; "
+        "default: safety.max_kl_cold_vs_cond from configs/base.yaml",
+    )
     ap.add_argument("--no-calibrate", action="store_true", help="skip the kappa sweep")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -259,6 +324,7 @@ def main(argv=None) -> int:
         if kappa is None:
             try:
                 from kvroute.config import load_config
+
                 kappa = float(load_config("base")["safety"]["max_kl_cold_vs_cond"])
             except Exception:
                 kappa = 0.05
@@ -270,6 +336,7 @@ def main(argv=None) -> int:
         stem = Path(args.out)
         stem.parent.mkdir(parents=True, exist_ok=True)
         import csv
+
         with stem.with_suffix(".csv").open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(summary[0]))
             w.writeheader()
@@ -279,9 +346,18 @@ def main(argv=None) -> int:
                 w = csv.DictWriter(f, fieldnames=list(cal[0]))
                 w.writeheader()
                 w.writerows(cal)
-        stem.with_suffix(".json").write_text(json.dumps(
-            {"exhibit": "T1", "sources": paths, "n_pairs": len(rows), "summary": summary,
-             "kappa_calibration": cal}, indent=2))
+        stem.with_suffix(".json").write_text(
+            json.dumps(
+                {
+                    "exhibit": "T1",
+                    "sources": paths,
+                    "n_pairs": len(rows),
+                    "summary": summary,
+                    "kappa_calibration": cal,
+                },
+                indent=2,
+            )
+        )
         log.info("wrote %s.csv and %s.json", stem, stem)
     return 0
 

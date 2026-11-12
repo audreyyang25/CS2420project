@@ -15,6 +15,7 @@ relationship exhibit T1 measures.
 Every label records the rule that produced it (`TurnRecord.label_rule`), so a row whose benchmark
 had no scorer is never silently mixed with one that did.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -31,7 +32,7 @@ class SafetyThresholds:
     per_benchmark: dict = field(default_factory=dict)
 
     @classmethod
-    def from_config(cls, cfg) -> "SafetyThresholds":
+    def from_config(cls, cfg) -> SafetyThresholds:
         block = cfg.get("safety") or {}
         return cls(
             max_kl=block.get("max_kl_cold_vs_cond"),
@@ -41,11 +42,11 @@ class SafetyThresholds:
 
     def for_benchmark(self, benchmark: str) -> tuple[float | None, float | None]:
         over = self.per_benchmark.get(benchmark, {})
-        return (over.get("max_kl_cold_vs_cond", self.max_kl),
-                over.get("max_score_drop", self.max_score_drop))
+        return (over.get("max_kl_cold_vs_cond", self.max_kl), over.get("max_score_drop", self.max_score_drop))
 
-    def label(self, benchmark: str, score_drop: float | None, kl: float | None,
-              is_cold: bool = False) -> tuple[bool | None, str | None]:
+    def label(
+        self, benchmark: str, score_drop: float | None, kl: float | None, is_cold: bool = False
+    ) -> tuple[bool | None, str | None]:
         """`(is_safe, label_rule)`. Returns (None, None) when nothing can be judged."""
         if is_cold:
             return True, COLD_RULE

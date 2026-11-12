@@ -1,5 +1,6 @@
 """Shared fixtures. The CPU tests use tiny randomly-initialised Llama models, which exercise the
 real ridge mathematics and the real cache plumbing without a GPU or a download."""
+
 from __future__ import annotations
 
 import warnings
@@ -14,7 +15,7 @@ def _torch_ok() -> bool:
     try:
         import torch  # noqa: F401
         from transformers import LlamaConfig, LlamaForCausalLM  # noqa: F401
-    except Exception:  # noqa: BLE001 - a broken torch/numpy pairing must skip, not error
+    except Exception:
         return False
     return True
 
@@ -27,6 +28,7 @@ def _has_cuda() -> bool:
     if not TORCH_OK:
         return False
     import torch
+
     return torch.cuda.is_available()
 
 
@@ -37,10 +39,18 @@ def tiny_llama(hidden=32, heads=4, kv_heads=2, layers=3, head_dim=8, vocab=64, s
     """A tiny Llama with an explicit head_dim, so a mismatched-KV pair can be built on purpose."""
     import torch
     from transformers import LlamaConfig, LlamaForCausalLM
-    cfg = LlamaConfig(vocab_size=vocab, hidden_size=hidden, intermediate_size=hidden * 2,
-                      num_hidden_layers=layers, num_attention_heads=heads,
-                      num_key_value_heads=kv_heads, head_dim=head_dim,
-                      max_position_embeddings=256, rope_theta=10000.0)
+
+    cfg = LlamaConfig(
+        vocab_size=vocab,
+        hidden_size=hidden,
+        intermediate_size=hidden * 2,
+        num_hidden_layers=layers,
+        num_attention_heads=heads,
+        num_key_value_heads=kv_heads,
+        head_dim=head_dim,
+        max_position_embeddings=256,
+        rope_theta=10000.0,
+    )
     torch.manual_seed(seed)
     return LlamaForCausalLM(cfg).eval().to(torch.float32)
 

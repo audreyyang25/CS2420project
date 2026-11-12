@@ -5,6 +5,7 @@ CLAUDE.md > Conventions: one YAML per experiment, each starting from base.yaml, 
 where it writes. The sha256 is of the *resolved* config so a change to base.yaml shows up in the
 provenance of every experiment that inherits it.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -54,6 +55,7 @@ class Config(dict):
 
         `out: kvroute/data/translators/{pair}_ridge_k{translator.k}.pt` is resolved this way.
         """
+
         def sub(m: re.Match[str]) -> str:
             key = m.group(1)
             if key in extra:
@@ -102,7 +104,7 @@ def load_config(name_or_path: str | Path, overrides: dict | None = None) -> Conf
         seen.add(parent_name)
         cur = yaml.safe_load((CONFIG_DIR / f"{parent_name}.yaml").read_text()) or {}
         chain.append(cur)
-    for layer in reversed(chain):          # base first, the named config last
+    for layer in reversed(chain):  # base first, the named config last
         merged = _deep_merge(merged, layer)
     merged.pop("defaults", None)
     if overrides:

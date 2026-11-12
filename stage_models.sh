@@ -55,14 +55,31 @@ else
   python - "$CALIB" <<'PY'
 import json, sys
 from datasets import load_dataset
-out, n = sys.argv[1], 20000          # ~4x the 150k-token budget after stride-4 subsampling
+
+# Mixture follows KV-Lingo (arXiv 2609.32610), which trains one translator per model pair on a
+# generic multi-turn chat corpus DISJOINT from every benchmark, mixed 50/50 by PREFIX LENGTH:
+# half natural conversations, half conversations concatenated up to 12k-16k tokens. Thelong  half
+# is what gives the map any signal at long positions; a corpus of short chats leaves the
+# long-context regime unfitted, which is exactly where KV-Lingo reports translation failing.
+# Lengths here are approximated at 4 chars/token -- the fit subsamples at stride 4 anyway.
+out = sys.argv[1]
+N_NATURAL, N_LONG = 12000, 4000
+LONG_LO, LONG_HI = 12_000 * 4, 16_000 * 4
+
 ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="train_sft", streaming=True)
+it = iter(ds)
+def text(row):
+    return "\n".join(m["content"] for m in row["messages"])
+
 with open(out, "w", encoding="utf-8") as f:
-    for i, row in enumerate(ds):
-        if i >= n:
-            break
-        f.write(json.dumps({"text": "\n".join(m["content"] for m in row["messages"])}) + "\n")
-print("wrote", n, "texts")
+    for _ in range(N_NATURAL):
+        f.write(json.dumps({"text": text(next(it)), "kind": "natural"}) + "\n")
+    for _ in range(N_LONG):
+        buf = ""
+        while len(buf) < LONG_LO:
+            buf += text(next(it)) + "\n"
+        f.write(json.dumps({"text": buf[:LONG_HI], "kind": "concatenated"}) + "\n")
+print("wrote", N_NATURAL, "natural +", N_LONG, "concatenated texts")
 PY
 fi
 

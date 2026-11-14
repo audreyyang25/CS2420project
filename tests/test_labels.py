@@ -790,3 +790,68 @@ def test_render_kappa_is_printable():
 
     text = render_kappa(calibrate_kappa(_cal_rows(), eps=0.0, configured=0.05))
     assert "kappa calibration" in text and "max_kl_cold_vs_cond" in text
+
+
+# ------------------------------------------------------------------ gold-answer NLL (delta_nll_gold)
+
+
+@needs_torch
+def test_gold_nll_is_recorded_and_cold_is_its_reference(runner_and_conv):
+    """With a gold answer, every condition records nll_gold; cold's delta is 0, warm's ~0 (a prefix
+    cache is exact), and a lossy handoff's delta is a finite number of either sign."""
+    from kvroute.bench.base import Conversation
+
+    runner, conv, scorer = runner_and_conv
+    conv = Conversation(
+        conv_id="g1",
+        benchmark="stub",
+        task_type="chat",
+        user_turns=[t["content"] for t in conv.user_turns],
+        reference=["first gold", "second gold answer"],
+    )
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    gold = runner.gold_ids(conv, 1, history)
+    assert gold, "a turn with a reference must yield gold token ids"
+
+    conds = ["cold", "translated", "text"]
+    got = {
+        r.condition: r for r in runner.run_turn(conv, 1, history, conds, scorer, 0, "abc", want=set(conds))
+    }
+    assert got["cold"].nll_gold is not None and got["cold"].nll_gold > 0
+    assert got["cold"].delta_nll_gold == 0.0
+    for c in ("translated", "text"):
+        r = got[c]
+        assert r.nll_gold is not None and r.nll_gold > 0
+        assert r.delta_nll_gold == pytest.approx(r.nll_gold - got["cold"].nll_gold)
+
+    runner.rollout, runner.rollout_role = "tgt", "tgt"
+    runner.history_model_slug = runner.pair.tgt_slug
+    tgt_hist = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the target"}]
+    warm = {
+        r.condition: r
+        for r in runner.run_turn(
+            conv, 1, tgt_hist, ["cold", "warm"], scorer, 0, "abc", want={"cold", "warm"}, with_probe=False
+        )
+    }["warm"]
+    assert warm.delta_nll_gold == pytest.approx(0.0, abs=1e-4)
+
+
+@needs_torch
+def test_no_gold_means_no_gold_nll(runner_and_conv):
+    runner, conv, scorer = runner_and_conv  # the fixture conversation has no references
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer"}]
+    assert runner.gold_ids(conv, 1, history) is None
+    for r in runner.run_turn(conv, 1, history, ["cold", "text"], scorer, 0, "abc", want={"cold", "text"}):
+        assert r.nll_gold is None and r.delta_nll_gold is None
+
+
+@needs_torch
+def test_gold_ids_are_capped(runner_and_conv):
+    from kvroute.bench.base import Conversation
+
+    runner, conv, _ = runner_and_conv
+    conv = Conversation(
+        conv_id="g2", benchmark="stub", task_type="chat", user_turns=["q0", "q1"], reference=["a", "x " * 500]
+    )
+    runner.gold_tokens = 7
+    assert len(runner.gold_ids(conv, 1, [conv.user_turns[0], {"role": "assistant", "content": "a"}])) == 7

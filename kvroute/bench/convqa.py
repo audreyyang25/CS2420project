@@ -40,14 +40,27 @@ log = logging.getLogger("kvroute.bench.convqa")
 REPO = Path(__file__).resolve().parents[2]
 BENCH_DIR = REPO / "kvroute" / "data" / "bench"
 
-#: Chat models answer conversational-QA questions in paragraphs unless told not to, and token F1
-#: punishes every extra word. The instruction is identical for every condition, so it cannot
-#: advantage one handoff over another.
-QA_INSTRUCTION = (
-    "Answer each question using only the passage above. Reply with the shortest span or phrase "
-    "that answers the question -- no explanation, no full sentence."
-)
+#: Token F1 scores the answer's *words* against the reference, so the instruction must ask for
+#: answers in the reference's own form -- and the two benchmarks' forms differ:
+#:   CoQA  free-form, usually a few words; unanswerable turns are the literal "unknown".
+#:   QuAC  a VERBATIM span copied from the passage, often a whole sentence or two; unanswerable
+#:         turns are the literal "CANNOTANSWER" (about a fifth of all turns).
+#: One shared "shortest phrase" instruction scored QuAC cold at F1 0.03 (2026-11-14): short answers
+#: share almost no words with sentence-long golds, and no model writes CANNOTANSWER unprompted.
+#: The instruction is identical for every condition of a benchmark, so it cannot advantage one
+#: handoff over another; it only decides whether F1 measures anything.
 CANNOTANSWER = "CANNOTANSWER"
+COQA_UNKNOWN = "unknown"
+COQA_INSTRUCTION = (
+    "Answer each question using only the passage below. Reply with the shortest span or phrase "
+    "that answers the question -- no explanation, no full sentence. If the passage does not "
+    f"answer the question, reply exactly: {COQA_UNKNOWN}"
+)
+QUAC_INSTRUCTION = (
+    "Answer each question by copying, word for word, the part of the passage below that answers "
+    "it -- usually one sentence, sometimes two. Do not paraphrase, summarise or add anything. If "
+    f"the passage does not answer the question, reply exactly: {CANNOTANSWER}"
+)
 
 
 # ------------------------------------------------------------------------------- scoring (F1)
@@ -144,7 +157,7 @@ def _stable_id(prefix: str, *parts: str) -> str:
     return f"{prefix}_{h}"
 
 
-def _conversation(conv_id, benchmark, task_type, passage, questions, golds, meta=None):
+def _conversation(conv_id, benchmark, task_type, passage, questions, golds, instruction, meta=None):
     """Shared assembly. `golds[t]` is the list of acceptable answers for turn t."""
     primary = [(g[0] if g else None) for g in golds]
     return Conversation(
@@ -153,7 +166,7 @@ def _conversation(conv_id, benchmark, task_type, passage, questions, golds, meta
         task_type=task_type,
         user_turns=list(questions),
         reference=primary,
-        system=f"{QA_INSTRUCTION}\n\nPassage:\n{passage}",
+        system=f"{instruction}\n\nPassage:\n{passage}",
         meta={**(meta or {}), "golds": [list(g) for g in golds], "n_turns": len(questions)},
     )
 
@@ -206,6 +219,7 @@ def coqa_adapter(
                 passage=str(row.story),
                 questions=questions,
                 golds=[[t] for t in texts],
+                instruction=COQA_INSTRUCTION,
                 meta={"source": str(row.source)},
             )
         )
@@ -274,6 +288,7 @@ def quac_adapter(
                 passage=passage,
                 questions=questions,
                 golds=golds,
+                instruction=QUAC_INSTRUCTION,
                 meta={"dialogue_id": str(row.dialogue_id), "n_cannotanswer": n_cannot},
             )
         )

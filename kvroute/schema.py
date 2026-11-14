@@ -183,6 +183,21 @@ class TurnRecord(BaseModel):
         default=None, description="KL(cold || condition) on the next-token distribution"
     )
     nll_ref: float | None = Field(default=None, description="NLL of the reference continuation")
+    nll_gold: NonNegFloat | None = Field(
+        default=None,
+        description="mean per-token NLL, under this condition, of the benchmark's GOLD answer "
+        "(its tokens as an assistant turn, end-of-turn included), teacher-forced. KL asks 'does "
+        "this condition think like cold?'; this asks 'how likely does it find the right answer?'. "
+        "Absolute values are not comparable across turns or benchmarks -- a verbatim QuAC span is "
+        "unlikely under any model. None when the turn has no gold answer.",
+    )
+    delta_nll_gold: float | None = Field(
+        default=None,
+        description="nll_gold(this) - nll_gold(cold), same (benchmark, conv_id, turn_idx, "
+        "rollout). Positive: the handoff made the right answer less likely. Continuous like KL, "
+        "anchored to correctness like score_drop. 0 for cold itself; references the condition's "
+        "own target in both directions, as kl_cold_vs_cond does.",
+    )
     score_drop: float | None = Field(
         default=None,
         description="reference_score - task_score(this). Unit-free by construction, so it is "
@@ -323,6 +338,10 @@ class TurnRecord(BaseModel):
             if self.kl_cold_vs_cond not in (None, 0.0):
                 raise ValueError(
                     "condition='cold' is the reference distribution: kl_cold_vs_cond must be 0.0 or None"
+                )
+            if self.delta_nll_gold not in (None, 0.0):
+                raise ValueError(
+                    "condition='cold' is the reference distribution: delta_nll_gold must be 0.0 or None"
                 )
             # Only when cold IS the reference. On a downgrade the reference is the stronger
             # model, and cold-on-the-smaller-model has a real, non-zero drop: that is precisely

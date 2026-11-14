@@ -1,0 +1,71 @@
+"""CoQA and QuAC each get an instruction that asks for answers in their reference's own form.
+
+One shared "shortest phrase" instruction scored QuAC cold at F1 0.03: QuAC's golds are verbatim
+passage spans (often a sentence) and its unanswerable turns are the literal CANNOTANSWER, which
+no model writes unprompted. These pin the per-benchmark prompts and the scoring of both tokens.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from kvroute.bench.convqa import (
+    CANNOTANSWER,
+    COQA_UNKNOWN,
+    best_f1,
+    coqa_adapter,
+    quac_adapter,
+)
+
+
+def _coqa(tmp_path):
+    row = {
+        "source": "race",
+        "story": "Tom went to the park.",
+        "questions": ["Who went?", "Did he swim?"],
+        "answers": {"input_text": ["Tom", "unknown"]},
+    }
+    pd.DataFrame([row]).to_parquet(tmp_path / "train-0.parquet")
+    return coqa_adapter(root=tmp_path).conversations[0]
+
+
+def _quac(tmp_path):
+    row = {
+        "dialogue_id": "C_1_0",
+        "context": "He was born in 1950. He moved to Paris in 1970. CANNOTANSWER",
+        "questions": ["Where was he born?", "When did he move?", "Did he marry?"],
+        "answers": {"texts": [["He was born in 1950."], ["He moved to Paris in 1970."], [CANNOTANSWER]]},
+    }
+    pd.DataFrame([row]).to_parquet(tmp_path / "train-0.parquet")
+    return quac_adapter(root=tmp_path).conversations[0]
+
+
+def test_coqa_prompt_asks_for_short_answers_and_names_unknown(tmp_path):
+    c = _coqa(tmp_path)
+    assert "shortest span" in c.system and f"reply exactly: {COQA_UNKNOWN}" in c.system
+    assert "word for word" not in c.system
+
+
+def test_quac_prompt_asks_for_verbatim_spans_and_names_cannotanswer(tmp_path):
+    c = _quac(tmp_path)
+    assert "word for word" in c.system and f"reply exactly: {CANNOTANSWER}" in c.system
+    assert "shortest span" not in c.system
+    assert c.meta["golds"][2] == [CANNOTANSWER]
+
+
+def test_the_prompt_is_the_only_change_to_a_conversation(tmp_path):
+    """Changing instructions must not move conversations between splits: ids hash content only."""
+    a = _coqa(tmp_path)
+    assert a.conv_id.startswith("coqa_") and "Passage:\nTom went to the park." in a.system
+
+
+def test_abstention_tokens_score_only_when_written_exactly():
+    assert best_f1(CANNOTANSWER, [CANNOTANSWER]) == 1.0
+    assert best_f1("None mentioned", [CANNOTANSWER]) == 0.0
+    assert best_f1("unknown", [COQA_UNKNOWN]) == 1.0
+
+
+def test_a_verbatim_span_scores_and_a_fragment_barely_does():
+    gold = ["He moved to Paris in 1970."]
+    assert best_f1("He moved to Paris in 1970.", gold) == 1.0
+    assert best_f1("1970", gold) < 0.4

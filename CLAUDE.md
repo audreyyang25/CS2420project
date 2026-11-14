@@ -82,9 +82,14 @@ agentic anchor:
 (`splits/`); `scienceworld` and `tau2` still raise `NotImplementedError`. Because `base.yaml`
 lists all four, `labels_primary` cannot run on real data yet — use `labels_primary_convqa`, which
 is identical but restricted to CoQA and QuAC. Both read the dataset's own `train` portion as
-parquet from `kvroute/data/bench/`; CoQA's reference answers are human-written spans, scored by
-SQuAD-style token F1, and the shared system prompt asks for short answers because F1 punishes
-every extra word. CoQA has no id column, so its `conv_id` is a hash of the whole conversation
+parquet from `kvroute/data/bench/`; reference answers are human-written, scored by SQuAD-style
+token F1 — which scores *words*, so each benchmark's system prompt asks for answers in its
+references' own form: CoQA short free-form phrases, or the literal `unknown`; QuAC a **verbatim
+passage span** (often a sentence), or the literal `CANNOTANSWER` (~a fifth of turns). A single
+shared "shortest phrase" prompt scored QuAC cold at **F1 0.03** on the first real run
+(2026-11-14) against CoQA's 0.66 — the model answered sensibly but in the wrong form. Check
+per-benchmark cold F1 before trusting any `score_drop`: a benchmark whose cold F1 is near 0 ties
+every condition at a drop of 0 and carries no signal. CoQA has no id column, so its `conv_id` is a hash of the whole conversation
 (story + every question + every answer) — see `splits/README.md` for why the first version
 collided.
 
@@ -165,6 +170,15 @@ Field notes:
 - `features` — any other per-turn predictor inputs. **Must be computable before the router
   commits to a condition.** A post-hoc quality signal in `features` or `probe` is a leak, not a
   strong feature.
+- `nll_gold` / `delta_nll_gold` — mean per-token NLL, under this condition, of the benchmark's
+  **gold** answer (its tokens as the target's reply, end-of-turn included, capped at
+  `gold_tokens`), teacher-forced from the same starting state as the KL pass; and its difference
+  from cold's on the same turn and rollout (0 for cold). The three quality signals answer
+  different questions: `kl_cold_vs_cond` "does it think like cold?", `score_drop` "did its
+  written answer get worse?", `delta_nll_gold` "did the right answer become less likely?". The
+  last is continuous like KL but anchored to correctness like F1, so it is the tie-breaker when
+  those two disagree. Compare deltas, never absolute `nll_gold`: a verbatim QuAC span is unlikely
+  under any model. `None` when the turn has no gold.
 - `score_drop` — `reference_score − task_score(this)`. Absolute scores are never normalised across
   benchmarks — one point of bfcl and one of mrcr are not the same thing — so the label is built
   from *degradation against a same-turn reference*, which is unit-free by construction and cancels

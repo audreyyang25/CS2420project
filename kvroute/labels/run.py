@@ -161,6 +161,7 @@ class LabelRunner:
         *,
         max_new_tokens: int = 512,
         kl_tokens: int = 64,
+        gold_tokens: int = 128,
         max_summary_tokens: int = 256,
         probe_positions: int = 64,
         max_history_tokens: int | None = None,
@@ -186,6 +187,7 @@ class LabelRunner:
         self.reference_slug = pair.src_slug if self.reference_role == "src" else pair.tgt_slug
         self.max_new_tokens = max_new_tokens
         self.kl_tokens = kl_tokens
+        self.gold_tokens = gold_tokens
         self.max_summary_tokens = max_summary_tokens
         self.probe_positions = probe_positions
         self.max_history_tokens = max_history_tokens
@@ -196,6 +198,30 @@ class LabelRunner:
 
     def chat_ids(self, messages, add_generation_prompt: bool = False) -> list[int]:
         return chat_token_ids(self.pair.tok, messages, add_generation_prompt)
+
+    def gold_ids(self, conv: Conversation, turn_idx: int, history: list[dict]) -> list[int] | None:
+        """The gold answer's tokens exactly as the target would emit them as its reply, or None.
+
+        Taken as the difference between the chat-templated prompt with the gold appended as an
+        assistant turn and the prompt alone, so the template's own end-of-turn token is included:
+        `nll_gold` then scores "say exactly this, then stop", which is what F1 rewards too.
+        Truncated to `gold_tokens`.
+        """
+        ref = conv.reference[turn_idx] if turn_idx < len(conv.reference) else None
+        gold = ref.get("content") if isinstance(ref, dict) else ref
+        if not gold:
+            return None
+        msgs = conv.prompt_messages(turn_idx, history)
+        prefix = self.chat_ids(msgs, add_generation_prompt=True)
+        full = self.chat_ids([*msgs, {"role": "assistant", "content": gold}])
+        if full[: len(prefix)] == prefix and len(full) > len(prefix):
+            ids = full[len(prefix) :]
+        else:  # a template that rewrites earlier turns when one is appended
+            log.warning(
+                "[gold] %s turn %d: template not prefix-stable; scoring bare tokens", conv.conv_id, turn_idx
+            )
+            ids = list(self.pair.tok(gold, add_special_tokens=False)["input_ids"])
+        return ids[: self.gold_tokens] or None
 
     def split_prompt(
         self, conv: Conversation, turn_idx: int, history: list[dict]
@@ -454,6 +480,7 @@ class LabelRunner:
             )
             return []
         H = len(hist_ids)
+        gold_ids = self.gold_ids(conv, turn_idx, history)
 
         # Establish the reference score first, so every condition below is judged against a
         # baseline that was fixed before any of them ran. None on an escalation, where cold is it.
@@ -493,6 +520,7 @@ class LabelRunner:
             None,
             None,
             tgt_history_cache=tgt_cache,
+            gold_ids=gold_ids,
         )
         recs = [cold_rec]
 
@@ -529,6 +557,7 @@ class LabelRunner:
                     cold_logp,
                     probe_feats,
                     tgt_history_cache=start_cache,
+                    gold_ids=gold_ids,
                 )
             except RuntimeError as e:
                 log.warning("[skip] %s turn %d %s: %s", conv.conv_id, turn_idx, cond, e)
@@ -590,9 +619,18 @@ class LabelRunner:
             cold = next((r for r in recs if r.condition == "cold"), None)
             reference, base = "cold", (cold.task_score if cold is not None else None)
 
+        cold_rec = next((r for r in recs if r.condition == "cold"), None)
+        cold_nll = cold_rec.nll_gold if cold_rec is not None else None
+
         out = []
         for r in recs:
             is_reference_row = reference == "cold" and r.condition == "cold"
+            if r.condition == "cold":
+                d_nll = None if r.nll_gold is None else 0.0
+            elif r.nll_gold is None or cold_nll is None:
+                d_nll = None
+            else:
+                d_nll = r.nll_gold - cold_nll
             drop = None if is_reference_row else score_drop(base, r.task_score)
             safe, rule = self.safety.label(benchmark, drop, r.kl_cold_vs_cond, is_cold=is_reference_row)
             out.append(
@@ -603,6 +641,7 @@ class LabelRunner:
                         "score_reference": None if drop is None else reference,
                         "is_safe": safe,
                         "label_rule": rule,
+                        "delta_nll_gold": d_nll,
                     }
                 )
             )
@@ -625,6 +664,7 @@ class LabelRunner:
         cold_logp,
         probe_feats=None,
         tgt_history_cache=None,
+        gold_ids=None,
     ):
         H = len(hist_ids)
         if self.dev.type == "cuda":
@@ -665,6 +705,16 @@ class LabelRunner:
                 p = cold_logp[:n].exp()
                 kl = float((p * (cold_logp[:n] - logp[:n])).sum(-1).mean())
                 kl = _clamp_kl(kl, cond, conv.conv_id, turn_idx)
+
+        # NLL of the benchmark's gold answer from the same starting state. The KL pass appended
+        # forced tokens to the cache, so crop back to the prompt again first. Outside the timed
+        # region, like the KL pass: it measures quality, not cost.
+        nll_gold = None
+        if gold_ids:
+            cache = crop_cache(cache, past_len)
+            glp = self._forced_logprobs(cache, past_len, logits, gold_ids)
+            idx = torch.tensor(gold_ids[: glp.shape[0]], device=glp.device)
+            nll_gold = float(-glp.gather(-1, idx[:, None]).mean())
         del cache
 
         score = scorer(conv, turn_idx, text)
@@ -688,6 +738,7 @@ class LabelRunner:
             task_score=score,
             kl_cold_vs_cond=kl,
             nll_ref=None,
+            nll_gold=nll_gold,
             probe=dict(probe_feats or {}),
             features={
                 "history_tokens": float(H),
@@ -798,6 +849,7 @@ def main(argv=None) -> int:
         max_new_tokens=args.max_new_tokens
         or (64 if args.dry_run else cfg.get_path("decode.max_new_tokens", 512)),
         kl_tokens=args.kl_tokens,
+        gold_tokens=cfg.get("gold_tokens", 128),
         probe_positions=cfg.get_path("probes.positions", 64),
         max_history_tokens=cfg.get("max_history_tokens"),
         rollout=args.rollout,

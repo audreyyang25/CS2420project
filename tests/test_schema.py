@@ -175,6 +175,33 @@ def test_cold_with_zero_kl_is_fine():
     assert rec(condition="cold", translator=None, translate_ms=0.0, kl_cold_vs_cond=0.0).condition == "cold"
 
 
+def test_cold_gold_nll_delta_must_be_zero():
+    with pytest.raises(ValidationError, match=r"delta_nll_gold must be 0\.0 or None"):
+        rec(
+            condition="cold",
+            translator=None,
+            translate_ms=0.0,
+            kl_cold_vs_cond=0.0,
+            nll_gold=1.2,
+            delta_nll_gold=0.3,
+        )
+    ok = rec(
+        condition="cold",
+        translator=None,
+        translate_ms=0.0,
+        kl_cold_vs_cond=0.0,
+        nll_gold=1.2,
+        delta_nll_gold=0.0,
+    )
+    assert ok.delta_nll_gold == 0.0
+
+
+def test_gold_nll_cannot_be_negative_but_its_delta_can():
+    with pytest.raises(ValidationError):
+        rec(nll_gold=-0.1)
+    assert rec(nll_gold=0.8, delta_nll_gold=-0.2).delta_nll_gold == -0.2
+
+
 # ------------------------------------------------------------------------------------- turn zero
 
 

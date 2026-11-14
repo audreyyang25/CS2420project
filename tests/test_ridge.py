@@ -223,3 +223,54 @@ def test_memory_estimate_is_monotone_in_k():
     assert e8["gram"] == 32 * 1024 * 32 * 1024 * 4
     assert e8["cross"] == 32 * 1024 * 80 * 1024 * 4
     assert "GiB" in format_memory(e8)
+
+
+# ------------------------------------------------------------------ fit budget and sharded max_tokens
+
+
+@needs_torch
+def test_sharded_fit_honours_max_tokens(tmp_path, calib_texts):
+    """Without the budget, pass 1 captured EVERY calibration text to disk (16k texts on the real
+    run). It must stop at max_tokens, and pass 2 must then see exactly the same tokens."""
+    import torch
+
+    from kvroute.translate.ridge import _AdHocPair, fit_sharded
+
+    texts = calib_texts * 4
+    pair = _AdHocPair(
+        tiny_llama(hidden=32, heads=4, kv_heads=2, layers=2, head_dim=8, seed=0),
+        tiny_llama(hidden=64, heads=4, kv_heads=2, layers=3, head_dim=16, seed=1),
+        StubTokenizer(),
+        StubTokenizer(),
+    )
+    tr = fit_sharded(
+        pair,
+        texts,
+        k_src_layers=1,
+        shard_dir=tmp_path / "shards",
+        stride=1,
+        max_len=64,
+        tokens_per_shard=40,
+        max_tokens=60,
+        stats_device=torch.device("cpu"),
+        progress=False,
+    )
+    n = tr.meta["n_calib_tokens"]["K"]
+    assert 60 <= n < 60 + 64, f"stopped at {n} tokens, budget 60"
+    assert tr.meta["n_seqs"] < len(texts)
+    assert tr.meta["n_calib_tokens"]["V"] == n, "both kinds accumulated over the same tokens"
+
+
+@needs_torch
+def test_fit_budget_counts_models_and_both_kinds():
+    """memory mode holds both models and K+V statistics; sharded holds one of each. The raw
+    estimate counts statistics for one kind only, which is how a 31 GiB fit looked like 8 GiB."""
+    from kvroute.translate.fit import GIB, fit_budget
+
+    est = {"gram": 3 * GIB, "cross": 4 * GIB, "batch": 1 * GIB}
+    mem = fit_budget(est, "memory", 6 * GIB, 16 * GIB, stats_on_gpu=True)
+    assert mem["gpu_gib"] == pytest.approx(6 + 16 + 2 * 7 + 1)
+    cpu = fit_budget(est, "memory", 6 * GIB, 16 * GIB, stats_on_gpu=False)
+    assert cpu["gpu_gib"] == pytest.approx(22) and cpu["host_gib"] == pytest.approx(15)
+    sh = fit_budget(est, "sharded", 6 * GIB, 16 * GIB, stats_on_gpu=True)
+    assert sh["gpu_gib"] == pytest.approx(16 + 7 + 1)

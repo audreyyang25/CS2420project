@@ -495,6 +495,7 @@ def fit_sharded(
     stride: int = DEFAULT_STRIDE,
     max_len: int = 2048,
     tokens_per_shard: int = 8192,
+    max_tokens: int | None = None,
     stats_device=None,
     keep_shards: bool = False,
     progress: bool = True,
@@ -528,6 +529,12 @@ def fit_sharded(
             w.add(_subsample(pair.content_kv("src", ids), stride))
             if progress and (i + 1) % 25 == 0:
                 log.info("[shard] source %d/%d texts, %d tokens", i + 1, len(texts), w.n_tokens)
+            # The same budget `fit` honours. Without it every text is captured to disk -- for 16k
+            # calibration texts that is hundreds of GB of activations. Pass 2 walks `token_ids`,
+            # so stopping here keeps both passes on identical tokens.
+            if max_tokens and w.n_tokens >= max_tokens:
+                log.info("[shard] stopping at %d tokens (max_tokens)", w.n_tokens)
+                break
     pair.unload("src")
 
     # ---- pass 2: target live, moments accumulated against the shards, one kind at a time
@@ -536,7 +543,7 @@ def fit_sharded(
     log.info("[fit] memory (one kind at a time): %s", format_memory(est))
     reader = ShardReader(shard_dir, "src")
     stats = _new_stats(src_spec, tgt_spec, stride, stats_device or pair.device, kinds=())
-    stats.n_seqs = len(texts)
+    stats.n_seqs = len(token_ids)
     stats.seq_len = max(len(t) for t in token_ids)
     p, q = src_spec.n_layers * src_spec.kv_width, tgt_spec.n_layers * tgt_spec.kv_width
 

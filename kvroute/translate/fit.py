@@ -53,6 +53,38 @@ def load_calib_texts(path: str | None, n: int | None, split: str = "train_sft") 
     return out
 
 
+GIB = 1024**3
+
+
+def model_bytes(model) -> int:
+    """Bytes of a loaded model's parameters and buffers."""
+    return sum(t.numel() * t.element_size() for t in [*model.parameters(), *model.buffers()])
+
+
+def fit_budget(est: dict, mode: str, src_bytes: int, tgt_bytes: int, stats_on_gpu: bool) -> dict:
+    """What has to be resident on the model GPU, by phase, in GiB.
+
+    `estimate_fit_memory` counts the statistics only, and per cache KIND. `memory` mode accumulates
+    K and V together beside BOTH models, so its statistics are twice one kind's Gram + Cross;
+    `sharded` holds one model and one kind at a time. Statistics moved off the GPU
+    (`--stats-device cpu`) cost host RAM instead, which this reports separately.
+    """
+    one_kind = est["gram"] + est["cross"]
+    if mode == "memory":
+        stats = 2 * one_kind + est["batch"]
+        models = src_bytes + tgt_bytes
+    else:
+        stats = one_kind + est["batch"]
+        models = max(src_bytes, tgt_bytes)
+    gpu = models + (stats if stats_on_gpu else 0)
+    return {
+        "models_gib": models / GIB,
+        "stats_gib": stats / GIB,
+        "gpu_gib": gpu / GIB,
+        "host_gib": 0.0 if stats_on_gpu else stats / GIB,
+    }
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="translate_fit_primary")
@@ -61,6 +93,13 @@ def main(argv=None) -> int:
     ap.add_argument("--max-len", type=int, default=2048)
     ap.add_argument("--mode", choices=("memory", "sharded"), default=None, help="override fit_mode")
     ap.add_argument("--estimate-only", action="store_true", help="print the memory budget and stop")
+    ap.add_argument(
+        "--stats-device",
+        default=None,
+        help="where the moment statistics live (default: the models' GPU). 'cpu' keeps them in host "
+        "RAM, so a pair that only just fits on its card can still be fitted. Same mathematics: the "
+        "moments are fp32 either way. A property of the host, not of the experiment.",
+    )
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -72,12 +111,27 @@ def main(argv=None) -> int:
     src_slug, tgt_slug = resolve_pair(cfg["pair"])
 
     pair = ModelPair(src_slug, tgt_slug, load_models=not args.estimate_only)
+    stats_device = args.stats_device
+    stats_on_gpu = stats_device is None or str(stats_device).startswith("cuda")
     if args.estimate_only:
         # specs need the models; load one at a time just to read the architecture
         est = estimate_fit_memory(
             pair.spec("src"), pair.spec("tgt"), k, int(cfg.get("tokens_per_shard", 8192))
         )
-        print(f"{src_slug} -> {tgt_slug}, k={k}: {format_memory(est)}")
+        print(f"{src_slug} -> {tgt_slug}, k={k}: {format_memory(est)}  (statistics only, one kind)")
+        b = fit_budget(est, mode, model_bytes(pair.load("src")), model_bytes(pair.load("tgt")), stats_on_gpu)
+        where = "on the GPU" if stats_on_gpu else f"on {stats_device}"
+        print(
+            f"mode={mode}, statistics {where}: models {b['models_gib']:.1f} GiB + statistics "
+            f"{b['stats_gib']:.1f} GiB -> GPU needs {b['gpu_gib']:.1f} GiB (+ activations, ~1-2 GiB)"
+            + (f", host RAM {b['host_gib']:.1f} GiB" if b["host_gib"] else "")
+        )
+        import torch
+
+        if torch.cuda.is_available():
+            cap = torch.cuda.get_device_properties(0).total_memory / GIB
+            verdict = "fits" if b["gpu_gib"] + 1.5 < cap else "DOES NOT FIT"
+            print(f"GPU 0 has {cap:.1f} GiB: {verdict}")
         return 0
 
     rep = pair.warn_rope_mismatch()
@@ -97,6 +151,8 @@ def main(argv=None) -> int:
             shard_dir=cfg.format(str(cfg.require("shard_dir"))),
             tokens_per_shard=int(cfg.get("tokens_per_shard", 8192)),
             keep_shards=bool(cfg.get("keep_shards", False)),
+            max_tokens=cfg.get_path("fit.max_tokens"),
+            stats_device=stats_device,
         )
     else:
         tr = fit(
@@ -108,6 +164,7 @@ def main(argv=None) -> int:
             pair=pair,
             max_len=args.max_len,
             max_tokens=cfg.get_path("fit.max_tokens"),
+            stats_device=stats_device,
         )
 
     out = args.out or cfg.out_path()

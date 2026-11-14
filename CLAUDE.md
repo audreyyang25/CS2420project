@@ -232,7 +232,9 @@ of `W` for head `h` *are* the per-head closed-form solution, and sharing one Gra
 across a layer's heads is what makes an 80-layer target affordable. `head_map(lt, h, kind)` returns
 that per-head map; `fit_r2[kind][lt][h]` is its per-head R².
 
-**Two fit modes**, because the 70B does not fit beside its own statistics:
+**Two fit modes**, because the 70B does not fit beside its own statistics. Both honour
+`fit.max_tokens` (sharded mode used to ignore it and capture every calibration text to disk), and
+both take `--stats-device` to keep the moments off the model GPU:
 
 | mode | what is resident | use |
 |---|---|---|
@@ -505,9 +507,17 @@ column. What made it work, each of which cost time once:
   standalone first (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
 - **Stage only the 3B and 8B** (~22 GB). The 70B cannot run on a 24 GB card and would take
   ~71 GB of a shared disk; comment it out of `MODELS` in `stage_models.sh`.
-- **24 GB is exactly the primary pair.** 3B + 8B in bf16 is ~22.5 GB on one card, so a labelling
-  run needs a GPU that is essentially empty; `fit_mode: memory` will not fit beside the moments —
-  run `--estimate-only` and expect `sharded`.
+- **24 GB is exactly the primary pair.** 3B + 8B in bf16 is ~22.4 GiB on one card, so a
+  labelling run needs a GPU that is essentially empty (it ran within ~100 MB of the limit, with
+  allocator OOM-retry warnings but no skipped turns — grep the log for `[skip]` on every run).
+  For the **ridge fit**, neither mode fits on the GPU alone: `memory` adds K+V statistics
+  (~15 GiB) to both models (~31 GiB total), and `sharded` holds the 8B plus one kind's
+  (~24.4 GiB). Use `memory` mode with **`--stats-device cpu`**: models on the GPU as for
+  labelling, the moments (~15 GiB, fp32 either way, so the same fit) in host RAM. torch then uses
+  every CPU core for the moment updates on a shared machine — cap it with
+  `OMP_NUM_THREADS`. `--estimate-only` now prints the whole budget (models + both kinds) and a
+  fits / does-not-fit verdict; its first line alone counts one kind's statistics only, which is
+  how a 31 GiB fit first read as 8.4 GiB.
 - After staging, `export HF_HUB_OFFLINE=1`: online, transformers checks the Hub even for cached
   gated models and can fail without a token.
 - **Code goes one way.** Edit and commit on the Mac, then `rsync` *including* `.git` (so

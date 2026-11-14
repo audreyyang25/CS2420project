@@ -157,6 +157,14 @@ def _stable_id(prefix: str, *parts: str) -> str:
     return f"{prefix}_{h}"
 
 
+def _strip_trailing_cannotanswer(context: str) -> str:
+    """Drop QuAC's appended CANNOTANSWER token from the end of a passage (only from the end)."""
+    text = context.rstrip()
+    if text.endswith(CANNOTANSWER):
+        text = text[: -len(CANNOTANSWER)].rstrip()
+    return text
+
+
 def _conversation(conv_id, benchmark, task_type, passage, questions, golds, instruction, meta=None):
     """Shared assembly. `golds[t]` is the list of acceptable answers for turn t."""
     primary = [(g[0] if g else None) for g in golds]
@@ -271,7 +279,11 @@ def quac_adapter(
         if len(questions) < min_turns:
             continue
 
-        passage = str(row.context)
+        # QuAC appends the literal CANNOTANSWER to every passage, so span-extraction models can
+        # point at it. A generative model told to "copy the part of the passage that answers it"
+        # treats it as an always-available answer: cold said CANNOTANSWER on 8 of 12 turns where
+        # the gold had 3 (2026-11-14). The instruction already names the token; the passage must not.
+        passage = _strip_trailing_cannotanswer(str(row.context))
         head = [
             str(getattr(row, f))
             for f in ("wikipedia_page_title", "section_title", "background")

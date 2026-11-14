@@ -87,7 +87,13 @@ token F1 — which scores *words*, so each benchmark's system prompt asks for an
 references' own form: CoQA short free-form phrases, or the literal `unknown`; QuAC a **verbatim
 passage span** (often a sentence), or the literal `CANNOTANSWER` (~a fifth of turns). A single
 shared "shortest phrase" prompt scored QuAC cold at **F1 0.03** on the first real run
-(2026-11-14) against CoQA's 0.66 — the model answered sensibly but in the wrong form. Check
+(2026-11-14) against CoQA's 0.66 — the model answered sensibly but in the wrong form. A second
+QuAC quirk then showed: its passages all **end with the literal `CANNOTANSWER`** (an artifact of
+its span-extraction format), which a model told to copy from the passage treats as an
+always-available answer — cold abstained on 8 of 12 turns where the gold had 3, inflating F1 to
+~0.45 by "always abstain" and flattening every handoff's KL and ΔNLL, since a model that ignores
+the history loses nothing when the history is degraded. The adapter strips that trailing token;
+compare the model's abstention rate with the gold's on any rerun. Check
 per-benchmark cold F1 before trusting any `score_drop`: a benchmark whose cold F1 is near 0 ties
 every condition at a drop of 0 and carries no signal. CoQA has no id column, so its `conv_id` is a hash of the whole conversation
 (story + every question + every answer) — see `splits/README.md` for why the first version

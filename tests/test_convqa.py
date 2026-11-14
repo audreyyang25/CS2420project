@@ -69,3 +69,24 @@ def test_a_verbatim_span_scores_and_a_fragment_barely_does():
     gold = ["He moved to Paris in 1970."]
     assert best_f1("He moved to Paris in 1970.", gold) == 1.0
     assert best_f1("1970", gold) < 0.4
+
+
+def test_quac_passage_no_longer_ends_with_the_cannotanswer_token(tmp_path):
+    """QuAC appends CANNOTANSWER to every passage; left in, the model copied it as an easy answer
+    (8 of 12 turns, gold 3). The instruction names the token; the passage must not contain it."""
+    c = _quac(tmp_path)
+    passage = c.system.split("Passage:\n", 1)[1]
+    assert passage.endswith("He moved to Paris in 1970.")
+    assert CANNOTANSWER not in passage
+    assert c.meta["golds"][2] == [CANNOTANSWER], "the gold token itself is untouched"
+
+
+def test_only_a_trailing_token_is_stripped():
+    from kvroute.bench.convqa import _strip_trailing_cannotanswer
+
+    assert _strip_trailing_cannotanswer("A. B. CANNOTANSWER  \n") == "A. B."
+    assert _strip_trailing_cannotanswer("No token here.") == "No token here."
+    assert (
+        _strip_trailing_cannotanswer("CANNOTANSWER is a word. Then text.")
+        == "CANNOTANSWER is a word. Then text."
+    )

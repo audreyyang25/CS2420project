@@ -706,9 +706,10 @@ class LabelRunner:
 def iter_conversations(benchmarks, split, limit, jsonl_path=None):
     """Conversations from each configured benchmark, or from one local JSONL file.
 
-    Split filtering is the adapter's job: once splits/<benchmark>.json is committed (2026-11-10)
-    an adapter takes `split` and returns only that split's conv_ids. Until then `--split` is
-    passed through and a None split means "whatever the adapter gives".
+    Split filtering happens centrally in `bench.base.load_benchmark`, from the committed
+    `splits/<benchmark>.json`. A None split means every conversation, test included, and a
+    benchmark with no split file is unfiltered -- pass `--split` for anything that tunes on its
+    output.
     """
     sources = [("jsonl", {"path": jsonl_path})] if jsonl_path else [(n, {}) for n in benchmarks]
     for name, kw in sources:

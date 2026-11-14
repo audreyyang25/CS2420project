@@ -8,7 +8,7 @@
     RoPE-scaling boundary -- check that first when its maps look wrong, and fall back to
     `secondary_fallback` if they cannot be made to work.
 
-Reuses third_party_kvtransfer for RoPE and HF cache plumbing only.
-
-Not implemented yet.
+Reuses third_party_kvtransfer for RoPE and HF cache plumbing only. Version-sensitive HF calls
+(chat tokenisation, cache cropping) go through `pair.chat_token_ids` / `pair.crop_cache`, which
+work on transformers 4.x and 5.x.
 """

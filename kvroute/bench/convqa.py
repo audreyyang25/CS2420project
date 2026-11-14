@@ -26,6 +26,7 @@ set.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import string
 from collections import Counter
@@ -35,6 +36,7 @@ from typing import Any
 
 from kvroute.bench.base import Benchmark, Conversation, register_adapter
 
+log = logging.getLogger("kvroute.bench.convqa")
 REPO = Path(__file__).resolve().parents[2]
 BENCH_DIR = REPO / "kvroute" / "data" / "bench"
 
@@ -178,6 +180,8 @@ def coqa_adapter(
     """
     df = _load_frame("coqa", source_split, root, {"source", "story", "questions", "answers"})
     convs: list[Conversation] = []
+    seen: set[str] = set()
+    n_dupes = 0
     for row in df.itertuples(index=False):
         questions = [str(q) for q in _as_list(row.questions)]
         ans = row.answers
@@ -186,9 +190,17 @@ def coqa_adapter(
         if n < min_turns:
             continue
         questions, texts = questions[:n], [str(t) for t in texts[:n]]
+        # CoQA has no id column, so the id is a content hash -- of the WHOLE conversation. Story +
+        # first question is not enough: some stories carry two conversations that open with the
+        # same question, and those collided (8 ids in train_sft), one of them across dev and test.
+        conv_id = _stable_id("coqa", str(row.story), *questions, *texts)
+        if conv_id in seen:  # an exact duplicate row: same story, questions and answers
+            n_dupes += 1
+            continue
+        seen.add(conv_id)
         convs.append(
             _conversation(
-                conv_id=_stable_id("coqa", str(row.story)[:4000], questions[0]),
+                conv_id=conv_id,
                 benchmark="coqa",
                 task_type=f"coqa_{row.source}",
                 passage=str(row.story),
@@ -199,6 +211,8 @@ def coqa_adapter(
         )
         if limit and len(convs) >= limit:
             break
+    if n_dupes:
+        log.info("[coqa] dropped %d exact duplicate conversations", n_dupes)
     return Benchmark("coqa", convs, conv_qa_scorer)
 
 

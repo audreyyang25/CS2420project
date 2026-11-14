@@ -6,5 +6,7 @@ nll_ref, probe. Sets `is_safe` from the threshold in the experiment config.
 
 The only stage that measures quality. Everything downstream reads its JSONL and never re-measures.
 
-Not implemented yet.
+  run.py       conditions -> turn records (`python -m kvroute.labels.run --help`)
+  safety.py    the is_safe rule
+  validate.py  exhibit T1: does KL track the task-score drop?
 """

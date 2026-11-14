@@ -541,8 +541,8 @@ def test_score_drop_uses_the_cold_score_of_the_same_turn(runner_and_conv):
 
 
 def test_kl_float_error_is_clamped_but_real_negatives_raise():
-    """`warm` reliably produces a KL of about -1e-9: its KV for the history is numerically
-    identical to cold's. That is float error. A genuinely negative KL is misalignment."""
+    """`warm` is mathematically lossless, so its KL to cold is float error: a few e-4 in bf16, and
+    it can land a hair below zero. That is clamped. A genuinely negative KL is misalignment."""
     from kvroute.labels.run import KL_FLOOR_TOL, _clamp_kl
 
     assert _clamp_kl(0.5, "translated", "c", 1) == 0.5

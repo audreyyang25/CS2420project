@@ -78,6 +78,16 @@ agentic anchor:
 | `coqa`, `quac` | direct comparison with **KV-Lingo** (arXiv 2609.32610 §4.7) | conversational QA over a **shared passage**: every turn is history-dependent while difficulty varies turn to turn. Programmatic F1 |
 | `tau2` | agentic anchor | user turns must be **frozen** from a recorded run — see below |
 
+**Status (2026-11-14):** `coqa` and `quac` are implemented (`bench/convqa.py`) and split
+(`splits/`); `scienceworld` and `tau2` still raise `NotImplementedError`. Because `base.yaml`
+lists all four, `labels_primary` cannot run on real data yet — use `labels_primary_convqa`, which
+is identical but restricted to CoQA and QuAC. Both read the dataset's own `train` portion as
+parquet from `kvroute/data/bench/`; CoQA's reference answers are human-written spans, scored by
+SQuAD-style token F1, and the shared system prompt asks for short answers because F1 punishes
+every extra word. CoQA has no id column, so its `conv_id` is a hash of the whole conversation
+(story + every question + every answer) — see `splits/README.md` for why the first version
+collided.
+
 `mrcr` and `bfcl_v4_mt` stay registerable as probes but are out of the headline suite. MRCR has
 one real task per conversation (the rest is haystack), so it carries no per-turn routing signal;
 it is useful only as a translation-fidelity probe, and KV-Lingo already reports that long-context
@@ -255,14 +265,45 @@ comparing `cold` at the same turn across the two bounds the simulator's path-dep
 replays per-turn records as if a turn's cost and quality were independent of how earlier turns were
 routed, which is an assumption, not a fact.
 
-Observed and worth knowing: `warm`'s KL to cold comes out at about `−1e−9`. That is float error, and
-it is the expected result — a prefix cache is numerically identical to a fresh prefill, so warm
-loses nothing. `_clamp_kl` zeroes anything inside `1e-5` and raises beyond it, because a genuinely
-negative KL means the teacher-forced positions are misaligned.
+Observed and worth knowing: `warm` is **mathematically** lossless — a token's KV depends only on the
+tokens before it, so a prefix cache holds exactly what a fresh prefill would compute — but **not
+numerically**. In bf16 its KL to cold measured **1e-4 – 7e-4** (3b → 8b, `tgt` dry run, 2026-11-13;
+an earlier note said ~1e-9, which this did not reproduce). The cause is summation order: `cold`
+recomputes the history in one batched prefill, while `warm`'s cache was built a token at a time
+as the target generated it, and different kernel shapes round differently. Treat **~1e-3 as the
+KL noise floor**: no ranking below it means anything, and a translated KL under it is
+indistinguishable from exact. κ = 0.05 sits 100× above, so labels are unaffected. Say "lossless up
+to bf16 rounding" in the paper, for `warm` and `resume_N` alike. To confirm on new hardware, rerun
+the `tgt` dry run in fp32: warm's KL should fall to ~1e-7; if it stays near 5e-4, suspect a
+misaligned cache. `_clamp_kl` zeroes negative values inside `1e-5` and raises beyond it, because a
+genuinely negative KL means the teacher-forced positions are misaligned.
+
+`resume_N` needs a history longer than `N`; on shorter ones it would be `cold` and is skipped with
+a `[skip]` line, so the dry-run fixture (60–220-token histories) never exercises `resume_256`.
+CoQA/QuAC do.
+
+**Splits are not optional.** With no `--split`, `run.py` labels every conversation, test included,
+and a benchmark with no `splits/<benchmark>.json` is silently unfiltered. Pass `--split` explicitly
+for anything that tunes on its output (the T1 pilot uses `train`).
+
+**Timings from a shared GPU are not results.** Under MPS another process's kernels run alongside
+ours, so `ttft_ms` / `prefill_ms` / `translate_ms` are contaminated; quality fields are not
+(greedy decoding, `temperature: 0`). Quality can be labelled on a shared card; timings must come
+from a dedicated one. Model placement matters for timing too: putting source and target on
+different GPUs adds a cross-GPU copy of the source cache to `translated` / `hybrid_N` (~450 MB at
+4k tokens of 3B history — ~18 ms over PCIe 4.0 x16, ~70 ms over x4), a real cost for 8b → 70b that
+must be measured under a stated placement, never on an unrepresentative link.
 
 `validate.py` is **exhibit T1**: Spearman ρ between KL and the task-score drop, per benchmark and
 condition, with a permutation p-value. If KL does not track the score drop, KL is the wrong label
-and predict/ needs a different one — that is a finding, not a failure.
+and predict/ needs a different one — that is a finding, not a failure. `calibrate_kappa` also
+sweeps KL thresholds against `is_safe` (Youden's J) and scores the configured κ.
+
+**Open before T1 goes in the paper:** `perm_pvalue` shuffles individual turns, but turns within a
+conversation are correlated, so its p-values are optimistic. Permute within conversations (or
+bootstrap whole conversations) first. Read T1 per condition, never pooled — `text` alone has both
+high KL and large drops, which manufactures ρ — and check how many turns have a non-zero
+`score_drop`: on CoQA most are 0, and ρ over mostly ties says little either way.
 
 `validate.py` groups by `condition@rollout`, so a condition is only ever judged against the cold
 record of its own trajectory.
@@ -273,9 +314,13 @@ record of its own trajectory.
 on turns from a conversation it trained on is measuring nothing. 60/20/20 `train`/`dev`/`test`
 per benchmark. The `conv_id` lists live in `splits/<benchmark>.json` and are **committed** — one
 source of truth, which is why `TurnRecord` has no `split` field. Cross-validation inside `train`
-groups by `conv_id` too. **Fix and commit the lists on 2026-11-10, then leave them alone**; if a
-later change is truly unavoidable, it gets its own commit saying why, and everything downstream
-re-runs.
+groups by `conv_id` too. **The lists are fixed — leave them alone**; if a later change is truly
+unavoidable, it gets its own commit saying why, and everything downstream re-runs. CoQA and QuAC
+were fixed on 2026-11-14 (planned for 11-10, late because no adapter existed earlier; no record
+predates them). Stratified by `task_type` × depth, so the splits match each other — but within a
+split, long conversations dominate (CoQA ~94% have 8+ turns), so report downstream results per
+depth bucket. `conv_id` must be unique per benchmark (it is the split key **and** the resume key);
+`load_benchmark` enforces that for every adapter.
 
 **Seeds are fixed.** The master seed is pinned in `configs/base.yaml` (`seed: 0`); every RNG
 derives from it. It goes in each `TurnRecord` and each `RunMeta`.
@@ -308,8 +353,9 @@ kvroute/
                    validate.py (exhibit T1)
   predict/      B: features, probes, models                      -- stub
   route/        C: objective, policies, simulator, live runner    -- stub
-  bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter);
-                   bfcl / tau2 / mrcr adapters                    -- stubs
+  bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
+                   convqa.py (coqa + quac, token F1), splits.py (the splitter);
+                   scienceworld / tau2 adapters                   -- stubs
   figures/      D: one script per paper figure                    -- stub
   data/         gitignored: turn records, shards, fitted translators
 configs/        one YAML per experiment, all inheriting base.yaml
@@ -322,7 +368,7 @@ preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 t
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
 ```
 
-`predict/`, `route/`, `figures/` and the three real bench adapters are **stubs**; their docstrings
+`predict/`, `route/`, `figures/` and the `scienceworld` / `tau2` adapters are **stubs**; their docstrings
 state scope and owner. Fill them in, don't reorganise them. An unimplemented bench adapter raises
 `NotImplementedError` naming its owner rather than returning an empty list, so it can never be
 mistaken for "no data".
@@ -341,11 +387,18 @@ make figures   # regenerate every figure from kvroute/data (fails until figures/
 python -m kvroute.translate.fit --config translate_fit_primary
 python -m kvroute.translate.fit --config translate_fit_secondary    # sharded, for the 70B
 
+# splits: report, then write (once; see splits/README.md)
+python -m kvroute.bench.splits --benchmarks coqa,quac
+python -m kvroute.bench.splits --benchmarks coqa,quac --write
+
 # ground truth, then exhibit T1
 python -m kvroute.labels.run --config labels_primary --dry-run \
-    --jsonl tests/fixtures/dryrun_conversations.jsonl
-python -m kvroute.labels.run --config labels_primary --rollout src --shard 0/4
-python -m kvroute.labels.run --config labels_primary --rollout tgt --shard 0/4   # warm/resume
+    --jsonl tests/fixtures/dryrun_conversations.jsonl                         # plumbing only
+python -m kvroute.labels.run --config labels_primary_convqa --split train --limit 2 \
+    --rollout tgt --conditions cold,warm,resume_256                           # real-data smoke
+python -m kvroute.labels.run --config labels_primary_convqa --rollout src --shard 0/4
+python -m kvroute.labels.run --config labels_primary_convqa --rollout tgt --shard 0/4   # warm/resume
+# labels_primary (all four benchmarks) runs once the scienceworld and tau2 adapters exist
 
 # switching down: its own translator, and score_drop referenced to the stronger model
 python -m kvroute.translate.fit --config translate_fit_primary_down
@@ -367,7 +420,17 @@ KVROUTE_SANITY_PAIR=secondary pytest tests/test_ridge_sanity.py -m gpu -s
 Local dev is an Apple Silicon Mac with no GPU (`pip install -e '.[dev]'`). Keep CPU-only code
 importable without `torch`.
 
-### GPU: Slurm cluster (primary) or a Runpod pod
+**transformers 4.x and 5.x both have to work.** The Mac has 4.x; a fresh GPU environment pulls
+5.x (vLLM requires it), and the two differ in ways the CPU tests on the Mac cannot see. Two broke
+the first GPU run: `apply_chat_template(tokenize=True)` returns a `BatchEncoding` dict in 5.x
+(so `list()` of it yields its *keys*, which surfaced as `too many dimensions 'str'`), and
+`Cache.crop(n)` rejects a positive `n` in 5.x. Go through `translate.pair.chat_token_ids` and
+`translate.pair.crop_cache`, never the raw calls (`tests/test_chat_ids.py` pins both shapes).
+Before the first GPU job on a new environment, run the CPU suite **there** too:
+`CUDA_VISIBLE_DEVICES="" python -m pytest -q` — it takes seconds and catches this class of break
+without spending GPU time.
+
+### GPU: Slurm cluster, a shared lab machine, or a Runpod pod
 
 Nothing under `kvroute/` is host-specific — it goes through `torch.cuda.is_available()` and
 repo-relative paths. Only the provisioning scripts differ.
@@ -404,3 +467,33 @@ bf16 70B across 2 cards or an int4 quant, which changes `MODEL_SLUGS`.
 
 **Runpod** (the pod used for the preliminary experiments): `setup_pod.sh`, which assumes root,
 `/workspace` and an always-online container, and downloads inline.
+
+**Shared lab machine (`kunglab`, used since 2026-11-13).** Two RTX 4090s (24 GB each, sm_89),
+Ubuntu 22.04, **no Slurm** — launch with `tmux` and `CUDA_VISIBLE_DEVICES`, not `sbatch`. Other
+users' jobs share the GPUs through **MPS**, so per-process GPU% in `nvtop` reads 0% (the MPS server
+takes the credit) and per-process memory under-counts — trust `nvidia-smi`'s per-GPU *used*
+column. What made it work, each of which cost time once:
+
+- **Space.** `/` (which holds `$HOME`) is ~99% full — never put models, the venv or caches
+  there; filling the root disk breaks the machine for everyone. Use `/mnt/sda/$USER`, writable
+  through the `kunglab` group (group membership only applies from a **new** login). `/mnt/nvme1`
+  looks writable but is a plain folder on `/`, not a mounted disk — check `df -h` before trusting a
+  path. Set `HF_HOME` and `UV_CACHE_DIR` under `/mnt/sda/$USER` in `~/.bashrc`, and pass
+  `KVROUTE_ENV=/mnt/sda/$USER/venv` to `setup_cluster.sh`. Don't delete the uv cache: the venv
+  hard-links its packages from it.
+- **No pip** in the system Python, which `setup_cluster.sh` uses only to get `uv`; install uv
+  standalone first (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
+- **Stage only the 3B and 8B** (~22 GB). The 70B cannot run on a 24 GB card and would take
+  ~71 GB of a shared disk; comment it out of `MODELS` in `stage_models.sh`.
+- **24 GB is exactly the primary pair.** 3B + 8B in bf16 is ~22.5 GB on one card, so a labelling
+  run needs a GPU that is essentially empty; `fit_mode: memory` will not fit beside the moments —
+  run `--estimate-only` and expect `sharded`.
+- After staging, `export HF_HUB_OFFLINE=1`: online, transformers checks the Hub even for cached
+  gated models and can fail without a token.
+- **Code goes one way.** Edit and commit on the Mac, then `rsync` *including* `.git` (so
+  `RunMeta.git_sha` is real) and excluding `kvroute/data`, `logs`, `*.egg-info`, `__pycache__`;
+  bring outputs (`splits/`, records, logs) back the same way. Never edit code on the machine.
+  Excluding `kvroute/data` skips the tracked `kvroute/data/.gitkeep` — restore it once with
+  `git checkout -- kvroute/data/.gitkeep`, or every run records `git_dirty: true`.
+- Timings from this machine are **not results** (shared GPUs, and GPU 1 sits on a PCIe x4 link).
+  Label quality here; measure TTFT on a dedicated card.

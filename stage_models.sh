@@ -37,11 +37,17 @@ for spec in "stanfordnlp/coqa:coqa" "allenai/quac:quac"; do
     continue
   fi
   echo "[stage] $repo -> $BENCH_DIR/$name"
-  # If main holds only a loading script, retry against HF's auto-parquet branch:
-  #   --revision refs/convert/parquet
-  hf download "$repo" --repo-type dataset --local-dir "$BENCH_DIR/$name" >/dev/null \
-    || hf download "$repo" --repo-type dataset --revision refs/convert/parquet \
-         --local-dir "$BENCH_DIR/$name" >/dev/null
+  hf download "$repo" --repo-type dataset --local-dir "$BENCH_DIR/$name" >/dev/null
+  # A repo whose main branch holds only a loading script (allenai/quac does) downloads
+  # *successfully* with no data in it, so test for parquet rather than for a failed download,
+  # and fall back to HF's auto-converted parquet branch.
+  if [[ -z "$(find "$BENCH_DIR/$name" -name '*.parquet' -print -quit)" ]]; then
+    echo "[stage] $repo has no parquet on main; using refs/convert/parquet"
+    hf download "$repo" --repo-type dataset --revision refs/convert/parquet \
+      --local-dir "$BENCH_DIR/$name" >/dev/null
+  fi
+  [[ -n "$(find "$BENCH_DIR/$name" -name '*.parquet' -print -quit)" ]] \
+    || { echo "[stage] FAILED: no parquet for $repo under $BENCH_DIR/$name" >&2; exit 1; }
 done
 
 # Calibration texts for the ridge fit. fit.py would otherwise STREAM UltraChat from the Hub,

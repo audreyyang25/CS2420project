@@ -122,6 +122,7 @@ def load_benchmark(name: str, split: str | None = None, limit: int | None = None
             )
         raise KeyError(f"unknown benchmark {name!r}; registered: {known}")
     bench = _REGISTRY[name](split=split, limit=None, **kw)
+    _assert_unique_ids(bench)
 
     from kvroute.bench.splits import filter_to_split  # local: splits imports base
 
@@ -129,6 +130,19 @@ def load_benchmark(name: str, split: str | None = None, limit: int | None = None
     if limit is not None:
         bench = Benchmark(bench.name, bench.conversations[:limit], bench.scorer)
     return bench
+
+
+def _assert_unique_ids(bench: Benchmark) -> None:
+    """conv_id is the split key and the resume key. A duplicate puts one id in two splits (a leak)
+    and makes the labeller skip the second conversation as "already done" -- so refuse it here,
+    for every adapter, rather than trusting each one to get it right."""
+    seen: set[str] = set()
+    dupes = sorted({c.conv_id for c in bench if c.conv_id in seen or seen.add(c.conv_id)})
+    if dupes:
+        raise ValueError(
+            f"{bench.name}: {len(dupes)} duplicate conv_id(s), e.g. {dupes[:3]}. conv_id must be "
+            f"unique: it is the split key and the resume key."
+        )
 
 
 def no_scorer(conv: Conversation, turn_idx: int, output: str) -> float | None:

@@ -1,4 +1,5 @@
-# Experiment: fix the conversation-level splits. Run once, on 2026-11-10, then never again.
+# Experiment: fix the conversation-level splits. Run once per benchmark, then never again.
+# coqa and quac were fixed on 2026-11-14 (see splits/README.md).
 defaults: base
 fractions: {train: 0.6, dev: 0.2, test: 0.2}
 stratify_by: [task_type, depth]   # conversation-level properties only; see bench/splits.py

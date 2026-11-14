@@ -492,7 +492,9 @@ column. What made it work, each of which cost time once:
   gated models and can fail without a token.
 - **Code goes one way.** Edit and commit on the Mac, then `rsync` *including* `.git` (so
   `RunMeta.git_sha` is real) and excluding `kvroute/data`, `logs`, `*.egg-info`, `__pycache__`;
-  bring outputs (`splits/`, records, logs) back the same way. Never edit code on the machine.
+  bring outputs back by **file**, never by whole tracked folder: `splits/*.json`, not `splits/`
+  (that once overwrote the Mac's `splits/README.md` with the machine's stale copy). Records and
+  logs are gitignored, so their folders are safe. Never edit code on the machine.
   Excluding `kvroute/data` skips the tracked `kvroute/data/.gitkeep` — restore it once with
   `git checkout -- kvroute/data/.gitkeep`, or every run records `git_dirty: true`.
 - Timings from this machine are **not results** (shared GPUs, and GPU 1 sits on a PCIe x4 link).

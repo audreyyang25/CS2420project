@@ -1,0 +1,20 @@
+# Experiment: ground truth for the primary pair on the two benchmarks whose adapters exist.
+# labels_primary restricted to CoQA and QuAC: scienceworld and tau2 still raise
+# NotImplementedError, so labels_primary itself cannot run until they land. Keep every other key
+# identical to labels_primary.yaml. Writes next to it, so the `labels_primary*.jsonl` globs in
+# validate/predict/route pick it up.
+#
+# Run on train (or dev) for the T1 pilot -- never test, since T1 tunes kappa:
+#   python -m kvroute.labels.run --config labels_primary_convqa --rollout src --split train --limit 40
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+kl_tokens: 64              # first N tokens of the cold response, teacher-forced
+max_history_tokens: 32768  # skip turns longer than this rather than OOM mid-run
+splits: [train, dev, test]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}        # rel_l2_64, cos_64
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_primary_convqa.jsonl

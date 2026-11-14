@@ -11,7 +11,9 @@ translator:
 fit:
   split: train
   max_conversations: null   # null = all
-  max_tokens: 150000        # calibration tokens after stride subsampling
+  max_tokens: 2000000       # KV-Lingo's closed-form stage accumulates ~2.8M prefix positions;
+                            # 150k was our prelim budget and is ~19x short. The solve is I/O-bound,
+                            # so this costs minutes, not hours.
   streaming_moments: true   # never hold the full KV in memory
 fit_mode: memory        # both models fit beside the statistics for this pair
 out: kvroute/data/translators/{pair}_ridge_k{translator.k}   # a directory: ridge.safetensors + ridge.json

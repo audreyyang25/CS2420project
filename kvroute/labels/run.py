@@ -40,14 +40,14 @@ import torch.nn.functional as F
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "third_party_kvtransfer" / "src"))
 
-from kvtransfer.hf import cache_to_list, crop_cache, forward_with_cache, list_to_cache  # noqa: E402
+from kvtransfer.hf import cache_to_list, forward_with_cache, list_to_cache  # noqa: E402
 
 from kvroute.bench.base import Conversation, load_benchmark  # noqa: E402
 from kvroute.config import load_config  # noqa: E402
 from kvroute.labels.safety import SafetyThresholds, score_drop  # noqa: E402
 from kvroute.provenance import JsonlWriter, existing_keys, git_sha, run_meta  # noqa: E402
 from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord  # noqa: E402
-from kvroute.translate.pair import ModelPair, resolve_pair  # noqa: E402
+from kvroute.translate.pair import ModelPair, chat_token_ids, crop_cache, resolve_pair  # noqa: E402
 from kvroute.translate.ridge import RidgeTranslator  # noqa: E402
 
 log = logging.getLogger("kvroute.labels")
@@ -195,11 +195,7 @@ class LabelRunner:
     # ---- tokenisation --------------------------------------------------------------------
 
     def chat_ids(self, messages, add_generation_prompt: bool = False) -> list[int]:
-        return list(
-            self.pair.tok.apply_chat_template(
-                messages, add_generation_prompt=add_generation_prompt, tokenize=True
-            )
-        )
+        return chat_token_ids(self.pair.tok, messages, add_generation_prompt)
 
     def split_prompt(
         self, conv: Conversation, turn_idx: int, history: list[dict]

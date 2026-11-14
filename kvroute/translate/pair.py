@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import sys
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,44 @@ from kvtransfer.hf import (  # noqa: E402
 from kvtransfer.rope import RopeCodec  # noqa: E402
 
 from kvroute.schema import MODEL_PAIRS, MODEL_SLUGS  # noqa: E402
+
+
+def chat_token_ids(tok, messages, add_generation_prompt: bool = False) -> list[int]:
+    """Token ids of a chat, as a flat `list[int]`, whatever transformers version is installed.
+
+    `apply_chat_template(..., tokenize=True)` returned a plain list up to transformers 4.x and
+    returns a `BatchEncoding` (a dict) from 5.x on. `list()` of that dict is its *keys*
+    (`['input_ids', 'attention_mask']`), which fails far downstream as "too many dimensions 'str'"
+    when the ids reach `torch.tensor`. Normalise here, once, so every caller gets ids.
+    """
+    out = tok.apply_chat_template(messages, add_generation_prompt=add_generation_prompt, tokenize=True)
+    if isinstance(out, Mapping):
+        out = out["input_ids"]
+    if hasattr(out, "tolist"):  # a tensor or array
+        out = out.tolist()
+    if out and isinstance(out[0], (list, tuple)):  # a batch of one
+        if len(out) != 1:
+            raise ValueError(f"expected one chat, got a batch of {len(out)}")
+        out = out[0]
+    if not all(isinstance(i, int) for i in out):
+        raise TypeError(f"chat template returned non-integer ids: {out[:4]!r}")
+    return list(out)
+
+
+def crop_cache(cache, n_tokens: int):
+    """Keep the first `n_tokens` positions of a HF cache, in place, on transformers 4.x and 5.x.
+
+    `Cache.crop(n)` meant "keep n tokens" in 4.x; 5.x rejects a positive n. A *negative* argument
+    means "remove that many tokens" in both, so crop by removal. Cropping to the current length or
+    beyond is a no-op (and must not reach `crop(0)`, which in 4.x would empty the cache).
+    """
+    if n_tokens < 0:
+        raise ValueError(f"n_tokens must be >= 0, got {n_tokens}")
+    excess = cache.get_seq_length() - n_tokens
+    if excess > 0:
+        cache.crop(-excess)
+    return cache
+
 
 MATCHED_KV_NOTE = """\
 Every pair in MODEL_PAIRS is matched-KV: 8 KV heads x head_dim 128 on llama-3.2-3b, llama-3.1-8b
@@ -174,7 +213,7 @@ class ModelPair:
         if isinstance(text_or_messages, str):
             ids = self.tok(text_or_messages)["input_ids"]
         else:
-            ids = self.tok.apply_chat_template(text_or_messages, add_generation_prompt=False)
+            ids = chat_token_ids(self.tok, text_or_messages)
         return ids[:max_len] if max_len else ids
 
     def assert_same_tokens(self, texts, max_len: int | None = None) -> str:
@@ -186,11 +225,9 @@ class ModelPair:
         """
         for i, t in enumerate(texts):
             a = self.encode(t, max_len)
-            b = (
-                self.tok_src(t)["input_ids"]
-                if isinstance(t, str)
-                else self.tok_src.apply_chat_template(t, add_generation_prompt=False)
-            )[: max_len or None]
+            b = (self.tok_src(t)["input_ids"] if isinstance(t, str) else chat_token_ids(self.tok_src, t))[
+                : max_len or None
+            ]
             if list(a) != list(b):
                 where = next(
                     (j for j, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b))

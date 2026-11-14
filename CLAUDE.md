@@ -509,6 +509,11 @@ column. What made it work, each of which cost time once:
   bring outputs back by **file**, never by whole tracked folder: `splits/*.json`, not `splits/`
   (that once overwrote the Mac's `splits/README.md` with the machine's stale copy). Records and
   logs are gitignored, so their folders are safe. Never edit code on the machine.
+  `rsync` copies **from its first path to its second** — Mac → machine puts the host second.
+  Reversed, a whole-repo sync overwrites the Mac's files **and its `.git`** with the machine's
+  older copy, rewinding the local branch (it happened once). Pushed commits survive that — `git
+  fetch` then `git merge --ff-only origin/main` restores them — so **commit and push before
+  syncing in either direction.**
   Excluding `kvroute/data` skips the tracked `kvroute/data/.gitkeep` — restore it once with
   `git checkout -- kvroute/data/.gitkeep`, or every run records `git_dirty: true`.
 - Timings from this machine are **not results** (shared GPUs, and GPU 1 sits on a PCIe x4 link).

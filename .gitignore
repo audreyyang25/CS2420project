@@ -10,3 +10,6 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+
+# run logs (tee'd on the GPU machine, sometimes synced back)
+logs/

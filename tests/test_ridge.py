@@ -274,3 +274,24 @@ def test_fit_budget_counts_models_and_both_kinds():
     assert cpu["gpu_gib"] == pytest.approx(22) and cpu["host_gib"] == pytest.approx(15)
     sh = fit_budget(est, "sharded", 6 * GIB, 16 * GIB, stats_on_gpu=True)
     assert sh["gpu_gib"] == pytest.approx(16 + 7 + 1)
+
+
+def test_offloaded_translator_is_exact(fitted_identity, tmp_path):
+    """Offloading moves where the maps live, never what they compute."""
+    import torch
+    from kvtransfer.hf import cache_layer
+
+    from kvroute.translate.ridge import RidgeTranslator, _AdHocPair
+
+    tr, m, tok = fitted_identity
+    out = tr.save(tmp_path / "tr")
+    pair = _AdHocPair(m, m, tok, tok)
+    a = RidgeTranslator.load(out).bind(pair, use_tgt_bos=False)
+    b = RidgeTranslator.load(out, offload=True).bind(pair, use_tgt_bos=False)
+    assert b.offload and all(w.device.type == "cpu" for w in b.W["K"])
+    with torch.no_grad():
+        src = m(input_ids=torch.tensor([tok.encode("offload probe text")]), use_cache=True).past_key_values
+    ca, cb = a.apply(src), b.apply(src)
+    for li in range(tr.tgt_spec.n_layers):
+        for x, y in zip(cache_layer(ca, li), cache_layer(cb, li), strict=True):
+            assert torch.equal(x, y)

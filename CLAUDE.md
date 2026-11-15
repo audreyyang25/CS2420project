@@ -529,6 +529,12 @@ column. What made it work, each of which cost time once:
   `OMP_NUM_THREADS`. `--estimate-only` now prints the whole budget (models + both kinds) and a
   fits / does-not-fit verdict; its first line alone counts one kind's statistics only, which is
   how a 31 GiB fit first read as 8.4 GiB.
+  **Applying** the fitted translator has the same problem: its maps are 2 GiB fp32, and pair +
+  maps OOM a 24 GB card. Pass `--translator-offload` to `labels/run.py` (the sanity test does it
+  automatically below 40 GiB): the maps stay in pinned host RAM and cross to the GPU one layer at
+  a time. Exact — `tests/test_ridge.py` checks offloaded output is bit-identical — but
+  `translate_ms` then includes the transfer, and the `RunMeta` notes say so. Not bf16 maps: that
+  would change the numbers being validated.
 - After staging, `export HF_HUB_OFFLINE=1`: online, transformers checks the Hub even for cached
   gated models and can fail without a token.
 - **Code goes one way.** Edit and commit on the Mac, then `rsync` *including* `.git` (so

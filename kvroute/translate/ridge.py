@@ -124,6 +124,10 @@ class RidgeTranslator:
     target_model: object | None = None
     tgt_bos_kv: list | None = None
     last_translate_ms: float | None = None
+    # weights kept in host RAM and streamed to the cache's device one layer at a time. Exact, but
+    # `last_translate_ms` then includes the transfer (~2 GiB fp32 for 3b -> 8b), so it is for hosts
+    # where pair + translator do not fit on one card (24 GB), never for timing runs.
+    offload: bool = False
 
     # ---- shape ------------------------------------------------------------------------------
 
@@ -181,7 +185,14 @@ class RidgeTranslator:
         return self
 
     def to(self, device=None, dtype=None) -> RidgeTranslator:
+        if self.offload:
+            device = "cpu"
+        pin = self.offload and torch.cuda.is_available()
         for kind in list(self.W):
+            if pin:
+                self.W[kind] = [w.to(dtype=dtype).pin_memory() for w in self.W[kind]]
+                self.b[kind] = [x.to(dtype=dtype).pin_memory() for x in self.b[kind]]
+                continue
             self.W[kind] = [w.to(device=device, dtype=dtype) for w in self.W[kind]]
             self.b[kind] = [x.to(device=device, dtype=dtype) for x in self.b[kind]]
         return self
@@ -239,8 +250,11 @@ class RidgeTranslator:
             layers = [int(x) for x in self.selected[lt]]
             xk = torch.cat([kc[li] for li in layers], dim=-1)
             xv = torch.cat([vc[li] for li in layers], dim=-1)
-            k_hat = unflatten(xk @ self.W["K"][lt] + self.b["K"][lt], n_kv_t)
-            v_hat = unflatten(xv @ self.W["V"][lt] + self.b["V"][lt], n_kv_t)
+            # no-ops unless offloaded, in which case one layer's maps cross to the GPU at a time
+            wk, bk = (t.to(dev, non_blocking=True) for t in (self.W["K"][lt], self.b["K"][lt]))
+            wv, bv = (t.to(dev, non_blocking=True) for t in (self.W["V"][lt], self.b["V"][lt]))
+            k_hat = unflatten(xk @ wk + bk, n_kv_t)
+            v_hat = unflatten(xv @ wv + bv, n_kv_t)
             # re-rotate with the TARGET's RoPE: this is what absorbs a 3.1-vs-3 scaling difference
             k_hat = self.tgt_codec.apply(k_hat.float(), positions).to(out_dtype)
             v_hat = v_hat.to(out_dtype)
@@ -294,7 +308,7 @@ class RidgeTranslator:
         return path
 
     @classmethod
-    def load(cls, path: str | Path, device=None, dtype=None) -> RidgeTranslator:
+    def load(cls, path: str | Path, device=None, dtype=None, offload: bool = False) -> RidgeTranslator:
         path = Path(path)
         meta = json.loads((path / "ridge.json").read_text())
         t = load_file(str(path / "ridge.safetensors"))
@@ -308,6 +322,7 @@ class RidgeTranslator:
             b={kind: [t[f"{kind}.b.{lt}"] for lt in range(Lt)] for kind in KINDS},
             fit_r2=meta.get("fit_r2", {}),
             meta=meta.get("meta", {}),
+            offload=offload,
         )
         return obj.to(device=device, dtype=dtype)
 

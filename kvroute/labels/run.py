@@ -784,6 +784,13 @@ def main(argv=None) -> int:
     ap.add_argument("--split", default=None, help="override the config's split")
     ap.add_argument("--conditions", default=None, help="comma-separated; defaults to the config's")
     ap.add_argument("--translator", default=None, help="path to a fitted translator directory")
+    ap.add_argument(
+        "--translator-offload",
+        action="store_true",
+        help="keep the translator's weights in host RAM, streamed to the GPU a layer at a time. Exact, "
+        "but translate_ms then includes the transfer: for a card where pair + translator do not fit "
+        "(24 GB), never for timing runs. A property of the host, not of the experiment.",
+    )
     ap.add_argument("--shard", default=None, metavar="i/n")
     ap.add_argument("--limit", type=int, default=None, help="max conversations per benchmark")
     ap.add_argument("--dry-run", action="store_true", help="5 conversations, short decodes, .dryrun output")
@@ -828,7 +835,12 @@ def main(argv=None) -> int:
         cfg.sha256,
         seed,
         notes=f"rollout={args.rollout}; shard {i}/{n}; conditions {conditions}"
-        + (" (dry run)" if args.dry_run else ""),
+        + (" (dry run)" if args.dry_run else "")
+        + (
+            "; translator offloaded to host RAM, translate_ms includes the transfer"
+            if args.translator_offload
+            else ""
+        ),
     )
     done = existing_keys([out_path])
     log.info("[run] %s | %d records already present | conditions %s", out_path, len(done), conditions)
@@ -840,7 +852,7 @@ def main(argv=None) -> int:
     if any(c == "translated" or c.startswith("hybrid_") for c in conditions):
         if not tr_path or not Path(tr_path).exists():
             raise SystemExit(f"conditions {conditions} need a fitted translator; {tr_path!r} not found")
-        tr = RidgeTranslator.load(tr_path, device=pair.device).bind(pair)
+        tr = RidgeTranslator.load(tr_path, device=pair.device, offload=args.translator_offload).bind(pair)
         log.info("[run] %s", tr.summary())
 
     runner = LabelRunner(

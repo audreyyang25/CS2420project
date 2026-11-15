@@ -87,7 +87,10 @@ def fitted(tmp_path_factory):
     held = texts[40:]
     if (CKPT / "ridge.json").exists():
         print(f"[sanity] translator: {CKPT}")
-        tr = RidgeTranslator.load(CKPT, device=pair.device)
+        # a 24 GB card holds the pair but not 2 GiB of fp32 maps beside it; offloading is exact
+        offload = torch.cuda.get_device_properties(0).total_memory < 40 * 2**30
+        tr = RidgeTranslator.load(CKPT, device=pair.device, offload=offload)
+        print(f"[sanity] translator weights offloaded to host RAM: {offload}")
     else:
         print(f"[sanity] no translator at {CKPT}; fitting one on 40 texts (stats on cpu)")
         tr = fit(

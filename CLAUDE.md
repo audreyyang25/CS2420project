@@ -246,6 +246,14 @@ fails in seconds instead of OOMing an hour in. Run `--estimate-only` to just see
 Calibration subsamples tokens at `stride=4` and excludes BOS; position 0 of a translated cache uses
 the target's own BOS KV, which is a constant and so costs nothing at switch time.
 
+**Calibration texts are shuffled at the pinned seed** (`load_calib_texts`). The staged file is
+written in blocks — 12,000 natural chats, then 4,000 concatenated long ones — and the fit stops at
+`fit.max_tokens`, which a file-order read reaches around text 7,300, inside the first block. The
+first 3b → 8b fit (2026-11-14) ran before this fix and so saw **natural chats only**; say so if its
+numbers are used, or refit. The log's `calibration mix:` line shows the mix. Note also that
+`--max-len 2048` truncates every text, long ones included, so no fit on a 24 GB card covers
+positions past 2,048: the full-vocab logits of a 16k-token forward pass alone would not fit.
+
 `apply()` is timed end to end (CUDA synchronised) and leaves the result in `last_translate_ms` —
 that is the number `TurnRecord.translate_ms` records.
 
@@ -432,7 +440,10 @@ Tests are plain `pytest` — `python3 -m pytest tests/test_schema.py -k hybrid` 
 pass on a GPU-less laptop: anything needing CUDA is `@pytest.mark.gpu`, anything slow is
 `@pytest.mark.slow`. The CPU tests build tiny randomly-initialised Llamas, including a
 deliberately mismatched-KV pair, so the ridge mathematics and the cache plumbing are exercised for
-real without a download. The Exp 3a reproduction is `tests/test_ridge_sanity.py`, marked `gpu`:
+real without a download. The Exp 3a reproduction is `tests/test_ridge_sanity.py`, marked `gpu`. It
+tests the translator `translate.fit` wrote (override with `KVROUTE_SANITY_CKPT`), on UltraChat
+`test_sft` texts that `stage_models.sh` stages to `kvroute/data/calib/ultrachat_test_sft.jsonl` —
+the Hub is unreachable offline, so stage that file before running it:
 
 ```sh
 pytest tests/test_ridge_sanity.py -m gpu -s             # `primary` (3b -> 8b) by default

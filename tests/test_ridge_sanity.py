@@ -13,11 +13,19 @@ Pair comes from KVROUTE_SANITY_PAIR and defaults to `primary`, which since the 1
 established for the default and this test is a true reproduction rather than a new measurement.
 Set it to `secondary` to check 8b -> 70b, where the threshold is NOT established -- that pair
 also crosses the Llama 3 / 3.1 tokenizer and RoPE boundary.
+
+It tests the translator `translate.fit` wrote (`kvroute/data/translators/<pair>_ridge_k8`, or
+KVROUTE_SANITY_CKPT), so the check is on the artifact labelling will use. With none on disk it fits
+a small one on 40 texts, statistics in host RAM (on the GPU they would not fit beside a 24 GB
+pair). Held-out texts are UltraChat `test_sft` -- disjoint from the `train_sft` the fit used --
+read from the file `stage_models.sh` writes, because GPU hosts run with HF_HUB_OFFLINE=1.
 """
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import pytest
 from conftest import needs_cuda, needs_torch
@@ -27,32 +35,36 @@ pytestmark = [needs_torch, needs_cuda, pytest.mark.gpu, pytest.mark.slow]
 N_HELDOUT = 20
 WITHIN = float(os.environ.get("KVROUTE_SANITY_WITHIN", "0.15"))
 PAIR = os.environ.get("KVROUTE_SANITY_PAIR", "primary")
+REPO = Path(__file__).resolve().parents[1]
+HELDOUT_JSONL = REPO / "kvroute/data/calib/ultrachat_test_sft.jsonl"
+CKPT = Path(os.environ.get("KVROUTE_SANITY_CKPT", REPO / f"kvroute/data/translators/{PAIR}_ridge_k8"))
 BETTER_BY = 1.5  # empty/shuffled must be at least this many times worse in excess NLL over cold
 
 
 def _held_out_texts(n=N_HELDOUT, min_chars=600):
-    """Prefer the real calibration corpus; fall back to the repo's own prose so the test can run
-    without a dataset download."""
-    try:
+    """UltraChat `test_sft`: the staged file first, then the Hub (online hosts only). No fallback
+    to other text -- a sanity number on the wrong distribution would be misleading, not weaker."""
+    out = []
+    if HELDOUT_JSONL.exists():
+        for line in HELDOUT_JSONL.read_text(encoding="utf-8").splitlines():
+            text = json.loads(line)["text"] if line.strip() else ""
+            if len(text) >= min_chars:
+                out.append(text[:4000])
+            if len(out) >= n:
+                return out
+    else:
         from datasets import load_dataset
 
-        ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="test_sft", streaming=True)
-        out = []
-        for row in ds:
+        for row in load_dataset("HuggingFaceH4/ultrachat_200k", split="test_sft", streaming=True):
             text = "\n".join(m["content"] for m in row["messages"])
             if len(text) >= min_chars:
                 out.append(text[:4000])
             if len(out) >= n:
                 return out
-    except Exception as e:
-        print(f"[sanity] ultrachat unavailable ({type(e).__name__}); using repo prose")
-    from pathlib import Path
-
-    repo = Path(__file__).resolve().parents[1]
-    docs = [*sorted(repo.glob("kvroute/**/*.py")), repo / "CLAUDE.md"]
-    texts = [p.read_text()[:4000] for p in docs if p.stat().st_size > min_chars]
-    assert len(texts) >= n, f"only {len(texts)} fallback texts; lower N_HELDOUT"
-    return texts[:n]
+    raise AssertionError(
+        f"only {len(out)} held-out texts of >= {min_chars} chars; stage {HELDOUT_JSONL.relative_to(REPO)} "
+        "with stage_models.sh"
+    )
 
 
 @pytest.fixture(scope="module")
@@ -60,7 +72,7 @@ def fitted(tmp_path_factory):
     import torch
 
     from kvroute.translate.pair import ModelPair, resolve_pair
-    from kvroute.translate.ridge import fit
+    from kvroute.translate.ridge import RidgeTranslator, fit
 
     src, tgt = resolve_pair(PAIR)
     pair = ModelPair(src, tgt)
@@ -71,18 +83,23 @@ def fitted(tmp_path_factory):
     )
     for note in report.notes:
         print(f"[sanity] NOTE: {note}")
-    calib = _held_out_texts(60)[:40]
-    held = _held_out_texts(60)[40 : 40 + N_HELDOUT]
-    tr = fit(
-        pair.src,
-        pair.tgt,
-        calib,
-        k_src_layers=8,
-        lam=0.01,
-        pair=pair,
-        max_len=2048,
-        stats_device=torch.device("cuda"),
-    )
+    texts = _held_out_texts(40 + N_HELDOUT)
+    held = texts[40:]
+    if (CKPT / "ridge.json").exists():
+        print(f"[sanity] translator: {CKPT}")
+        tr = RidgeTranslator.load(CKPT, device=pair.device)
+    else:
+        print(f"[sanity] no translator at {CKPT}; fitting one on 40 texts (stats on cpu)")
+        tr = fit(
+            pair.src,
+            pair.tgt,
+            texts[:40],
+            k_src_layers=8,
+            lam=0.01,
+            pair=pair,
+            max_len=2048,
+            stats_device=torch.device("cpu"),
+        )
     tr.bind(pair)
     return pair, tr, held
 
@@ -106,9 +123,9 @@ def _nll(pair, cache, past_len, tail_ids):
 
 def test_translated_cache_is_within_15_percent_of_cold(fitted):
     import torch
-    from kvtransfer.hf import cache_layer, crop_cache, list_to_cache
+    from kvtransfer.hf import cache_layer, list_to_cache
 
-    from kvroute.translate.ridge import RidgeTranslator  # noqa: F401
+    from kvroute.translate.pair import crop_cache  # transformers 5 rejects kvtransfer's crop(n > 0)
 
     pair, tr, held = fitted
 

@@ -22,34 +22,54 @@ from kvroute.translate.ridge import estimate_fit_memory, fit, fit_sharded, forma
 log = logging.getLogger("kvroute.translate.fit")
 
 
-def load_calib_texts(path: str | None, n: int | None, split: str = "train_sft") -> list[str]:
+def load_calib_texts(
+    path: str | None, n: int | None, split: str = "train_sft", seed: int | None = None
+) -> list[str]:
     """Calibration texts: a local JSONL (one {"text": ...} or {"messages": [...]} per line), or
-    UltraChat, which is what Exp 3a calibrated on."""
+    UltraChat, which is what Exp 3a calibrated on.
+
+    With `seed`, the texts are shuffled before `n` is applied. The staged file is written in
+    blocks -- 12,000 natural chats, then 4,000 concatenated long ones -- and the fit stops at
+    `fit.max_tokens`, which an unshuffled read reaches inside the first block: the 3b -> 8b fit
+    of 2026-11-14 never saw a long text. Shuffling keeps the file's mix in every prefix.
+    """
+    import random
+    from collections import Counter
+
+    out: list[str] = []
+    kinds: list[str] = []
     if path:
         import json as _json
         from pathlib import Path
 
-        out = []
         for line in Path(path).read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             obj = _json.loads(line)
             out.append(obj["text"] if "text" in obj else "\n".join(m["content"] for m in obj["messages"]))
+            kinds.append(obj.get("kind", "unlabelled"))
+            if n and seed is None and len(out) >= n:
+                break
+    else:
+        try:
+            from datasets import load_dataset
+        except ImportError as e:
+            raise SystemExit(
+                "no --texts-jsonl given and `datasets` is not installed; install it or pass a local file"
+            ) from e
+        ds = load_dataset("HuggingFaceH4/ultrachat_200k", split=split, streaming=True)
+        for row in ds:
+            out.append("\n".join(m["content"] for m in row["messages"]))
+            kinds.append("natural")
             if n and len(out) >= n:
                 break
-        return out
-    try:
-        from datasets import load_dataset
-    except ImportError as e:
-        raise SystemExit(
-            "no --texts-jsonl given and `datasets` is not installed; install it or pass a local file"
-        ) from e
-    ds = load_dataset("HuggingFaceH4/ultrachat_200k", split=split, streaming=True)
-    out = []
-    for row in ds:
-        out.append("\n".join(m["content"] for m in row["messages"]))
-        if n and len(out) >= n:
-            break
+    if seed is not None:
+        order = list(range(len(out)))
+        random.Random(seed).shuffle(order)
+        out, kinds = [out[i] for i in order], [kinds[i] for i in order]
+    if n:
+        out, kinds = out[:n], kinds[:n]
+    log.info("[fit] calibration mix: %s (shuffled=%s)", dict(Counter(kinds)), seed is not None)
     return out
 
 
@@ -138,7 +158,7 @@ def main(argv=None) -> int:
     log.info("[fit] compat: %s", json.dumps(rep.to_dict()["notes"], indent=2))
 
     n_texts = args.n_texts or cfg.get_path("fit.max_conversations")
-    texts = load_calib_texts(args.texts_jsonl, n_texts)
+    texts = load_calib_texts(args.texts_jsonl, n_texts, seed=int(cfg["seed"]))
     log.info("[fit] %d calibration texts, mode=%s, k=%d, lambda=%g", len(texts), mode, k, lam)
 
     if mode == "sharded":

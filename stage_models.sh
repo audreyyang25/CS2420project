@@ -89,5 +89,24 @@ print("wrote", N_NATURAL, "natural +", N_LONG, "concatenated texts")
 PY
 fi
 
-du -sh "$HF_HOME" "$CALIB" "$BENCH_DIR"
+# Held-out texts for tests/test_ridge_sanity.py: UltraChat test_sft, disjoint from the train_sft
+# the fit calibrates on. The test would otherwise stream them, which fails offline.
+HELDOUT=kvroute/data/calib/ultrachat_test_sft.jsonl
+if [[ -s "$HELDOUT" ]]; then
+  echo "[stage] held-out texts already present: $HELDOUT"
+else
+  echo "[stage] held-out texts -> $HELDOUT"
+  python - "$HELDOUT" <<'PY'
+import itertools, json, sys
+from datasets import load_dataset
+
+ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="test_sft", streaming=True)
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    for row in itertools.islice(ds, 500):
+        f.write(json.dumps({"text": "\n".join(m["content"] for m in row["messages"])}) + "\n")
+print("wrote 500 held-out texts")
+PY
+fi
+
+du -sh "$HF_HOME" "$CALIB" "$HELDOUT" "$BENCH_DIR"
 echo "Staged. Compute nodes can now run with HF_HUB_OFFLINE=1."

@@ -36,34 +36,37 @@ N_HELDOUT = 20
 WITHIN = float(os.environ.get("KVROUTE_SANITY_WITHIN", "0.15"))
 PAIR = os.environ.get("KVROUTE_SANITY_PAIR", "primary")
 REPO = Path(__file__).resolve().parents[1]
-HELDOUT_JSONL = REPO / "kvroute/data/calib/ultrachat_test_sft.jsonl"
+# chat format: labelling histories are chat-templated, and a plain-text check missed the special
+# tokens being mistranslated entirely (2026-11-17). The plain file is the fallback for old fits.
+HELDOUT_JSONL = REPO / "kvroute/data/calib/ultrachat_test_sft_chat.jsonl"
+HELDOUT_PLAIN = REPO / "kvroute/data/calib/ultrachat_test_sft.jsonl"
+MAX_TOKENS = 1024
+SPECIAL_MAX_REL_ERR = 1.0  # relative KV error of 1.0 is what writing zeros would score
 CKPT = Path(os.environ.get("KVROUTE_SANITY_CKPT", REPO / f"kvroute/data/translators/{PAIR}_ridge_k8"))
 BETTER_BY = 1.5  # empty/shuffled must be at least this many times worse in excess NLL over cold
 
 
 def _held_out_texts(n=N_HELDOUT, min_chars=600):
-    """UltraChat `test_sft`: the staged file first, then the Hub (online hosts only). No fallback
-    to other text -- a sanity number on the wrong distribution would be misleading, not weaker."""
+    """UltraChat `test_sft`, staged by `python -m kvroute.translate.stage_calib`: chat format
+    ({"messages"}) first, the older plain-text file ({"text"}) otherwise. No Hub fallback -- GPU
+    hosts run offline -- and no other text: a sanity number on the wrong distribution misleads."""
+    path = HELDOUT_JSONL if HELDOUT_JSONL.exists() else HELDOUT_PLAIN
     out = []
-    if HELDOUT_JSONL.exists():
-        for line in HELDOUT_JSONL.read_text(encoding="utf-8").splitlines():
-            text = json.loads(line)["text"] if line.strip() else ""
-            if len(text) >= min_chars:
-                out.append(text[:4000])
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            item = obj.get("messages") or obj["text"]
+            chars = len(item) if isinstance(item, str) else sum(len(m["content"]) for m in item)
+            if chars >= min_chars:
+                out.append(item)
             if len(out) >= n:
-                return out
-    else:
-        from datasets import load_dataset
-
-        for row in load_dataset("HuggingFaceH4/ultrachat_200k", split="test_sft", streaming=True):
-            text = "\n".join(m["content"] for m in row["messages"])
-            if len(text) >= min_chars:
-                out.append(text[:4000])
-            if len(out) >= n:
+                print(f"[sanity] held-out texts: {path.name}")
                 return out
     raise AssertionError(
-        f"only {len(out)} held-out texts of >= {min_chars} chars; stage {HELDOUT_JSONL.relative_to(REPO)} "
-        "with stage_models.sh"
+        f"only {len(out)} held-out texts of >= {min_chars} chars in {path.relative_to(REPO)}; "
+        "stage them with `HF_HUB_OFFLINE=0 python -m kvroute.translate.stage_calib`"
     )
 
 
@@ -132,9 +135,10 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
 
     pair, tr, held = fitted
 
-    rows = []
+    special_ids = set(pair.tok.all_special_ids) | set(range(128000, len(pair.tok)))
+    rows, kv_err = [], {"special": [], "ordinary": []}
     for text in held:
-        ids = pair.encode(text, 2048)
+        ids = pair.encode(text, MAX_TOKENS)
         split = len(ids) // 2
         hist, tail = ids[:split], ids[split:]
         with torch.no_grad():
@@ -169,6 +173,20 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
         shuffled = list_to_cache(layers, pair.tgt)
         shuf = _nll(pair, shuffled, len(hist), tail)
 
+        # relative KV error by token class. NLL alone missed a translator that wrote noise into
+        # every chat special token: averaged over history text it barely moved, while the answers
+        # it conditioned degraded badly. The first T positions of tgt_cache are still the true
+        # history (the cold NLL pass only appended to it). Position 0 is the target's own BOS.
+        with torch.no_grad():
+            err = torch.zeros(T, device=pair.device)
+            for li in range(tr.tgt_spec.n_layers):
+                for a, b in zip(cache_layer(trans, li), cache_layer(tgt_cache, li), strict=True):
+                    a, b = a[0, :, :T].float(), b[0, :, :T].float()
+                    err += (a - b).norm(dim=(0, 2)) / b.norm(dim=(0, 2)).clamp_min(1e-6)
+            err = (err / (2 * tr.tgt_spec.n_layers)).cpu()
+        for p in range(1, T):
+            kv_err["special" if hist[p] in special_ids else "ordinary"].append(float(err[p]))
+
         rows.append((cold, translated, empty, shuf))
         del src_cache, tgt_cache, trans, shuffled
         torch.cuda.empty_cache()
@@ -180,6 +198,11 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
     print(
         f"\n[sanity] n={len(rows)} mean NLL  cold={cold:.4f}  translated={translated:.4f} "
         f"({rel:+.1%})  empty={empty:.4f}  shuffled={shuf:.4f}"
+    )
+    kv = {k: (st.mean(v) if v else float("nan")) for k, v in kv_err.items()}
+    print(
+        f"[sanity] relative KV error  ordinary={kv['ordinary']:.3f} (n={len(kv_err['ordinary'])})  "
+        f"special={kv['special']:.3f} (n={len(kv_err['special'])})"
     )
 
     assert rel <= WITHIN, (
@@ -193,4 +216,10 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
         assert excess > BETTER_BY * max(excess_t, 1e-6), (
             f"{name} cache is only {excess:.4f} worse than cold while translated is {excess_t:.4f}; "
             f"the target is not really using the handed-over history, so this result proves nothing."
+        )
+    # chat special tokens must be translated, not noise; vacuous on plain-text held-out files
+    if kv_err["special"]:
+        assert kv["special"] < SPECIAL_MAX_REL_ERR, (
+            f"special tokens are translated at relative KV error {kv['special']:.3f}, no better than "
+            f"zeros: the fit never saw them. Calibrate on chat-format text (translate.stage_calib)."
         )

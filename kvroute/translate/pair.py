@@ -225,9 +225,12 @@ class ModelPair:
         """
         for i, t in enumerate(texts):
             a = self.encode(t, max_len)
-            b = (self.tok_src(t)["input_ids"] if isinstance(t, str) else chat_token_ids(self.tok_src, t))[
-                : max_len or None
-            ]
+            # A chat is rendered ONCE, with the target's template, and that one string is tokenized by
+            # both tokenizers. Rendering with each model's own template would compare templates, not
+            # tokenizers: Llama 3.2's stamps today's date into the system header, 3.1's a fixed one.
+            # Translation uses the target's rendering for both models (labels/run.py does too).
+            s = t if isinstance(t, str) else self.tok.apply_chat_template(t, tokenize=False)
+            b = self.tok_src(s, add_special_tokens=isinstance(t, str))["input_ids"][: max_len or None]
             if list(a) != list(b):
                 where = next(
                     (j for j, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b))

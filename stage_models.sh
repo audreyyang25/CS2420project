@@ -50,63 +50,14 @@ for spec in "stanfordnlp/coqa:coqa" "allenai/quac:quac"; do
     || { echo "[stage] FAILED: no parquet for $repo under $BENCH_DIR/$name" >&2; exit 1; }
 done
 
-# Calibration texts for the ridge fit. fit.py would otherwise STREAM UltraChat from the Hub,
-# which cannot work on an offline compute node -- so dump it to disk now and pass --texts-jsonl.
-CALIB=kvroute/data/calib/ultrachat_train_sft.jsonl
-mkdir -p "$(dirname "$CALIB")"
-if [[ -s "$CALIB" ]]; then
-  echo "[stage] calibration texts already present: $CALIB"
-else
-  echo "[stage] calibration texts -> $CALIB"
-  python - "$CALIB" <<'PY'
-import json, sys
-from datasets import load_dataset
-
-# Mixture follows KV-Lingo (arXiv 2609.32610), which trains one translator per model pair on a
-# generic multi-turn chat corpus DISJOINT from every benchmark, mixed 50/50 by PREFIX LENGTH:
-# half natural conversations, half conversations concatenated up to 12k-16k tokens. Thelong  half
-# is what gives the map any signal at long positions; a corpus of short chats leaves the
-# long-context regime unfitted, which is exactly where KV-Lingo reports translation failing.
-# Lengths here are approximated at 4 chars/token -- the fit subsamples at stride 4 anyway.
-out = sys.argv[1]
-N_NATURAL, N_LONG = 12000, 4000
-LONG_LO, LONG_HI = 12_000 * 4, 16_000 * 4
-
-ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="train_sft", streaming=True)
-it = iter(ds)
-def text(row):
-    return "\n".join(m["content"] for m in row["messages"])
-
-with open(out, "w", encoding="utf-8") as f:
-    for _ in range(N_NATURAL):
-        f.write(json.dumps({"text": text(next(it)), "kind": "natural"}) + "\n")
-    for _ in range(N_LONG):
-        buf = ""
-        while len(buf) < LONG_LO:
-            buf += text(next(it)) + "\n"
-        f.write(json.dumps({"text": buf[:LONG_HI], "kind": "concatenated"}) + "\n")
-print("wrote", N_NATURAL, "natural +", N_LONG, "concatenated texts")
-PY
-fi
-
-# Held-out texts for tests/test_ridge_sanity.py: UltraChat test_sft, disjoint from the train_sft
-# the fit calibrates on. The test would otherwise stream them, which fails offline.
-HELDOUT=kvroute/data/calib/ultrachat_test_sft.jsonl
-if [[ -s "$HELDOUT" ]]; then
-  echo "[stage] held-out texts already present: $HELDOUT"
-else
-  echo "[stage] held-out texts -> $HELDOUT"
-  python - "$HELDOUT" <<'PY'
-import itertools, json, sys
-from datasets import load_dataset
-
-ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="test_sft", streaming=True)
-with open(sys.argv[1], "w", encoding="utf-8") as f:
-    for row in itertools.islice(ds, 500):
-        f.write(json.dumps({"text": "\n".join(m["content"] for m in row["messages"])}) + "\n")
-print("wrote 500 held-out texts")
-PY
-fi
+# Calibration and held-out texts for the ridge fit, in CHAT format. fit.py would otherwise STREAM
+# UltraChat from the Hub, which cannot work on an offline compute node -- so stage it now and pass
+# --texts-jsonl. Chat format matters: the plain-text files this script wrote before 2026-11-17 left
+# the chat template's special tokens out of the fit, and the translator then wrote noise into every
+# one of them (see kvroute/translate/stage_calib.py).
+CALIB=kvroute/data/calib/ultrachat_train_sft_chat.jsonl
+HELDOUT=kvroute/data/calib/ultrachat_test_sft_chat.jsonl
+python -m kvroute.translate.stage_calib
 
 du -sh "$HF_HOME" "$CALIB" "$HELDOUT" "$BENCH_DIR"
 echo "Staged. Compute nodes can now run with HF_HUB_OFFLINE=1."

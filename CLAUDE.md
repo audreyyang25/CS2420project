@@ -246,6 +246,25 @@ fails in seconds instead of OOMing an hour in. Run `--estimate-only` to just see
 Calibration subsamples tokens at `stride=4` and excludes BOS; position 0 of a translated cache uses
 the target's own BOS KV, which is a constant and so costs nothing at switch time.
 
+**Calibration texts must be chat-formatted.** Every labelling history is a chat template —
+`<|start_header_id|>`, `<|end_header_id|>`, `<|eot_id|>` around each message — and a fit that never
+sees those tokens cannot translate them. The first 3b → 8b fit (2026-11-14) was calibrated on
+UltraChat with the message contents **joined into plain text**. It passed the sanity test (NLL
++1.1% of cold, on plain text too) and then scored CoQA translated KL **~1.0**, worse than `text`.
+`python -m kvroute.translate.diagnose` located it: ordinary tokens translate equally well in both
+formats (relative K/V error 0.26/0.58 chat vs 0.25/0.56 plain), while every special token comes out
+at **~1.0/1.15** — no better than writing zeros — worst at `<|end_header_id|>`, the token that says
+whose turn it is. Next-token NLL over history text barely notices (−5.5% / −2.5% vs cold, n = 3);
+the answers conditioned on that history do. So: `python -m kvroute.translate.stage_calib` writes
+`ultrachat_{train,test}_sft_chat.jsonl` as `{"messages": [...]}` rows, `load_calib_texts` keeps
+them as messages, and `ModelPair.encode` applies the **target's** chat template — the same
+rendering `labels/run.py` hands both models (Llama 3.2's own template stamps today's date into the
+system header, so `assert_same_tokens` compares tokenizers on that one rendering, not two
+templates). The sanity test now reads the chat held-out file and **asserts special-token KV
+error < 1.0**, because NLL alone missed this. Special tokens are ~5% of positions and outliers, so
+a chat-calibrated fit may still underfit them — rerun `diagnose` after every refit. That first
+translator is not usable for labelling; neither are any records made with it.
+
 **Calibration texts are shuffled at the pinned seed** (`load_calib_texts`). The staged file is
 written in blocks — 12,000 natural chats, then 4,000 concatenated long ones — and the fit stops at
 `fit.max_tokens`, which a file-order read reaches around text 7,300, inside the first block. The
@@ -442,8 +461,9 @@ pass on a GPU-less laptop: anything needing CUDA is `@pytest.mark.gpu`, anything
 deliberately mismatched-KV pair, so the ridge mathematics and the cache plumbing are exercised for
 real without a download. The Exp 3a reproduction is `tests/test_ridge_sanity.py`, marked `gpu`. It
 tests the translator `translate.fit` wrote (override with `KVROUTE_SANITY_CKPT`), on UltraChat
-`test_sft` texts that `stage_models.sh` stages to `kvroute/data/calib/ultrachat_test_sft.jsonl` —
-the Hub is unreachable offline, so stage that file before running it:
+`test_sft` chats that `python -m kvroute.translate.stage_calib` stages to
+`kvroute/data/calib/ultrachat_test_sft_chat.jsonl` (the Hub is unreachable offline). Besides NLL
+it checks the relative KV error on chat special tokens, which NLL cannot see:
 
 ```sh
 pytest tests/test_ridge_sanity.py -m gpu -s             # `primary` (3b -> 8b) by default
@@ -483,8 +503,9 @@ Three cluster facts the scripts encode, each of which otherwise costs a day:
 
 - **Compute nodes have no internet**, so `slurm/env.sh` sets `HF_HUB_OFFLINE=1` and everything is
   staged first. That includes the ridge **calibration texts**: `fit.py` otherwise streams
-  UltraChat from the Hub, which cannot work offline, so `stage_models.sh` dumps them to
-  `kvroute/data/calib/ultrachat_train_sft.jsonl` and the sbatch passes `--texts-jsonl`.
+  UltraChat from the Hub, which cannot work offline, so `stage_models.sh` dumps them (chat format,
+  via `translate.stage_calib`) to `kvroute/data/calib/ultrachat_train_sft_chat.jsonl` and the
+  sbatch passes `--texts-jsonl`.
 - **`HF_HOME` must not be `$HOME`.** The three checkpoints are ~93 GB (3B ~6, 8B ~16, 70B-FP8
   ~71) against a typical 20–50 GB home quota, and filling a home quota wedges the account rather
   than failing cleanly. `setup_cluster.sh` hard-refuses a path under `$HOME`. Watch for scratch

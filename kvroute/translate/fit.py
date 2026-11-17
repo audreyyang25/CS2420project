@@ -24,9 +24,17 @@ log = logging.getLogger("kvroute.translate.fit")
 
 def load_calib_texts(
     path: str | None, n: int | None, split: str = "train_sft", seed: int | None = None
-) -> list[str]:
+) -> list[str | list[dict]]:
     """Calibration texts: a local JSONL (one {"text": ...} or {"messages": [...]} per line), or
     UltraChat, which is what Exp 3a calibrated on.
+
+    A {"messages": [...]} row is returned AS messages, and `ModelPair.encode` renders it with the
+    target's chat template -- special tokens included. Joining the contents into plain text (what
+    this did until 2026-11-17) left <|start_header_id|>, <|end_header_id|> and <|eot_id|> out of
+    the fit entirely; the translator then reproduced them with relative KV error ~1.0 (no better
+    than zeros) and CoQA's translated KL came out at ~1.0, worse than a text summary
+    (`python -m kvroute.translate.diagnose`). Labelling histories are chat-formatted, so
+    calibration must be too: stage with `python -m kvroute.translate.stage_calib`.
 
     With `seed`, the texts are shuffled before `n` is applied. The staged file is written in
     blocks -- 12,000 natural chats, then 4,000 concatenated long ones -- and the fit stops at
@@ -36,7 +44,7 @@ def load_calib_texts(
     import random
     from collections import Counter
 
-    out: list[str] = []
+    out: list[str | list[dict]] = []
     kinds: list[str] = []
     if path:
         import json as _json
@@ -46,7 +54,7 @@ def load_calib_texts(
             if not line.strip():
                 continue
             obj = _json.loads(line)
-            out.append(obj["text"] if "text" in obj else "\n".join(m["content"] for m in obj["messages"]))
+            out.append(obj["messages"] if "messages" in obj else obj["text"])
             kinds.append(obj.get("kind", "unlabelled"))
             if n and seed is None and len(out) >= n:
                 break
@@ -59,7 +67,7 @@ def load_calib_texts(
             ) from e
         ds = load_dataset("HuggingFaceH4/ultrachat_200k", split=split, streaming=True)
         for row in ds:
-            out.append("\n".join(m["content"] for m in row["messages"]))
+            out.append(list(row["messages"]))
             kinds.append("natural")
             if n and len(out) >= n:
                 break

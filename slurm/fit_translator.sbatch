@@ -11,7 +11,7 @@
 set -euo pipefail
 source slurm/env.sh
 CONFIG="${1:-translate_fit_primary}"
-CALIB=kvroute/data/calib/ultrachat_train_sft.jsonl
+CALIB=kvroute/data/calib/ultrachat_train_sft_chat.jsonl
 
 # Free check first: an over-budget fit should die in seconds, not an hour in.
 python -m kvroute.translate.fit --config "$CONFIG" --texts-jsonl "$CALIB" --estimate-only

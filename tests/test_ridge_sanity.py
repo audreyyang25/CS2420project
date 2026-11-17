@@ -151,16 +151,22 @@ def test_translated_cache_is_within_15_percent_of_cold(fitted):
         translated = _nll(pair, tr.apply(src_cache), len(hist), tail)
         empty = _nll(pair, None, 0, tail)
 
-        # shuffled: the translated cache with its positions permuted -- same statistics, wrong order
+        # shuffled: the translated history in the WRONG ORDER. Permuting cache slots alone is a
+        # no-op -- each key carries RoPE for its own position and attention is a set operation over
+        # slots -- so strip RoPE, permute the content (BOS stays put as the attention sink), and
+        # re-rotate at the original positions: same tokens, scrambled order.
         trans = tr.apply(src_cache)
-        perm = torch.randperm(len(hist), device=pair.device)
-        shuffled = list_to_cache(
-            [
-                (k[:, :, perm], v[:, :, perm])
-                for k, v in (cache_layer(trans, li) for li in range(tr.tgt_spec.n_layers))
-            ],
-            pair.tgt,
-        )
+        T = len(hist)
+        pos = torch.arange(T, device=pair.device)
+        gen = torch.Generator(device="cpu").manual_seed(0)
+        perm = torch.cat([pos[:1], 1 + torch.randperm(T - 1, generator=gen).to(pair.device)])
+        codec = pair.tgt_codec
+        layers = []
+        for li in range(tr.tgt_spec.n_layers):
+            k, v = cache_layer(trans, li)
+            k_content = codec.strip(k.float(), pos)[:, :, perm]
+            layers.append((codec.apply(k_content, pos).to(k.dtype), v[:, :, perm]))
+        shuffled = list_to_cache(layers, pair.tgt)
         shuf = _nll(pair, shuffled, len(hist), tail)
 
         rows.append((cold, translated, empty, shuf))

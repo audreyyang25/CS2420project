@@ -13,6 +13,7 @@ translator_ckpt: kvroute/data/translators/primary_ridge_k8
 conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
 kl_tokens: 64              # first N tokens of the cold response, teacher-forced
 gold_tokens: 128           # gold answer tokens scored for nll_gold (end-of-turn included)
+shared_prefix_resident: true  # benchmark's shared system-prompt prefix: target's own exact KV, never translated
 max_history_tokens: 32768  # skip turns longer than this rather than OOM mid-run
 splits: [train, dev, test]
 decode: {max_new_tokens: 512, temperature: 0.0}

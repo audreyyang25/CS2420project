@@ -40,7 +40,13 @@ import torch.nn.functional as F
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "third_party_kvtransfer" / "src"))
 
-from kvtransfer.hf import cache_to_list, forward_with_cache, list_to_cache  # noqa: E402
+from kvtransfer.hf import (  # noqa: E402
+    cache_layer,
+    cache_num_layers,
+    cache_to_list,
+    forward_with_cache,
+    list_to_cache,
+)
 
 from kvroute.bench.base import Conversation, load_benchmark  # noqa: E402
 from kvroute.config import load_config  # noqa: E402
@@ -167,8 +173,17 @@ class LabelRunner:
         max_history_tokens: int | None = None,
         rollout: str = "src",
         safety: SafetyThresholds | None = None,
+        shared_prefix_resident: bool = False,
     ):
         self.pair = pair
+        # The benchmark's shared system-prompt prefix (`conv.meta["shared_prefix"]`) is treated as
+        # resident on the target, as under any prefix cache: translating conditions get the
+        # target's own exact KV for it and translate only what is conversation-specific. Without
+        # it the answer-format instructions arrive only through the translator, and on QuAC the
+        # target ignored them -- right content, wrong form ("There is no information in the
+        # passage about ..." for the required literal CANNOTANSWER), F1 0.16 against cold's 0.43.
+        self.shared_prefix_resident = shared_prefix_resident
+        self._prefix_kv: dict[tuple[int, ...], list] = {}
         self.tr = translator
         self.rollout = rollout
         # the role that generates the assistant side of the history
@@ -198,6 +213,50 @@ class LabelRunner:
 
     def chat_ids(self, messages, add_generation_prompt: bool = False) -> list[int]:
         return chat_token_ids(self.pair.tok, messages, add_generation_prompt)
+
+    def shared_prefix_ids(self, conv: Conversation) -> list[int]:
+        """Token ids of the history that every conversation of this benchmark shares: the chat
+        template's header plus the system message's `conv.meta["shared_prefix"]`.
+
+        Found as the longest common token prefix of this conversation's system message and the
+        shared text alone, so a BPE merge across the boundary costs a token rather than a
+        mismatch. Empty when disabled or when the benchmark declares no shared prefix.
+        """
+        shared = conv.meta.get("shared_prefix") if self.shared_prefix_resident else None
+        if not shared or not conv.system:
+            return []
+        if not conv.system.startswith(shared):
+            raise ValueError(f"{conv.conv_id}: system message does not start with its shared_prefix")
+        a = self.chat_ids([{"role": "system", "content": conv.system}])
+        b = self.chat_ids([{"role": "system", "content": shared}])
+        n = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+        return a[:n]
+
+    @torch.no_grad()
+    def splice_shared_prefix(self, cache, conv: Conversation, hist_ids: list[int], n_positions: int) -> int:
+        """Overwrite the first P positions of a translated `cache` with the target's own KV for the
+        shared prefix. Exact: a causal model's KV at a position depends only on the tokens before
+        it, and those are identical in every conversation. Computed once per distinct prefix and
+        reused, as a serving system would. Returns P (0 when nothing was spliced)."""
+        ids = self.shared_prefix_ids(conv)
+        P = min(len(ids), n_positions)
+        if P == 0:
+            return 0
+        if hist_ids[:P] != ids[:P]:
+            raise RuntimeError(f"{conv.conv_id}: the history does not start with the shared prefix")
+        key = tuple(ids)
+        if key not in self._prefix_kv:
+            out = self.pair.load("tgt")(input_ids=torch.tensor([ids], device=self.dev), use_cache=True)
+            self._prefix_kv[key] = [
+                tuple(t.detach().clone() for t in cache_layer(out.past_key_values, li))
+                for li in range(cache_num_layers(out.past_key_values))
+            ]
+            log.info("[run] shared prefix resident on the target: %d tokens", len(ids))
+        for li, (pk, pv) in enumerate(self._prefix_kv[key]):
+            k, v = cache_layer(cache, li)
+            k[:, :, :P] = pk[:, :, :P].to(k.dtype)
+            v[:, :, :P] = pv[:, :, :P].to(v.dtype)
+        return P
 
     def gold_ids(self, conv: Conversation, turn_idx: int, history: list[dict]) -> list[int] | None:
         """The gold answer's tokens exactly as the target would emit them as its reply, or None.
@@ -408,6 +467,8 @@ class LabelRunner:
             )
         cache = self.tr.apply(src_cache, n_tokens=n_translate)
         translate_ms = float(self.tr.last_translate_ms or 0.0)
+        # resident shared prefix: a copy from a cache the target already holds, so not timed
+        self.splice_shared_prefix(cache, conv, hist_ids, n_translate)
         tail = hist_ids[n_translate:] + prompt_ids
         logits, cache, prefill_ms = self._prefill(tgt, tail, cache=cache, past_len=n_translate)
         return (logits, cache, n_translate + len(tail), (translate_ms, prefill_ms), summary_tokens, len(tail))
@@ -840,6 +901,11 @@ def main(argv=None) -> int:
             "; translator offloaded to host RAM, translate_ms includes the transfer"
             if args.translator_offload
             else ""
+        )
+        + (
+            "; shared system-prompt prefix resident on the target"
+            if cfg.get("shared_prefix_resident")
+            else ""
         ),
     )
     done = existing_keys([out_path])
@@ -866,6 +932,7 @@ def main(argv=None) -> int:
         max_history_tokens=cfg.get("max_history_tokens"),
         rollout=args.rollout,
         safety=safety,
+        shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)),
     )
 
     n_conv = n_rec = 0

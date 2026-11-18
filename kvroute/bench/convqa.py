@@ -175,7 +175,15 @@ def _conversation(conv_id, benchmark, task_type, passage, questions, golds, inst
         user_turns=list(questions),
         reference=primary,
         system=f"{instruction}\n\nPassage:\n{passage}",
-        meta={**(meta or {}), "golds": [list(g) for g in golds], "n_turns": len(questions)},
+        # `shared_prefix`: the part of the system message every conversation of this benchmark
+        # shares. A serving system keeps it cached, so labels/ hands it to the target exactly
+        # (`shared_prefix_resident`) and translates only what is conversation-specific.
+        meta={
+            **(meta or {}),
+            "golds": [list(g) for g in golds],
+            "n_turns": len(questions),
+            "shared_prefix": instruction,
+        },
     )
 
 

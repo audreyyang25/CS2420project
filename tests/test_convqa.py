@@ -90,3 +90,12 @@ def test_only_a_trailing_token_is_stripped():
         _strip_trailing_cannotanswer("CANNOTANSWER is a word. Then text.")
         == "CANNOTANSWER is a word. Then text."
     )
+
+
+def test_convqa_declares_its_shared_prefix():
+    """labels/ keeps this part of the system message exact on the target (shared_prefix_resident)."""
+    from kvroute.bench.convqa import COQA_INSTRUCTION, _conversation
+
+    conv = _conversation("c", "coqa", "t", "a passage", ["q?"], [["a"]], COQA_INSTRUCTION)
+    assert conv.meta["shared_prefix"] == COQA_INSTRUCTION
+    assert conv.system.startswith(conv.meta["shared_prefix"])

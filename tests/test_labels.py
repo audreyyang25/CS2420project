@@ -855,3 +855,83 @@ def test_gold_ids_are_capped(runner_and_conv):
     )
     runner.gold_tokens = 7
     assert len(runner.gold_ids(conv, 1, [conv.user_turns[0], {"role": "assistant", "content": "a"}])) == 7
+
+
+# ------------------------------------------------------------------------- resident shared prefix
+
+
+def _conv_with_shared_prefix():
+    from kvroute.bench.base import Conversation
+
+    shared = "answer briefly"
+    return Conversation(
+        conv_id="sp1",
+        benchmark="stub",
+        task_type="chat",
+        system=shared + "\n\nPassage:\nthe cat sat on the mat",
+        user_turns=["who sat?", "where?"],
+        meta={"shared_prefix": shared},
+    )
+
+
+@needs_torch
+def test_shared_prefix_is_off_unless_enabled(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv = _conv_with_shared_prefix()
+    assert runner.shared_prefix_ids(conv) == []
+    runner.shared_prefix_resident = True
+    ids = runner.shared_prefix_ids(conv)
+    full = runner.chat_ids([{"role": "system", "content": conv.system}])
+    assert 0 < len(ids) < len(full) and full[: len(ids)] == ids
+
+
+@needs_torch
+def test_spliced_prefix_is_the_targets_exact_kv(runner_and_conv):
+    """The first P positions of a translated cache become what the target itself computes."""
+    import torch
+    from kvtransfer.hf import cache_layer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_shared_prefix()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "the cat"}]
+    hist_ids, _ = runner.split_prompt(conv, 1, history)
+    x = torch.tensor([hist_ids])
+    with torch.no_grad():
+        src_cache = runner.pair.src(input_ids=x, use_cache=True).past_key_values
+        true = runner.pair.tgt(input_ids=x, use_cache=True).past_key_values
+    cache = runner.tr.apply(src_cache)
+    P = runner.splice_shared_prefix(cache, conv, hist_ids, len(hist_ids))
+    assert P == len(runner.shared_prefix_ids(conv)) > 0
+    for li in range(runner.tr.tgt_spec.n_layers):
+        for got, want in zip(cache_layer(cache, li), cache_layer(true, li), strict=True):
+            assert torch.allclose(got[:, :, :P], want[:, :, :P], atol=1e-5), "prefix must be exact"
+            assert not torch.allclose(got[:, :, P:], want[:, :, P:], atol=1e-5), "the rest stays translated"
+
+
+@needs_torch
+def test_shared_prefix_never_splices_past_the_translated_part(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_shared_prefix()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "the cat"}]
+    hist_ids, _ = runner.split_prompt(conv, 1, history)
+    import torch
+
+    with torch.no_grad():
+        src_cache = runner.pair.src(input_ids=torch.tensor([hist_ids]), use_cache=True).past_key_values
+    cache = runner.tr.apply(src_cache, n_tokens=3)
+    assert runner.splice_shared_prefix(cache, conv, hist_ids, 3) == 3
+
+
+@needs_torch
+def test_run_turn_with_resident_prefix_still_produces_valid_records(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_shared_prefix()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "the cat"}]
+    conds = ["cold", "translated", "hybrid_4"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == set(conds)

@@ -327,6 +327,21 @@ the `tgt` dry run in fp32: warm's KL should fall to ~1e-7; if it stays near 5e-4
 misaligned cache. `_clamp_kl` zeroes negative values inside `1e-5` and raises beyond it, because a
 genuinely negative KL means the teacher-forced positions are misaligned.
 
+**The shared system-prompt prefix is resident on the target** (`shared_prefix_resident: true` in every
+labels config). An adapter declares the part of the system message all its conversations share
+(`conv.meta["shared_prefix"]`; CoQA/QuAC: the answer-format instruction, before the passage), and
+`translated` / `hybrid_N` overwrite those positions with the target's own exact KV — computed once
+per benchmark, untimed, as any prefix cache would hold it; exact because causal KV depends only on
+earlier tokens. Only the conversation-specific part (passage + turns) is translated. Why: with the
+whole system message translated (2026-11-18, chat-calibrated translator), CoQA `translated` matched
+cold's F1 (0.651 vs 0.655) but QuAC fell to 0.16 against 0.43, and the outputs showed why — right
+content, wrong form: "There is no information in the passage about …" for the required literal
+`CANNOTANSWER`, numbered lists for verbatim spans. The format instructions reached the target only
+through the translator and were lost; `hybrid_N` recovered (F1 ~0.40) by giving the most recent,
+correctly formatted answers exactly. **State this assumption in the paper.** Records made before it
+used a different handoff for the same condition name — move them aside rather than resuming into
+them (resume skips by key, not by config).
+
 `resume_N` needs a history longer than `N`; on shorter ones it would be `cold` and is skipped with
 a `[skip]` line, so the dry-run fixture (60–220-token histories) never exercises `resume_256`.
 CoQA/QuAC do.

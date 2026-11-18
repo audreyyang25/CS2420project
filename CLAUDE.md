@@ -363,11 +363,16 @@ condition, with a permutation p-value. If KL does not track the score drop, KL i
 and predict/ needs a different one — that is a finding, not a failure. `calibrate_kappa` also
 sweeps KL thresholds against `is_safe` (Youden's J) and scores the configured κ.
 
-**Open before T1 goes in the paper:** `perm_pvalue` shuffles individual turns, but turns within a
-conversation are correlated, so its p-values are optimistic. Permute within conversations (or
-bootstrap whole conversations) first. Read T1 per condition, never pooled — `text` alone has both
-high KL and large drops, which manufactures ρ — and check how many turns have a non-zero
-`score_drop`: on CoQA most are 0, and ρ over mostly ties says little either way.
+**T1 treats the conversation as the unit** (fixed 2026-11-18). Turns of one conversation share a
+passage and a history, so they are not independent: the p-value now permutes `score_drop` **within**
+each conversation, and rho carries a 95% **conversation-bootstrap** interval. `n_conv` is the
+sample size to quote, and `underpowered` means fewer than 8 conversations, however many turns. The
+old turn-level shuffle (`perm_pvalue` without `groups`) is kept for comparison only;
+`tests/test_labels.py` builds data correlated only through a per-conversation offset, which it
+calls highly significant and the within-conversation test does not. Still: read T1 per condition,
+never pooled — `text` alone has both high KL and large drops, which manufactures rho — and check
+how many turns have a non-zero `score_drop`: on CoQA most are 0, and rho over mostly ties says
+little either way (a bootstrap where rho is undefined in most resamples reports no interval).
 
 `validate.py` groups by `condition@rollout`, so a condition is only ever judged against the cold
 record of its own trajectory.

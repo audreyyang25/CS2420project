@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 from conftest import StubTokenizer, needs_torch, tiny_llama
 
@@ -935,3 +936,83 @@ def test_run_turn_with_resident_prefix_still_produces_valid_records(runner_and_c
     conds = ["cold", "translated", "hybrid_4"]
     recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
     assert {r.condition for r in recs} == set(conds)
+
+
+# ----------------------------------------------------------- T1 inference: the conversation is the unit
+
+
+def _clustered(n_conv=12, per=6, seed=0):
+    """KL and drop that correlate ONLY through a per-conversation offset: within any conversation
+    they are independent. A turn-level test calls that a strong effect; a conversation-aware test
+    must not."""
+    rng = np.random.default_rng(seed)
+    x, y, g = [], [], []
+    for c in range(n_conv):
+        offset = rng.normal(0, 3)
+        x += list(offset + rng.normal(0, 0.1, per))
+        y += list(offset + rng.normal(0, 0.1, per))
+        g += [f"c{c}"] * per
+    return np.array(x), np.array(y), g
+
+
+def test_within_conversation_permutation_is_not_fooled_by_clustering():
+    x, y, g = _clustered()
+    assert perm_pvalue(x, y, n_perm=1000) < 0.01, "turn-level permutation sees the cluster effect"
+    assert perm_pvalue(x, y, n_perm=1000, groups=g) > 0.05, "within-conversation must not"
+
+
+def test_within_conversation_permutation_finds_a_real_within_effect():
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=60)
+    y = x + rng.normal(0, 0.3, 60)
+    g = [f"c{i // 5}" for i in range(60)]
+    assert perm_pvalue(x, y, n_perm=1000, groups=g) < 0.01
+
+
+def test_within_permutation_keeps_each_conversations_values():
+    """Shuffling within groups must never move a value to another conversation."""
+    from kvroute.labels.validate import perm_pvalue as pv
+
+    x = np.arange(9, dtype=float)
+    y = np.array([0, 0, 0, 1, 1, 1, 2, 2, 2], dtype=float)  # constant within each group
+    g = ["a"] * 3 + ["b"] * 3 + ["c"] * 3
+    # every within-group shuffle leaves y unchanged, so every permutation matches rho exactly
+    assert pv(x, y, n_perm=50, groups=g) == 1.0
+
+
+def test_cluster_bootstrap_ci_brackets_rho_and_widens_with_clustering():
+    from kvroute.labels.validate import cluster_bootstrap_ci
+
+    rng = np.random.default_rng(2)
+    x = rng.normal(size=120)
+    y = x + rng.normal(0, 0.5, 120)
+    lo, hi = cluster_bootstrap_ci(x, y, [f"c{i // 4}" for i in range(120)])
+    assert lo < spearman(x, y) < hi
+    xc, yc, gc = _clustered(n_conv=8)
+    lo_c, hi_c = cluster_bootstrap_ci(xc, yc, gc)
+    lo_t, hi_t = cluster_bootstrap_ci(xc, yc, list(range(len(xc))))  # pretend turns are independent
+    assert (hi_c - lo_c) > (hi_t - lo_t), "8 conversations carry less information than 48 turns"
+
+
+def test_summary_reports_conversations_as_the_sample_size(tmp_path):
+    from kvroute.provenance import JsonlWriter, run_meta
+
+    p = tmp_path / "r.jsonl"
+    with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+        for conv in ("a", "b", "c"):
+            for t, (kl, score) in enumerate([(0.0, 1.0), (0.5, 0.0), (0.1, 1.0)], start=1):
+                w.write(_rec(conv_id=conv, turn_idx=t, condition="cold", task_score=1.0, kl_cold_vs_cond=0.0))
+                w.write(
+                    _rec(
+                        conv_id=conv,
+                        turn_idx=t,
+                        condition="translated",
+                        translator="ridge_k8",
+                        task_score=score,
+                        kl_cold_vs_cond=kl,
+                    )
+                )
+    s = {r["condition"]: r for r in summarise(collect([p]), n_perm=50)}
+    row = next(v for k, v in s.items() if k.startswith("translated"))
+    assert row["n_conv"] == 3 and row["n_scored"] == 9
+    assert row["underpowered"], "3 conversations is underpowered however many turns they hold"

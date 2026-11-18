@@ -9,7 +9,16 @@ Per benchmark and condition, over turns where both conditions scored:
 
     kl          = kl_cold_vs_cond of the condition
     score_drop  = task_score(cold) - task_score(condition)    (same conv_id, same turn_idx)
-    rho         = Spearman correlation between them, with a permutation p-value
+    rho         = Spearman correlation between them
+    p           = permutation p-value, shuffling score_drop WITHIN each conversation
+    rho 95% CI  = conversation bootstrap (resample whole conversations)
+
+Turns of one conversation share a passage and a history, so they are not independent. Shuffling
+individual turns across conversations (what this did until 2026-11-18) treats them as if they were
+and makes p optimistic; so would a turn-level bootstrap. Both the test and the interval therefore
+treat the CONVERSATION as the unit: the p-value asks whether KL orders the drops within a
+conversation better than chance, and the interval asks how much rho moves when a different set of
+conversations is drawn. `n_conv` is the effective sample size to quote, not `scored`.
 
 Spearman, not Pearson: only the monotone relationship matters, since predict/ thresholds the
 signal rather than calibrating its scale.
@@ -57,14 +66,60 @@ def _rank(a: np.ndarray) -> np.ndarray:
     return ranks
 
 
-def perm_pvalue(x: np.ndarray, y: np.ndarray, n_perm: int = 10_000, seed: int = 0) -> float:
-    """Two-sided permutation p-value for Spearman rho. Exact enough and dependency-free."""
+def perm_pvalue(x: np.ndarray, y: np.ndarray, n_perm: int = 10_000, seed: int = 0, groups=None) -> float:
+    """Two-sided permutation p-value for Spearman rho. Dependency-free.
+
+    With `groups` (one label per element, e.g. conv_id), `y` is shuffled only within each group,
+    so the null keeps every conversation's own mix of drops and only breaks the KL-to-drop pairing
+    inside it. Without, all elements are exchangeable -- valid only for independent observations,
+    which turns of one conversation are not.
+    """
     if len(x) < 3:
         return float("nan")
-    rho = abs(spearman(x, y))
+    rho = spearman(x, y)
+    if rho != rho:  # a constant side: no correlation to test
+        return float("nan")
     rng = np.random.default_rng(seed)
-    hits = sum(abs(spearman(x, rng.permutation(y))) >= rho - 1e-12 for _ in range(n_perm))
+    if groups is None:
+        hits = sum(abs(spearman(x, rng.permutation(y))) >= abs(rho) - 1e-12 for _ in range(n_perm))
+        return float((hits + 1) / (n_perm + 1))
+    g = np.unique(np.asarray(groups), return_inverse=True)[1]
+    base = np.argsort(g, kind="stable")  # indices, grouped
+    hits = 0
+    for _ in range(n_perm):
+        shuffled = np.lexsort((rng.random(len(g)), g))  # same grouping, random order inside each
+        yp = np.empty_like(y)
+        yp[base] = y[shuffled]
+        r = spearman(x, yp)
+        hits += r == r and abs(r) >= abs(rho) - 1e-12
     return float((hits + 1) / (n_perm + 1))
+
+
+def cluster_bootstrap_ci(
+    x: np.ndarray, y: np.ndarray, groups, n_boot: int = 2000, seed: int = 0, level: float = 0.95
+) -> tuple[float, float]:
+    """Percentile CI for Spearman rho, resampling whole groups (conversations) with replacement.
+
+    Resamples where rho is undefined (one side constant, common when most score drops are 0) are
+    dropped; if fewer than half survive the interval is reported as undefined rather than built
+    from a biased remainder.
+    """
+    labels, g = np.unique(np.asarray(groups), return_inverse=True)
+    if len(labels) < 3:
+        return float("nan"), float("nan")
+    members = [np.flatnonzero(g == i) for i in range(len(labels))]
+    rng = np.random.default_rng(seed)
+    rhos = []
+    for _ in range(n_boot):
+        idx = np.concatenate([members[i] for i in rng.integers(0, len(members), len(members))])
+        r = spearman(x[idx], y[idx])
+        if r == r:
+            rhos.append(r)
+    if len(rhos) < n_boot / 2:
+        return float("nan"), float("nan")
+    a = (1 - level) / 2
+    lo, hi = np.quantile(rhos, [a, 1 - a])
+    return float(lo), float(hi)
 
 
 def collect(paths) -> list[dict]:
@@ -238,14 +293,20 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
         kl_all = np.array([r["kl"] for r in rs if r["kl"] is not None], dtype=float)
         kl = np.array([r["kl"] for r in usable], dtype=float)
         drop = np.array([r["score_drop"] for r in usable], dtype=float)
+        conv = [r["conv_id"] for r in usable]
         rho = spearman(kl, drop) if len(usable) >= 2 else float("nan")
+        ci = cluster_bootstrap_ci(kl, drop, conv) if len(usable) >= 3 else (float("nan"), float("nan"))
         row = {
             "benchmark": bench,
             "condition": cond,
             "n_records": len(rs),
             "n_scored": len(usable),
             "spearman_kl_vs_score_drop": rho,
-            "p_permutation": perm_pvalue(kl, drop, n_perm) if len(usable) >= 3 else float("nan"),
+            # within-conversation permutation: the conversation, not the turn, is the unit
+            "p_permutation": perm_pvalue(kl, drop, n_perm, groups=conv) if len(usable) >= 3 else float("nan"),
+            "rho_ci_low": ci[0],
+            "rho_ci_high": ci[1],
+            "n_conv": len(set(conv)),
             "n_with_kl": len(kl_all),
             "mean_kl": float(kl_all.mean()) if len(kl_all) else float("nan"),
             "median_kl": float(np.median(kl_all)) if len(kl_all) else float("nan"),
@@ -257,7 +318,7 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
             )
             if rs
             else float("nan"),
-            "underpowered": len(usable) < MIN_N,
+            "underpowered": len(set(conv)) < MIN_N,
         }
         out.append(row)
     return out
@@ -265,18 +326,27 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
 
 def render(summary: list[dict]) -> str:
     hdr = (
-        f"{'benchmark':<14}{'condition':<12}{'n':>6}{'scored':>8}{'rho':>8}{'p':>8}"
-        f"{'mean_KL':>10}{'mean_drop':>11}{'ttft_x':>8}"
+        f"{'benchmark':<14}{'condition':<16}{'n':>6}{'scored':>8}{'n_conv':>7}{'rho':>8}"
+        f"{'95% CI (conv)':>17}{'p':>8}{'mean_KL':>10}{'mean_drop':>11}{'ttft_x':>8}"
     )
     lines = ["Exhibit T1 -- does KL to cold predict the task-score drop?", "", hdr, "-" * len(hdr)]
     for r in summary:
         flag = "  (underpowered)" if r["underpowered"] else ""
+        ci = f"[{r['rho_ci_low']:+.2f}, {r['rho_ci_high']:+.2f}]"
         lines.append(
-            f"{r['benchmark']:<14}{r['condition']:<12}{r['n_records']:>6}{r['n_scored']:>8}"
-            f"{r['spearman_kl_vs_score_drop']:>8.3f}{r['p_permutation']:>8.3f}"
+            f"{r['benchmark']:<14}{r['condition']:<16}{r['n_records']:>6}{r['n_scored']:>8}"
+            f"{r['n_conv']:>7}{r['spearman_kl_vs_score_drop']:>8.3f}"
+            f"{ci:>17}{r['p_permutation']:>8.3f}"
             f"{r['mean_kl']:>10.4f}{r['mean_score_drop']:>11.4f}"
             f"{r['mean_ttft_speedup_vs_cold']:>8.2f}{flag}"
         )
+    lines += [
+        "",
+        "p: permutation within conversations; CI: bootstrap over conversations. n_conv is the "
+        "sample size that counts. Read rows per condition -- ALL pools conditions, and text alone "
+        "can manufacture a correlation. underpowered = fewer than "
+        f"{MIN_N} conversations.",
+    ]
     unscored = [r for r in summary if r["n_scored"] == 0]
     if unscored:
         lines += [

@@ -1016,3 +1016,82 @@ def test_summary_reports_conversations_as_the_sample_size(tmp_path):
     row = next(v for k, v in s.items() if k.startswith("translated"))
     assert row["n_conv"] == 3 and row["n_scored"] == 9
     assert row["underpowered"], "3 conversations is underpowered however many turns they hold"
+
+
+# ------------------------------------------------- T1: delta NLL of the gold answer, and the KL noise floor
+
+
+def _t1_file(tmp_path, cond_kls, nll_of_kl=lambda kl: 1.0 + kl, warm=False):
+    """3 conversations x len(cond_kls) turns; the condition's gold NLL rises with its KL."""
+    from kvroute.provenance import JsonlWriter, run_meta
+
+    p = tmp_path / "r.jsonl"
+    extra = {"rollout": "tgt"} if warm else {"translator": "ridge_k8"}
+    cond = "warm" if warm else "translated"
+    with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+        for conv in ("a", "b", "c"):
+            for t, kl in enumerate(cond_kls, start=1):
+                w.write(
+                    _rec(
+                        conv_id=conv,
+                        turn_idx=t,
+                        condition="cold",
+                        task_score=1.0,
+                        kl_cold_vs_cond=0.0,
+                        nll_gold=1.0,
+                        **({"rollout": "tgt"} if warm else {}),
+                    )
+                )
+                kw = dict(extra)
+                if warm:
+                    kw["src_model"] = kw["tgt_model"] = _rec().tgt_model
+                w.write(
+                    _rec(
+                        conv_id=conv,
+                        turn_idx=t,
+                        condition=cond,
+                        task_score=1.0,  # F1 ties everywhere: only NLL can rank these turns
+                        kl_cold_vs_cond=kl,
+                        nll_gold=nll_of_kl(kl),
+                        **kw,
+                    )
+                )
+    return p
+
+
+def test_delta_nll_is_paired_with_its_cold_record_and_ranks_what_f1_ties(tmp_path):
+    from kvroute.labels.validate import render
+
+    p = _t1_file(tmp_path, [0.01, 0.1, 0.3, 0.6])
+    rows = collect([p])
+    assert {round(r["delta_nll_gold"], 6) for r in rows} == {0.01, 0.1, 0.3, 0.6}
+    row = next(r for r in summarise(rows, n_perm=50) if r["condition"].startswith("translated"))
+    assert row["spearman_kl_vs_delta_nll"] == pytest.approx(1.0)
+    assert row["n_with_nll"] == 12 and row["mean_delta_nll_gold"] == pytest.approx(0.2525)
+    # F1 is all ties, so rho_F1 is undefined -- exactly the case delta NLL is for
+    assert row["spearman_kl_vs_score_drop"] != row["spearman_kl_vs_score_drop"]
+    assert not row["below_noise_floor"]
+    assert "rho_NLL" in render([row])
+
+
+def test_rows_without_gold_nll_are_left_out_not_zeroed(tmp_path):
+    p = _t1_file(tmp_path, [0.1, 0.2], nll_of_kl=lambda kl: None)
+    rows = collect([p])
+    assert all(r["delta_nll_gold"] is None for r in rows)
+    row = next(r for r in summarise(rows, n_perm=10) if r["condition"].startswith("translated"))
+    assert row["n_with_nll"] == 0
+
+
+def test_conditions_below_the_kl_noise_floor_show_no_rho(tmp_path):
+    from kvroute.labels.validate import KL_NOISE_FLOOR, render
+
+    # warm-like: perfectly ordered, but every KL is bf16 rounding noise
+    p = _t1_file(tmp_path, [1e-4, 2e-4, 4e-4, 7e-4], warm=True)
+    summary = summarise(collect([p]), n_perm=20)
+    row = next(r for r in summary if r["condition"].startswith("warm"))
+    assert row["median_kl"] < KL_NOISE_FLOOR and row["below_noise_floor"]
+    assert row["spearman_kl_vs_delta_nll"] == pytest.approx(1.0), "still computed, for the CSV"
+    line = next(ln for ln in render(summary).splitlines() if "warm@tgt" in ln)
+    assert "below KL noise floor" in line and "1.000" not in line
+    # ALL pools conditions and is never flagged on its own median
+    assert not next(r for r in summary if r["condition"] == "ALL")["below_noise_floor"]

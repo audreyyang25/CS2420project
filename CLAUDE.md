@@ -374,6 +374,18 @@ never pooled — `text` alone has both high KL and large drops, which manufactur
 how many turns have a non-zero `score_drop`: on CoQA most are 0, and rho over mostly ties says
 little either way (a bootstrap where rho is undefined in most resamples reports no interval).
 
+The first pilot (2026-11-20, 40 train conversations per benchmark, both rollouts) found exactly that:
+rho_F1 between 0.13 and 0.24 where significant, with 82–92% of turns at a drop of 0. So T1 has two more
+columns (added 2026-11-20):
+- **`rho_NLL`** is Spearman(KL, ΔNLL of the gold answer), with its own conversation CI and p.
+  It is continuous, so it ranks the turns that F1 scores as ties.
+- **Below the noise floor**: any condition whose **median KL < 1e-3** (`KL_NOISE_FLOOR`, see the
+  bf16 note above) is flagged `below KL noise floor` and shown with no rho. `warm` and `resume_N`
+  always land here.
+
+  The pilot printed a "significant" ρ = −0.09 for CoQA `resume_256` that was pure rounding noise.
+  The rhos are still written to the CSV.
+
 `validate.py` groups by `condition@rollout`, so a condition is only ever judged against the cold
 record of its own trajectory.
 

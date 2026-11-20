@@ -23,6 +23,17 @@ conversations is drawn. `n_conv` is the effective sample size to quote, not `sco
 Spearman, not Pearson: only the monotone relationship matters, since predict/ thresholds the
 signal rather than calibrating its scale.
 
+Two more things per row (added 2026-11-20):
+
+  rho_dnll    = Spearman(kl, delta_nll_gold), with its own conversation CI and p. F1 drops are
+                mostly exact ties at 0, which caps what rho against score_drop can show; the gold
+                answer's NLL change is continuous and still anchored to correctness, so it says
+                whether KL tracks "the right answer became less likely" where F1 cannot rank.
+  noise floor = a condition whose median KL is below KL_NOISE_FLOOR (bf16 rounding, see
+                CLAUDE.md: warm measures 1e-4 - 7e-4) has no ranking to speak of. Its rhos are
+                still written to the CSV but rendered as '--' and flagged, so a "significant"
+                rho made of rounding noise (resume_256 on the first pilot) is never read as one.
+
     python -m kvroute.labels.validate kvroute/data/records/labels_primary*.jsonl
 """
 
@@ -41,6 +52,7 @@ from kvroute.provenance import read_jsonl
 
 log = logging.getLogger("kvroute.labels.validate")
 MIN_N = 8  # below this a rank correlation is noise; reported but flagged
+KL_NOISE_FLOOR = 1e-3  # bf16 summation-order noise between cold and warm; see CLAUDE.md
 
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float:
@@ -135,6 +147,7 @@ def collect(paths) -> list[dict]:
         cold = conds.get("cold")
         if cold is None:
             continue
+        cold_nll = getattr(cold, "nll_gold", None)
         for cond, rec in conds.items():
             if cond == "cold":
                 continue
@@ -143,6 +156,10 @@ def collect(paths) -> list[dict]:
                 if (cold.task_score is None or rec.task_score is None)
                 else float(cold.task_score) - float(rec.task_score)
             )
+            # recomputed from the pair rather than trusting delta_nll_gold, so it is always
+            # judged against the cold record T1 paired it with
+            nll = getattr(rec, "nll_gold", None)
+            dnll = None if (nll is None or cold_nll is None) else float(nll) - float(cold_nll)
             rows.append(
                 {
                     "benchmark": bench,
@@ -152,6 +169,7 @@ def collect(paths) -> list[dict]:
                     "rollout": rollout,
                     "kl": rec.kl_cold_vs_cond,
                     "score_drop": drop,
+                    "delta_nll_gold": dnll,
                     "cold_score": cold.task_score,
                     "cond_score": rec.task_score,
                     "ttft_ms": rec.ttft_ms,
@@ -280,6 +298,15 @@ def render_kappa(cal: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _corr(x: np.ndarray, y: np.ndarray, conv: list, n_perm: int) -> tuple[float, float, float, float]:
+    """(rho, ci_low, ci_high, p) with the conversation as the unit; nan where undefined."""
+    nan = float("nan")
+    if len(x) < 3:
+        return (spearman(x, y) if len(x) >= 2 else nan), nan, nan, nan
+    lo, hi = cluster_bootstrap_ci(x, y, conv)
+    return spearman(x, y), lo, hi, perm_pvalue(x, y, n_perm, groups=conv)
+
+
 def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
     out = []
     groups: dict[tuple, list[dict]] = defaultdict(list)
@@ -294,22 +321,35 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
         kl = np.array([r["kl"] for r in usable], dtype=float)
         drop = np.array([r["score_drop"] for r in usable], dtype=float)
         conv = [r["conv_id"] for r in usable]
-        rho = spearman(kl, drop) if len(usable) >= 2 else float("nan")
-        ci = cluster_bootstrap_ci(kl, drop, conv) if len(usable) >= 3 else (float("nan"), float("nan"))
+        # within-conversation permutation and conversation bootstrap: the conversation is the unit
+        rho, ci_lo, ci_hi, p = _corr(kl, drop, conv, n_perm)
+        with_nll = [r for r in rs if r["kl"] is not None and r["delta_nll_gold"] is not None]
+        dnll = np.array([r["delta_nll_gold"] for r in with_nll], dtype=float)
+        rho_n, ci_lo_n, ci_hi_n, p_n = _corr(
+            np.array([r["kl"] for r in with_nll], dtype=float), dnll, [r["conv_id"] for r in with_nll], n_perm
+        )
+        median_kl = float(np.median(kl_all)) if len(kl_all) else float("nan")
         row = {
             "benchmark": bench,
             "condition": cond,
             "n_records": len(rs),
             "n_scored": len(usable),
             "spearman_kl_vs_score_drop": rho,
-            # within-conversation permutation: the conversation, not the turn, is the unit
-            "p_permutation": perm_pvalue(kl, drop, n_perm, groups=conv) if len(usable) >= 3 else float("nan"),
-            "rho_ci_low": ci[0],
-            "rho_ci_high": ci[1],
+            "p_permutation": p,
+            "rho_ci_low": ci_lo,
+            "rho_ci_high": ci_hi,
             "n_conv": len(set(conv)),
+            "n_with_nll": len(with_nll),
+            "spearman_kl_vs_delta_nll": rho_n,
+            "p_permutation_dnll": p_n,
+            "rho_dnll_ci_low": ci_lo_n,
+            "rho_dnll_ci_high": ci_hi_n,
+            "mean_delta_nll_gold": float(dnll.mean()) if len(dnll) else float("nan"),
+            # ALL pools conditions, so its median says nothing about any one of them
+            "below_noise_floor": cond != "ALL" and median_kl < KL_NOISE_FLOOR,
             "n_with_kl": len(kl_all),
             "mean_kl": float(kl_all.mean()) if len(kl_all) else float("nan"),
-            "median_kl": float(np.median(kl_all)) if len(kl_all) else float("nan"),
+            "median_kl": median_kl,
             "p90_kl": float(np.quantile(kl_all, 0.9)) if len(kl_all) else float("nan"),
             "mean_score_drop": float(drop.mean()) if len(drop) else float("nan"),
             "frac_turns_score_dropped": float((drop > 0).mean()) if len(drop) else float("nan"),
@@ -326,26 +366,51 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
 
 def render(summary: list[dict]) -> str:
     hdr = (
-        f"{'benchmark':<14}{'condition':<16}{'n':>6}{'scored':>8}{'n_conv':>7}{'rho':>8}"
-        f"{'95% CI (conv)':>17}{'p':>8}{'mean_KL':>10}{'mean_drop':>11}{'ttft_x':>8}"
+        f"{'benchmark':<14}{'condition':<16}{'n':>6}{'scored':>8}{'n_conv':>7}"
+        f"{'rho_F1':>8}{'95% CI (conv)':>17}{'p':>7}"
+        f"{'rho_NLL':>9}{'95% CI (conv)':>17}{'p':>7}"
+        f"{'mean_KL':>10}{'mean_drop':>11}{'mean_dNLL':>11}{'ttft_x':>8}"
     )
-    lines = ["Exhibit T1 -- does KL to cold predict the task-score drop?", "", hdr, "-" * len(hdr)]
+    lines = [
+        "Exhibit T1 -- does KL to cold predict the task-score drop (rho_F1) and the loss of the "
+        "gold answer's likelihood (rho_NLL)?",
+        "",
+        hdr,
+        "-" * len(hdr),
+    ]
     for r in summary:
-        flag = "  (underpowered)" if r["underpowered"] else ""
-        ci = f"[{r['rho_ci_low']:+.2f}, {r['rho_ci_high']:+.2f}]"
+        floor = r["below_noise_floor"]
+        flags = (["below KL noise floor"] if floor else []) + (["underpowered"] if r["underpowered"] else [])
+        flag = f"  ({'; '.join(flags)})" if flags else ""
+
+        def cell(rho, lo, hi, p, floor=floor):
+            if floor:
+                return f"{'--':>8}{'--':>17}{'--':>7}"
+            return f"{rho:>8.3f}{f'[{lo:+.2f}, {hi:+.2f}]':>17}{p:>7.3f}"
+
         lines.append(
-            f"{r['benchmark']:<14}{r['condition']:<16}{r['n_records']:>6}{r['n_scored']:>8}"
-            f"{r['n_conv']:>7}{r['spearman_kl_vs_score_drop']:>8.3f}"
-            f"{ci:>17}{r['p_permutation']:>8.3f}"
-            f"{r['mean_kl']:>10.4f}{r['mean_score_drop']:>11.4f}"
+            f"{r['benchmark']:<14}{r['condition']:<16}{r['n_records']:>6}{r['n_scored']:>8}{r['n_conv']:>7}"
+            + cell(r["spearman_kl_vs_score_drop"], r["rho_ci_low"], r["rho_ci_high"], r["p_permutation"])
+            + " "
+            + cell(
+                r["spearman_kl_vs_delta_nll"],
+                r["rho_dnll_ci_low"],
+                r["rho_dnll_ci_high"],
+                r["p_permutation_dnll"],
+            )
+            + f"{r['mean_kl']:>10.4f}{r['mean_score_drop']:>11.4f}{r['mean_delta_nll_gold']:>11.4f}"
             f"{r['mean_ttft_speedup_vs_cold']:>8.2f}{flag}"
         )
     lines += [
         "",
+        "rho_F1: Spearman(KL, F1 score_drop). rho_NLL: Spearman(KL, delta NLL of the gold answer) -- "
+        "continuous, so it ranks the turns F1 scores as ties.",
         "p: permutation within conversations; CI: bootstrap over conversations. n_conv is the "
         "sample size that counts. Read rows per condition -- ALL pools conditions, and text alone "
         "can manufacture a correlation. underpowered = fewer than "
         f"{MIN_N} conversations.",
+        f"below KL noise floor = median KL < {KL_NOISE_FLOOR:g} (bf16 rounding between cold and "
+        "warm): no ranking exists, so no rho is shown (it is still in the CSV).",
     ]
     unscored = [r for r in summary if r["n_scored"] == 0]
     if unscored:

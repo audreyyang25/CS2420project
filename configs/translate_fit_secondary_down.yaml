@@ -1,0 +1,16 @@
+# Experiment: the DOWNGRADE translator for the secondary pair, llama-3.1-70b (FP8) -> llama-3.1-8b.
+# Directional, so a separate fit from translate_fit_secondary. Like primary_down it should fit
+# easily -- 80 layers of 70B source compress into 32 of 8B target -- but the source is the big model,
+# so it is sharded for the same reason: the 70B cannot sit beside the statistics.
+defaults: base
+pair: secondary_down
+translator: {kind: ridge, k: 8, lambda: 0.01, center: true, strip_rope_k: true, exclude_bos: true}
+fit:
+  split: train
+  max_conversations: 200
+  streaming_moments: true
+fit_mode: sharded
+shard_dir: kvroute/data/shards/{pair}
+tokens_per_shard: 8192
+keep_shards: false
+out: kvroute/data/translators/{pair}_ridge_k{translator.k}

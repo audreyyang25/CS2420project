@@ -42,8 +42,13 @@ Defined in `kvroute.schema.MODEL_PAIRS`.
 Three models only: **3B, 8B, 70B**. `llama-3.2-1b` was dropped on 2026-11-11.
 
 - **primary** — `llama-3.2-3b` → `llama-3.1-8b`. Cheap; used for all experiments.
-- **secondary** — `llama-3.1-8b` → `llama-3-70b`. The headline latency story; fewer conversations.
-- **secondary_fallback** — `llama-3.1-8b` → `llama-3.1-70b`.
+- **secondary** — `llama-3.1-8b` → `llama-3.1-70b` (FP8). The headline latency story; fewer conversations.
+- **primary_down** / **secondary_down** — the same pairs reversed. Each has its own translator fit
+  (`translate_fit_*_down.yaml`) and labels config.
+
+Every pair has a `translate_fit_<pair>` and a `labels_<pair>` config. All of them except
+`labels_primary` are restricted to CoQA and QuAC until the other adapters land
+(`tests/test_configs.py` enforces both).
 
 **Every shipped pair is matched-KV** — 8 KV heads × `head_dim` 128 on all three models. That is
 the regime Heo et al. validate, and the primary pair is now *exactly* the pair Exp 3a measured, so
@@ -58,14 +63,20 @@ models). `compat_report().matched_kv` is checked at run time and warns — and f
 that warning now means the registry and the checkpoint have drifted apart, not a known limitation.
 Full note in `translate/pair.py::MATCHED_KV_NOTE`.
 
-**Llama 3 and Llama 3.1 differ in tokenizer and in RoPE scaling.** The secondary pair crosses that
-boundary, so check it first when its ridge maps look wrong. If they cannot be made to work, fall
-back to `secondary_fallback` and say so explicitly in the paper. RoPE differences are handled
-*exactly*, not approximately: keys are un-rotated with the source's own rotary module and
-re-rotated with the target's. Tokenizer differences are not survivable at all, so
-`ModelPair.assert_same_tokens` re-tokenizes every calibration text with both tokenizers and raises
-on the first disagreement. The 70B runs as `RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8` — **FP8, and
-that must be flagged wherever its numbers appear.**
+**The 70B is `llama-3.1-70b` = `RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8` — FP8, and that must be
+flagged wherever its numbers appear.** Decided 2026-11-20: the secondary pair used to target Llama 3
+70B (`llama-3-70b`), which crosses the Llama 3 / 3.1 tokenizer and RoPE-scaling boundary and whose
+bf16 checkpoint (~140 GB) was never staged and does not fit beside the 8B on one H200. That slug
+and `secondary_fallback` are gone; every pair is now Llama 3.1/3.2 with one tokenizer. The checks
+stay anyway: RoPE is handled *exactly* (keys un-rotated with the source's own rotary module,
+re-rotated with the target's), and `ModelPair.assert_same_tokens` re-tokenizes every calibration
+text with both tokenizers and raises on the first disagreement.
+
+Running the 70B: FP8 needs Hopper or Ada (sm_89+), and transformers needs the `compressed-tensors`
+package to load it (`setup_cluster.sh` installs it). Labelling holds both models (~70 + ~16 GB), so
+it needs an **H200**; an 80 GB H100 does not hold the pair. Pass `--translator-offload`. The fits are
+`sharded`; run `--estimate-only` on the card first. **None of this has run yet** — the first job
+on a new machine should be a `--dry-run` of `labels_secondary`.
 
 ### Benchmarks
 
@@ -467,6 +478,7 @@ make figures   # regenerate every figure from kvroute/data (fails until figures/
 # fit a translator (add --estimate-only to just see the memory budget)
 python -m kvroute.translate.fit --config translate_fit_primary
 python -m kvroute.translate.fit --config translate_fit_secondary    # sharded, for the 70B
+python -m kvroute.translate.fit --config translate_fit_secondary_down
 
 # splits: report, then write (once; see splits/README.md)
 python -m kvroute.bench.splits --benchmarks coqa,quac
@@ -485,6 +497,8 @@ python -m kvroute.labels.run --config labels_primary_convqa --rollout tgt --shar
 python -m kvroute.translate.fit --config translate_fit_primary_down
 python -m kvroute.labels.run --config labels_primary_down --rollout src
 python -m kvroute.labels.validate 'kvroute/data/records/labels_primary*.jsonl' --out /tmp/T1
+# that glob also catches labels_primary_down: T1 keys records by model pair and splits rows per
+# direction when it sees more than one, so the two are never mixed
 ```
 
 Tests are plain `pytest` — `python3 -m pytest tests/test_schema.py -k hybrid` to narrow. They must
@@ -527,8 +541,8 @@ HF_HOME=/scratch/$USER/hf bash setup_cluster.sh    # venv, no root; refuses HF_H
 HF_TOKEN=... HF_HOME=/scratch/$USER/hf bash stage_models.sh
 
 sbatch slurm/fit_translator.sbatch translate_fit_primary
-sbatch slurm/label.sbatch labels_primary src       # array: one shard per task
-sbatch slurm/label.sbatch labels_primary tgt
+sbatch slurm/label.sbatch labels_primary_convqa src   # array: one shard per task (the default config)
+sbatch slurm/label.sbatch labels_primary_convqa tgt   # offload is automatic; extra args go to run.py
 ```
 
 Three cluster facts the scripts encode, each of which otherwise costs a day:
@@ -602,5 +616,9 @@ column. What made it work, each of which cost time once:
   syncing in either direction.**
   Excluding `kvroute/data` skips the tracked `kvroute/data/.gitkeep` — restore it once with
   `git checkout -- kvroute/data/.gitkeep`, or every run records `git_dirty: true`.
+- **`kunglab_queue.sh`** runs Part A's remaining GPU work for the Nov 22 freeze as one resumable
+  queue on GPU 0: 3b → 8b on test, the 8b → 3b fit + sanity test, 8b → 3b on test, then 3b → 8b on
+  dev, `LIMIT` (default 20) conversations per benchmark per split. Rerun it to resume; progress is
+  in `logs/queue.log`. A failed down sanity test skips the down labels, not the rest.
 - Timings from this machine are **not results** (shared GPUs, and GPU 1 sits on a PCIe x4 link).
   Label quality here; measure TTFT on a dedicated card.

@@ -10,6 +10,9 @@
 # cold's score_drop is therefore NOT zero on this pass: it is the pure capability cost of being on
 # the smaller model, separated from any handoff loss.
 defaults: base
+# CoQA and QuAC only: scienceworld and tau2 still raise NotImplementedError, and base.yaml lists all
+# four. Widen this (delete the line) once their adapters land.
+benchmarks: [coqa, quac]
 pair: primary_down
 translator_ckpt: kvroute/data/translators/primary_down_ridge_k8
 conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]

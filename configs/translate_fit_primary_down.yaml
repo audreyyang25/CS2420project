@@ -8,7 +8,7 @@ translator: {kind: ridge, k: 8, lambda: 0.01, center: true, strip_rope_k: true, 
 fit:
   split: train
   max_conversations: null
-  max_tokens: 150000
+  max_tokens: 2000000       # same budget as translate_fit_primary, so the two directions compare fairly
   streaming_moments: true
 fit_mode: memory
 out: kvroute/data/translators/{pair}_ridge_k{translator.k}

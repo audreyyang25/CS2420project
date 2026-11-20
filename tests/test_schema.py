@@ -237,8 +237,18 @@ def test_model_slug_must_be_registered():
 
 
 def test_both_pairs_from_the_plan_are_registered():
-    for slug in ("llama-3.2-3b", "llama-3.1-8b", "llama-3-70b", "llama-3.1-70b"):
+    for slug in ("llama-3.2-3b", "llama-3.1-8b", "llama-3.1-70b"):
         assert slug in MODEL_SLUGS
+
+
+def test_secondary_pairs_use_the_fp8_llama_3_1_70b():
+    from kvroute.schema import MODEL_PAIRS
+
+    assert MODEL_PAIRS["secondary"] == ("llama-3.1-8b", "llama-3.1-70b")
+    assert MODEL_PAIRS["secondary_down"] == ("llama-3.1-70b", "llama-3.1-8b")
+    assert MODEL_SLUGS["llama-3.1-70b"] == "RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8"
+    # every pair's slugs are registered, so a config can never name an unstaged model
+    assert all(s in MODEL_SLUGS for pair in MODEL_PAIRS.values() for s in pair)
 
 
 # ----------------------------------------------------------------------------------- misc fields
@@ -332,7 +342,8 @@ def test_bad_resume_conditions(cond):
         ("llama-3.2-3b", "llama-3.1-8b", "up"),
         ("llama-3.1-8b", "llama-3.2-3b", "down"),
         ("llama-3.1-8b", "llama-3.1-8b", "same"),
-        ("llama-3-70b", "llama-3.1-70b", "same"),  # same tier
+        ("llama-3.1-8b", "llama-3.1-70b", "up"),
+        ("llama-3.1-70b", "llama-3.1-8b", "down"),
     ],
 )
 def test_direction(src, tgt, want):

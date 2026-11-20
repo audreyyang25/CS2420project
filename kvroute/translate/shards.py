@@ -1,7 +1,7 @@
 """Streaming KV activations to disk in shards, so a fit never needs a model and the statistics
 resident at the same time.
 
-Why this exists: for llama-3.1-8b -> llama-3-70b the 70B is ~70 GB and the cross-layer moment
+Why this exists: for llama-3.1-8b -> llama-3.1-70b the 70B is ~70 GB and the cross-layer moment
 statistics are ~30 GB (see `ridge.estimate_fit_memory`). Holding both, plus the 8B, does not fit
 comfortably on one 80 GB card. Writing content-space activations to disk first turns one
 large-memory job into three small ones:

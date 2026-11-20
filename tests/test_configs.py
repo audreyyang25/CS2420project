@@ -56,3 +56,29 @@ def test_gitignored_data_dir_is_not_committed():
     repo = CONFIG_DIR.parent
     ignore = (repo / ".gitignore").read_text()
     assert "kvroute/data/*" in ignore
+
+
+# labels_primary covers all four benchmarks on purpose and waits for the scienceworld/tau2 adapters;
+# every other labelling config must be runnable today.
+WAITING_FOR_ADAPTERS = {"labels_primary.yaml"}
+LABEL_CONFIGS = [p for p in CONFIGS if p.name.startswith("labels_")]
+
+
+@pytest.mark.parametrize("path", LABEL_CONFIGS, ids=lambda p: p.name)
+def test_labels_config_only_names_implemented_benchmarks(path):
+    import kvroute.bench  # noqa: F401  (registers the adapters)
+    from kvroute.bench.base import available_adapters
+    from kvroute.config import load_config
+
+    if path.name in WAITING_FOR_ADAPTERS:
+        pytest.skip("waits for the scienceworld / tau2 adapters")
+    missing = set(load_config(path.stem)["benchmarks"]) - set(available_adapters())
+    assert not missing, f"{path.name} would raise NotImplementedError on {sorted(missing)}"
+
+
+@pytest.mark.parametrize("path", LABEL_CONFIGS, ids=lambda p: p.name)
+def test_every_labelled_pair_has_a_translator_fit(path):
+    cfg = yaml.safe_load(path.read_text())
+    fits = {yaml.safe_load(p.read_text()).get("pair") for p in CONFIGS if p.name.startswith("translate_fit_")}
+    assert cfg["pair"] in fits, f"nothing fits the {cfg['pair']} translator that {path.name} loads"
+    assert cfg["translator_ckpt"] == f"kvroute/data/translators/{cfg['pair']}_ridge_k8"

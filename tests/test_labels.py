@@ -1039,7 +1039,8 @@ def _t1_file(tmp_path, cond_kls, nll_of_kl=lambda kl: 1.0 + kl, warm=False):
                         task_score=1.0,
                         kl_cold_vs_cond=0.0,
                         nll_gold=1.0,
-                        **({"rollout": "tgt"} if warm else {}),
+                        # run.py stamps every record of a rollout with the history's model, cold too
+                        **({"rollout": "tgt", "src_model": _rec().tgt_model} if warm else {}),
                     )
                 )
                 kw = dict(extra)
@@ -1095,3 +1096,43 @@ def test_conditions_below_the_kl_noise_floor_show_no_rho(tmp_path):
     assert "below KL noise floor" in line and "1.000" not in line
     # ALL pools conditions and is never flagged on its own median
     assert not next(r for r in summary if r["condition"] == "ALL")["below_noise_floor"]
+
+
+def test_two_directions_in_one_glob_are_kept_apart(tmp_path):
+    """labels_primary*.jsonl also matches labels_primary_down.jsonl: same conv, turn and rollout."""
+    from kvroute.labels.validate import calibrate_kappa, render
+    from kvroute.provenance import JsonlWriter, run_meta
+
+    up, down = ("llama-3.2-3b", "llama-3.1-8b"), ("llama-3.1-8b", "llama-3.2-3b")
+    paths = []
+    for name, (src, tgt), kl in (("up", up, 0.2), ("down", down, 0.05)):
+        p = tmp_path / f"labels_primary_{name}.jsonl"
+        with JsonlWriter(p, run_meta("c.yaml", "0" * 64, 0)) as w:
+            for t in (1, 2, 3):
+                common = dict(turn_idx=t, src_model=src, tgt_model=tgt)
+                w.write(_rec(condition="cold", task_score=1.0, kl_cold_vs_cond=0.0, **common))
+                w.write(
+                    _rec(
+                        condition="translated",
+                        translator="ridge_k8",
+                        task_score=1.0 - kl * t,
+                        kl_cold_vs_cond=kl * t,
+                        **common,
+                    )
+                )
+        paths.append(p)
+    rows = collect(paths)
+    assert len(rows) == 6, "neither direction may overwrite the other"
+    assert {r["pair"] for r in rows} == {"3.2-3b->3.1-8b", "3.1-8b->3.2-3b"}
+    summary = summarise(rows, n_perm=10)
+    tr = {r["pair"]: r for r in summary if r["condition"] == "translated@src"}
+    assert tr["3.2-3b->3.1-8b"]["mean_kl"] == pytest.approx(0.4)
+    assert tr["3.1-8b->3.2-3b"]["mean_kl"] == pytest.approx(0.1)
+    assert "3.1-8b->3.2-3b" in render(summary)
+    cal = {c["benchmark"] for c in calibrate_kappa(rows, min_n=1)}
+    assert cal >= {"b 3.2-3b->3.1-8b", "b 3.1-8b->3.2-3b"}
+
+
+def test_one_direction_keeps_the_plain_layout(tmp_path):
+    p = _t1_file(tmp_path, [0.1, 0.2])
+    assert all(r["pair"] == "" for r in summarise(collect([p]), n_perm=10))

@@ -18,7 +18,7 @@ dependencies = [
 # Local dev (Apple Silicon, no GPU): tests, lint, figures.
 dev = ["pytest>=8.0", "ruff>=0.6", "matplotlib>=3.8", "scikit-learn>=1.5", "scipy>=1.13"]
 # The pod only. torch/vllm are installed there by setup_pod.sh, not pinned here.
-gpu = ["torch", "transformers", "vllm", "datasets", "hf_transfer"]
+gpu = ["torch", "transformers", "vllm", "compressed-tensors", "datasets", "hf_transfer"]
 
 [tool.setuptools.packages.find]
 include = ["kvroute*"]

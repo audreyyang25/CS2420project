@@ -1,6 +1,6 @@
-# Experiment: fit the ridge translator for the secondary pair, llama-3.1-8b -> llama-3-70b.
-# This pair crosses the Llama 3 / 3.1 tokenizer and RoPE-scaling boundary; if the maps fail,
-# set pair: secondary_fallback (llama-3.1-8b -> llama-3.1-70b) and say so in the paper.
+# Experiment: fit the ridge translator for the secondary pair, llama-3.1-8b -> llama-3.1-70b (FP8).
+# Same tokenizer and RoPE scaling on both sides (both Llama 3.1). Sharded, because the 70B and its
+# statistics do not fit beside each other: run --estimate-only first on the card you have.
 defaults: base
 pair: secondary
 translator: {kind: ridge, k: 8, lambda: 0.01, center: true, strip_rope_k: true, exclude_bos: true}

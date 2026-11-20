@@ -1,0 +1,21 @@
+# Experiment: ground truth for switching DOWN from the 70B, llama-3.1-70b (FP8) -> llama-3.1-8b.
+# score_drop references the 70B's answer (score_reference = llama-3.1-70b), kl_cold_vs_cond the
+# 8B's own cold; see labels_primary_down.yaml for why the two references differ on a downgrade.
+# Same memory story as labels_secondary.yaml: H200, --translator-offload, FP8 flagged.
+defaults: base
+# CoQA and QuAC only: scienceworld and tau2 still raise NotImplementedError, and base.yaml lists all
+# four. Widen this (delete the line) once their adapters land.
+benchmarks: [coqa, quac]
+pair: secondary_down
+translator_ckpt: kvroute/data/translators/secondary_down_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+kl_tokens: 64
+gold_tokens: 128           # gold answer tokens scored for nll_gold (end-of-turn included)
+shared_prefix_resident: true  # benchmark's shared system-prompt prefix: target's own exact KV, never translated
+max_history_tokens: 32768
+splits: [train, dev, test]
+max_conversations_per_benchmark: 100
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_secondary_down.jsonl

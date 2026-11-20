@@ -34,7 +34,9 @@ export PATH="$HOME/.local/bin:$PATH"
 uv venv -q --python 3.12 "$KVROUTE_ENV"
 # shellcheck disable=SC1091
 source "$KVROUTE_ENV/bin/activate"
-uv pip install -q vllm hf_transfer datasets pandas matplotlib scipy scikit-learn requests pytest
+# compressed-tensors: transformers needs it to load the FP8 70B (vllm pulls it in too; named so it
+# survives a vllm-free install)
+uv pip install -q vllm compressed-tensors hf_transfer datasets pandas matplotlib scipy scikit-learn requests pytest
 uv pip install -q -e third_party_kvtransfer
 uv pip install -q -e '.[dev]'
 

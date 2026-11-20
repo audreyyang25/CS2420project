@@ -11,8 +11,8 @@ nothing.
 Pair comes from KVROUTE_SANITY_PAIR and defaults to `primary`, which since the 1B was dropped
 (2026-11-11) IS the pair Exp 3a measured, 3b -> 8b, matched-KV. So the 15% threshold is
 established for the default and this test is a true reproduction rather than a new measurement.
-Set it to `secondary` to check 8b -> 70b, where the threshold is NOT established -- that pair
-also crosses the Llama 3 / 3.1 tokenizer and RoPE boundary.
+Set it to `primary_down` (8b -> 3b) or `secondary` (8b -> 70b FP8) to check another pair; the 15%
+threshold is established only for the primary, so for those it is a sanity bound, not a reproduction.
 
 It tests the translator `translate.fit` wrote (`kvroute/data/translators/<pair>_ridge_k8`, or
 KVROUTE_SANITY_CKPT), so the check is on the artifact labelling will use. With none on disk it fits

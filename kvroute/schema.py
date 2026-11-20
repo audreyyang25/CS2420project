@@ -55,31 +55,28 @@ MODEL_SLUGS: dict[str, str] = {
     # slug -> HF id. Slugs are what goes in src_model / tgt_model.
     "llama-3.2-3b": "meta-llama/Llama-3.2-3B-Instruct",
     "llama-3.1-8b": "meta-llama/Llama-3.1-8B-Instruct",
-    "llama-3-70b": "meta-llama/Meta-Llama-3-70B-Instruct",
     "llama-3.1-70b": "RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8",
 }
-"""Caution, carried from the plan: Llama 3 and Llama 3.1 differ in tokenizer and in RoPE scaling.
-The secondary pair llama-3.1-8b -> llama-3-70b crosses that boundary; if its ridge maps fail,
-fall back to llama-3.1-8b -> llama-3.1-70b. Record which pair produced a number -- the 70B here is
-FP8, and that must be flagged wherever it appears."""
+"""The 70B is FP8 (weights; RedHatAI's compressed-tensors build), and that must be flagged wherever
+its numbers appear. Decided 2026-11-20: the secondary pair stays inside Llama 3.1 (same tokenizer,
+same RoPE scaling as the 8B) instead of crossing to Llama 3 70B, whose bf16 checkpoint (~140 GB)
+was never staged and does not fit beside the 8B on one H200. `llama-3-70b` was dropped with it."""
 
 MODEL_RANK: dict[str, int] = {
     # Capability order, used only to tell an escalation from a downgrade. Equal rank = same tier.
     "llama-3.2-3b": 2,
     "llama-3.1-8b": 3,
-    "llama-3-70b": 4,
     "llama-3.1-70b": 4,
 }
 
 MODEL_PAIRS: dict[str, tuple[str, str]] = {
     # Escalation: a small model hands off to a larger one.
     "primary": ("llama-3.2-3b", "llama-3.1-8b"),  # matched-KV; exactly what Exp 3a measured
-    "secondary": ("llama-3.1-8b", "llama-3-70b"),
-    "secondary_fallback": ("llama-3.1-8b", "llama-3.1-70b"),
+    "secondary": ("llama-3.1-8b", "llama-3.1-70b"),  # FP8 70B; the headline latency story
     # Downgrade: the router must also know when to switch BACK to a cheaper model. The ridge is
     # directional, so each of these needs its own fit.
     "primary_down": ("llama-3.1-8b", "llama-3.2-3b"),
-    "secondary_down": ("llama-3-70b", "llama-3.1-8b"),
+    "secondary_down": ("llama-3.1-70b", "llama-3.1-8b"),
 }
 
 Rollout = Literal["src", "tgt"]

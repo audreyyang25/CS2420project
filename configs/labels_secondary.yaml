@@ -1,5 +1,13 @@
-# Experiment: ground truth for the secondary pair (8b -> 70b), fewer conversations.
+# Experiment: ground truth for the secondary pair, llama-3.1-8b -> llama-3.1-70b (FP8), fewer
+# conversations. Flag FP8 wherever these numbers appear.
+#
+# Memory: the 70B is ~70 GB in FP8 and the 8B ~16 GB, so both models need an H200 (141 GB); an
+# 80 GB H100 does not hold the pair. Pass --translator-offload (the 8b -> 70b maps are ~5 GiB fp32).
+# FP8 needs Hopper or Ada (sm_89+); the HF load needs the `compressed-tensors` package.
 defaults: base
+# CoQA and QuAC only: scienceworld and tau2 still raise NotImplementedError, and base.yaml lists all
+# four. Widen this (delete the line) once their adapters land.
+benchmarks: [coqa, quac]
 pair: secondary
 translator_ckpt: kvroute/data/translators/secondary_ridge_k8
 conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]

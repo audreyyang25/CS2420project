@@ -137,13 +137,16 @@ def cluster_bootstrap_ci(
 def collect(paths) -> list[dict]:
     """Pair every non-cold record with its cold counterpart at the same (benchmark, conv, turn)."""
     # keyed by rollout too: a condition must be judged against the cold record of its OWN
-    # trajectory, never the other one's.
+    # trajectory, never the other one's. And by model pair: `labels_primary*.jsonl` also matches
+    # labels_primary_down.jsonl, and without the pair in the key one direction's records would
+    # silently overwrite the other's.
     by_key: dict[tuple, dict[str, object]] = defaultdict(dict)
     for p in paths:
         for rec in read_jsonl(p):
-            by_key[(rec.benchmark, rec.conv_id, rec.turn_idx, rec.rollout)][rec.condition] = rec
+            key = (rec.benchmark, rec.conv_id, rec.turn_idx, rec.rollout, rec.src_model, rec.tgt_model)
+            by_key[key][rec.condition] = rec
     rows = []
-    for (bench, conv_id, turn, rollout), conds in by_key.items():
+    for (bench, conv_id, turn, rollout, src, tgt), conds in by_key.items():
         cold = conds.get("cold")
         if cold is None:
             continue
@@ -167,6 +170,7 @@ def collect(paths) -> list[dict]:
                     "turn_idx": turn,
                     "condition": cond,
                     "rollout": rollout,
+                    "pair": pair_label(src, tgt),
                     "kl": rec.kl_cold_vs_cond,
                     "score_drop": drop,
                     "delta_nll_gold": dnll,
@@ -181,6 +185,17 @@ def collect(paths) -> list[dict]:
                 }
             )
     return rows
+
+
+def pair_label(src: str | None, tgt: str) -> str:
+    """'3.2-3b->3.1-8b'. On the tgt rollout src == tgt: the target's own trajectory."""
+    short = lambda s: (s or "?").removeprefix("llama-")  # noqa: E731
+    return f"{short(src)}->{short(tgt)}"
+
+
+def _multi_pair(rows: list[dict]) -> bool:
+    """More than one translation direction present (tgt-rollout pairs like 8b->8b don't count)."""
+    return len({r["pair"] for r in rows if r.get("rollout") == "src"}) > 1
 
 
 def calibrate_kappa(
@@ -200,10 +215,11 @@ def calibrate_kappa(
     observations behaves differently from the lower one.
     """
     groups: dict[str, list[dict]] = defaultdict(list)
+    multi = _multi_pair(rows)
     for r in rows:
         if r["kl"] is None or r["score_drop"] is None:
             continue
-        groups[r["benchmark"]].append(r)
+        groups[f"{r['benchmark']} {r['pair']}" if multi else r["benchmark"]].append(r)
         groups["ALL"].append(r)
 
     out = []
@@ -310,10 +326,14 @@ def _corr(x: np.ndarray, y: np.ndarray, conv: list, n_perm: int) -> tuple[float,
 def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
     out = []
     groups: dict[tuple, list[dict]] = defaultdict(list)
+    # With several directions in the input (say labels_primary*.jsonl caught primary_down too),
+    # every row is per pair and so is ALL; a single direction keeps the plain layout.
+    multi = _multi_pair(rows)
     for r in rows:
-        groups[(r["benchmark"], f"{r['condition']}@{r['rollout']}")].append(r)
-        groups[(r["benchmark"], "ALL")].append(r)
-    for (bench, cond), rs in sorted(groups.items()):
+        pair = r["pair"] if multi else ""
+        groups[(r["benchmark"], pair, f"{r['condition']}@{r['rollout']}")].append(r)
+        groups[(r["benchmark"], pair, "ALL")].append(r)
+    for (bench, pair, cond), rs in sorted(groups.items()):
         # rho needs both signals; the KL summary does not, so an unscored benchmark still
         # reports its KL distribution instead of a column of nan.
         usable = [r for r in rs if r["kl"] is not None and r["score_drop"] is not None]
@@ -331,6 +351,7 @@ def summarise(rows: list[dict], n_perm: int = 10_000) -> list[dict]:
         median_kl = float(np.median(kl_all)) if len(kl_all) else float("nan")
         row = {
             "benchmark": bench,
+            "pair": pair,
             "condition": cond,
             "n_records": len(rs),
             "n_scored": len(usable),
@@ -378,6 +399,10 @@ def render(summary: list[dict]) -> str:
         hdr,
         "-" * len(hdr),
     ]
+    show_pair = any(r.get("pair") for r in summary)
+    if show_pair:
+        hdr = f"{'pair':<16}" + hdr
+        lines[-2:] = [hdr, "-" * len(hdr)]
     for r in summary:
         floor = r["below_noise_floor"]
         flags = (["below KL noise floor"] if floor else []) + (["underpowered"] if r["underpowered"] else [])
@@ -389,7 +414,8 @@ def render(summary: list[dict]) -> str:
             return f"{rho:>8.3f}{f'[{lo:+.2f}, {hi:+.2f}]':>17}{p:>7.3f}"
 
         lines.append(
-            f"{r['benchmark']:<14}{r['condition']:<16}{r['n_records']:>6}{r['n_scored']:>8}{r['n_conv']:>7}"
+            (f"{r.get('pair') or '':<16}" if show_pair else "")
+            + f"{r['benchmark']:<14}{r['condition']:<16}{r['n_records']:>6}{r['n_scored']:>8}{r['n_conv']:>7}"
             + cell(r["spearman_kl_vs_score_drop"], r["rho_ci_low"], r["rho_ci_high"], r["p_permutation"])
             + " "
             + cell(

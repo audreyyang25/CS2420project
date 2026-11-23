@@ -380,6 +380,20 @@ CoQA/QuAC do.
 and a benchmark with no `splits/<benchmark>.json` is silently unfiltered. Pass `--split` explicitly
 for anything that tunes on its output (the T1 pilot uses `train`).
 
+**Timings are the median of repeated, warmed runs** (fixed 2026-11-23). Every labels config has
+`timing: {warmup: 2, repeats: 5, report: median}`, and until this date `run.py` never read it: each
+`ttft_ms` / `prefill_ms` / `translate_ms` was **one unwarmed reading**. Now only the handoff (give
+the target the history, prefill, first token) is run `warmup + repeats` times and each field is the
+median of the last `repeats`; the decode, the KL pass and the gold NLL still run once, so quality
+fields are unchanged (`tests/test_labels.py` checks they are identical). `warm` / `resume_N` start
+every repeat from a fresh copy of the target's cache, made outside the timer. `text` summarises
+once per turn — seconds of decoding, already precise — and that time is added to each repeat's
+TTFT. A file's `RunMeta` notes say which protocol made it (`timing: median of 5 after 2 warmup` or
+`single shot, no warmup`). **Records made before this fix carry single-shot timings**: their quality
+fields are fine, their timings are provisional, and resume will not replace them (it skips by key),
+so move them aside to re-time. Still unexplained in those records, and not fixed by repeats alone:
+`warm` read slower than `cold` (55 ms vs 23 ms, H200, ~600-token histories).
+
 **Timings from a shared GPU are not results.** Under MPS another process's kernels run alongside
 ours, so `ttft_ms` / `prefill_ms` / `translate_ms` are contaminated; quality fields are not
 (greedy decoding, `temperature: 0`). Quality can be labelled on a shared card; timings must come

@@ -1136,3 +1136,86 @@ def test_two_directions_in_one_glob_are_kept_apart(tmp_path):
 def test_one_direction_keeps_the_plain_layout(tmp_path):
     p = _t1_file(tmp_path, [0.1, 0.2])
     assert all(r["pair"] == "" for r in summarise(collect([p]), n_perm=10))
+
+
+# ------------------------------------------------------------------- timing: warmup and repeats
+
+
+QUALITY_FIELDS = ("output", "task_score", "kl_cold_vs_cond", "nll_gold", "prefill_tokens", "is_safe")
+
+
+def _run_all(runner, conv, scorer):
+    """Every condition on its own rollout, keyed by (rollout, condition)."""
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    out = {}
+    for rollout, conds in (
+        ("src", ["cold", "translated", "text", "hybrid_4"]),
+        ("tgt", ["cold", "warm", "resume_4"]),
+    ):
+        runner.rollout, runner.rollout_role = rollout, rollout
+        runner.history_model_slug = runner.pair.src_slug if rollout == "src" else runner.pair.tgt_slug
+        for r in runner.run_turn(
+            conv, 1, history, conds, scorer, 0, "abc", want=set(conds), with_probe=False
+        ):
+            out[(rollout, r.condition)] = r
+    return out
+
+
+@needs_torch
+def test_timing_repeats_do_not_change_any_quality_field(runner_and_conv):
+    """Repeating the timed handoff must leave the answer, the KL and the gold NLL exactly as a
+    single run gives them: warm and resume_N start each repeat from a fresh copy of the cache."""
+    runner, conv, scorer = runner_and_conv
+    once = _run_all(runner, conv, scorer)
+    assert ("tgt", "warm") in once and ("tgt", "resume_4") in once and ("src", "hybrid_4") in once
+
+    runner.timing_warmup, runner.timing_repeats = 1, 3
+    repeated = _run_all(runner, conv, scorer)
+    assert set(repeated) == set(once)
+    for key, rec in once.items():
+        for field in QUALITY_FIELDS:
+            assert getattr(repeated[key], field) == getattr(rec, field), (key, field)
+        assert repeated[key].ttft_ms > 0 and repeated[key].prefill_ms > 0
+
+
+@needs_torch
+def test_handoff_is_run_warmup_plus_repeats_times_and_summarised_once(runner_and_conv, monkeypatch):
+    runner, conv, scorer = runner_and_conv
+    runner.timing_warmup, runner.timing_repeats = 2, 3
+    built, summarised = [], []
+    real_build, real_summarise = runner.build_target_cache, runner.summarise
+    monkeypatch.setattr(
+        runner, "build_target_cache", lambda cond, *a, **k: (built.append(cond), real_build(cond, *a, **k))[1]
+    )
+    monkeypatch.setattr(
+        runner, "summarise", lambda *a, **k: (summarised.append(1), real_summarise(*a, **k))[1]
+    )
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    conds = ["cold", "translated", "text"]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, scorer, 0, "abc", want=set(conds), with_probe=False)
+    }
+    assert {c: built.count(c) for c in conds} == dict.fromkeys(conds, 5)
+    assert len(summarised) == 1, "the summariser decodes for seconds: once per turn, not per repeat"
+    # the summariser ran before the timed loop, and its time must still be inside text's TTFT
+    assert recs["text"].ttft_ms >= recs["text"].translate_ms > 0
+
+
+def test_timing_from_config():
+    from kvroute.labels.run import timing_from_config, timing_note
+
+    assert timing_from_config({}) == (0, 1), "no timing block: one reading, as before"
+    assert timing_from_config({"timing": {"warmup": 2, "repeats": 5, "report": "median"}}) == (2, 5)
+    with pytest.raises(SystemExit):
+        timing_from_config({"timing": {"warmup": 2, "repeats": 5, "report": "mean"}})
+    assert timing_note(0, 1) == "single shot, no warmup"
+    assert timing_note(2, 5) == "median of 5 after 2 warmup"
+
+
+def test_runner_rejects_a_timing_block_that_measures_nothing():
+    pytest.importorskip("torch")
+    from kvroute.labels.run import LabelRunner
+
+    with pytest.raises(ValueError):
+        LabelRunner(None, None, timing_repeats=0)

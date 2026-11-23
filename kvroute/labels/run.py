@@ -15,9 +15,10 @@ the same user message under each condition:
 Per record: `ttft_ms` is the wall time from "the user's turn arrives" to "the first response token
 exists", so it includes translation or summarisation, the prefill, and the first decode step.
 `translate_ms` and `prefill_ms` are its components (`translate_ms` holds the summariser's time for
-`text`). `kl_cold_vs_cond` is the mean per-token KL(p_cold || p_cond) over the first
-`--kl-tokens` (64) tokens of the *cold* response, teacher-forced, so every condition is scored
-against the same token sequence.
+`text`). All three are the median of the config's `timing.repeats` runs of the handoff, after
+`timing.warmup` discarded ones; everything else runs once. `kl_cold_vs_cond` is the mean per-token
+KL(p_cold || p_cond) over the first `--kl-tokens` (64) tokens of the *cold* response, teacher-forced,
+so every condition is scored against the same token sequence.
 
 Resumable, shardable, and it never re-measures a record that is already on disk:
 
@@ -29,9 +30,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import statistics
 import sys
 import time
 import zlib
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -174,8 +177,19 @@ class LabelRunner:
         rollout: str = "src",
         safety: SafetyThresholds | None = None,
         shared_prefix_resident: bool = False,
+        timing_warmup: int = 0,
+        timing_repeats: int = 1,
     ):
         self.pair = pair
+        # The config's `timing:` block. Each handoff is run `warmup + repeats` times and the
+        # MEDIAN of the last `repeats` is recorded: one unwarmed reading of a 20-90 ms operation
+        # is mostly allocator and first-call noise. Only the handoff is repeated -- the decode,
+        # the KL pass and the gold NLL run once, so quality fields do not depend on these.
+        if timing_warmup < 0 or timing_repeats < 1:
+            raise ValueError(
+                f"timing needs warmup >= 0 and repeats >= 1, got {timing_warmup}/{timing_repeats}"
+            )
+        self.timing_warmup, self.timing_repeats = timing_warmup, timing_repeats
         # The benchmark's shared system-prompt prefix (`conv.meta["shared_prefix"]`) is treated as
         # resident on the target, as under any prefix cache: translating conditions get the
         # target's own exact KV for it and translate only what is conversation-specific. Without
@@ -383,8 +397,12 @@ class LabelRunner:
         turn_idx: int,
         history: list[dict],
         tgt_history_cache=None,
+        summary: tuple[str, float] | None = None,
     ):
         """Give the target the history under `condition`, then prefill the new prompt tokens.
+
+        `summary` is `text`'s (summary, summarise_ms) when the caller already has it: the
+        summariser decodes for a second or more, so it is run once per turn, not once per repeat.
 
         Returns (logits_last, cache, past_len_after, timings, summary_tokens, prefill_tokens).
         `ttft_ms` is finished by the caller once the first token is sampled.
@@ -437,20 +455,18 @@ class LabelRunner:
             )
 
         if condition == "text":
-            t0 = time.perf_counter()
-            summary = self.summarise(conv, history)
-            translate_ms = (time.perf_counter() - t0) * 1e3
+            summary_text, translate_ms = summary if summary is not None else self.timed_summary(conv, history)
             msgs = [
                 {
                     "role": "system",
                     "content": ((conv.system + "\n\n") if conv.system else "")
                     + "Summary of the conversation so far:\n"
-                    + summary,
+                    + summary_text,
                 },
                 conv.user_turns[turn_idx],
             ]
             ids = self.chat_ids(msgs, add_generation_prompt=True)
-            summary_tokens = len(self.pair.tok(summary)["input_ids"])
+            summary_tokens = len(self.pair.tok(summary_text)["input_ids"])
             logits, cache, prefill_ms = self._prefill(tgt, ids)
             return (logits, cache, len(ids), (translate_ms, prefill_ms), summary_tokens, len(ids))
 
@@ -472,6 +488,16 @@ class LabelRunner:
         tail = hist_ids[n_translate:] + prompt_ids
         logits, cache, prefill_ms = self._prefill(tgt, tail, cache=cache, past_len=n_translate)
         return (logits, cache, n_translate + len(tail), (translate_ms, prefill_ms), summary_tokens, len(tail))
+
+    def timed_summary(self, conv: Conversation, history: list[dict]) -> tuple[str, float]:
+        """(summary, wall ms). The `text` handoff's `translate_ms`."""
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        text = self.summarise(conv, history)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        return text, (time.perf_counter() - t0) * 1e3
 
     @torch.no_grad()
     def summarise(self, conv: Conversation, history: list[dict]) -> str:
@@ -580,7 +606,6 @@ class LabelRunner:
             sha,
             None,
             None,
-            tgt_history_cache=tgt_cache,
             gold_ids=gold_ids,
         )
         recs = [cold_rec]
@@ -596,13 +621,16 @@ class LabelRunner:
         for cond in conditions:
             if cond == "cold" or cond not in want:
                 continue
-            start_cache = tgt_cache
             try:
-                if cond.startswith("resume_"):
-                    # Build the retained prefix BEFORE the timer starts: in deployment the model
-                    # already holds it, so copying it must not be charged to this turn.
+                # warm / resume_N start from a cache the target already holds. `_one` asks for a
+                # fresh copy before each timed repeat, BEFORE the timer starts: in deployment the
+                # model already holds it, so copying it must not be charged to this turn.
+                make_start = None
+                if cond == "warm":
+                    make_start = partial(self._prefix_copy, tgt_cache, H)
+                elif cond.startswith("resume_"):
                     n_warm = _resume_prefix_len(H, int(cond.split("_")[1]))
-                    start_cache = self._prefix_copy(tgt_cache, n_warm)
+                    make_start = partial(self._prefix_copy, tgt_cache, n_warm)
                 rec, _, _ = self._one(
                     conv,
                     turn_idx,
@@ -617,15 +645,12 @@ class LabelRunner:
                     cold_ids,
                     cold_logp,
                     probe_feats,
-                    tgt_history_cache=start_cache,
+                    make_start=make_start,
                     gold_ids=gold_ids,
                 )
             except RuntimeError as e:
                 log.warning("[skip] %s turn %d %s: %s", conv.conv_id, turn_idx, cond, e)
                 continue
-            finally:
-                if start_cache is not tgt_cache:
-                    del start_cache
             recs.append(rec)
         del src_cache, tgt_cache
 
@@ -724,29 +749,51 @@ class LabelRunner:
         cold_ids,
         cold_logp,
         probe_feats=None,
-        tgt_history_cache=None,
+        make_start=None,
         gold_ids=None,
     ):
+        """One condition at one turn: time the handoff, then decode and score it once.
+
+        `make_start()` returns a fresh copy of the cache `warm` / `resume_N` start from; it is
+        called before every timed repeat because the prefill appends to that cache in place.
+        """
         H = len(hist_ids)
-        if self.dev.type == "cuda":
-            torch.cuda.synchronize()
-        t_start = time.perf_counter()
-        logits, cache, past_len, (translate_ms, prefill_ms), _summary_tokens, prefill_tokens = (
-            self.build_target_cache(
-                cond,
-                hist_ids,
-                prompt_ids,
-                src_cache,
-                conv,
-                turn_idx,
-                history,
-                tgt_history_cache=tgt_history_cache,
+        # `text`: summarise once. Its wall time is seconds of decoding, so one reading is already
+        # precise, and repeating it would multiply the cost of the whole pass.
+        summary = self.timed_summary(conv, history) if cond == "text" else None
+
+        samples: list[tuple[float, float, float]] = []
+        logits = cache = None
+        for rep in range(self.timing_warmup + self.timing_repeats):
+            del logits, cache  # free the previous repeat's cache before building the next
+            start = make_start() if make_start is not None else None
+            if self.dev.type == "cuda":
+                torch.cuda.synchronize()
+            t_start = time.perf_counter()
+            logits, cache, past_len, (translate_ms, prefill_ms), _summary_tokens, prefill_tokens = (
+                self.build_target_cache(
+                    cond,
+                    hist_ids,
+                    prompt_ids,
+                    src_cache,
+                    conv,
+                    turn_idx,
+                    history,
+                    tgt_history_cache=start,
+                    summary=summary,
+                )
             )
-        )
-        first = int(logits.argmax())  # the first response token exists here
-        if self.dev.type == "cuda":
-            torch.cuda.synchronize()
-        ttft_ms = (time.perf_counter() - t_start) * 1e3
+            first = int(logits.argmax())  # the first response token exists here
+            if self.dev.type == "cuda":
+                torch.cuda.synchronize()
+            wall_ms = (time.perf_counter() - t_start) * 1e3
+            if summary is not None:
+                wall_ms += summary[1]  # the summariser ran before the loop; it is part of TTFT
+            if rep >= self.timing_warmup:
+                samples.append((wall_ms, translate_ms, prefill_ms))
+            del start
+        # each component's own median: they are separate measurements of separate things
+        ttft_ms, translate_ms, prefill_ms = (statistics.median(x) for x in zip(*samples, strict=True))
 
         ids, text = self._greedy(self.pair.tgt, logits, cache, past_len, self.max_new_tokens)
         assert ids[0] == first
@@ -815,6 +862,21 @@ class LabelRunner:
 # ------------------------------------------------------------------------------------------ main
 
 
+def timing_from_config(cfg) -> tuple[int, int]:
+    """(warmup, repeats) from the config's `timing:` block; a config without one is single-shot."""
+    block = cfg.get("timing") or {}
+    report = block.get("report", "median")
+    if report != "median":
+        raise SystemExit(f"timing.report={report!r} is not implemented; only 'median' is")
+    return int(block.get("warmup", 0)), int(block.get("repeats", 1))
+
+
+def timing_note(warmup: int, repeats: int) -> str:
+    if repeats == 1 and warmup == 0:
+        return "single shot, no warmup"
+    return f"median of {repeats} after {warmup} warmup"
+
+
 def iter_conversations(benchmarks, split, limit, jsonl_path=None):
     """Conversations from each configured benchmark, or from one local JSONL file.
 
@@ -879,6 +941,9 @@ def main(argv=None) -> int:
     safety = SafetyThresholds.from_config(cfg)
     log.info("[config] safety: %s", safety)
 
+    warmup, repeats = timing_from_config(cfg)
+    log.info("[config] timing: %s", timing_note(warmup, repeats))
+
     limit = 5 if args.dry_run else args.limit
     i, n = parse_shard(args.shard)
     base = Path(args.out) if args.out else cfg.out_path()
@@ -906,7 +971,8 @@ def main(argv=None) -> int:
             "; shared system-prompt prefix resident on the target"
             if cfg.get("shared_prefix_resident")
             else ""
-        ),
+        )
+        + f"; timing: {timing_note(warmup, repeats)}",
     )
     done = existing_keys([out_path])
     log.info("[run] %s | %d records already present | conditions %s", out_path, len(done), conditions)
@@ -933,6 +999,8 @@ def main(argv=None) -> int:
         rollout=args.rollout,
         safety=safety,
         shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)),
+        timing_warmup=warmup,
+        timing_repeats=repeats,
     )
 
     n_conv = n_rec = 0

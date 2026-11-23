@@ -12,5 +12,5 @@ policies:
   - {name: always_large}
   - {name: always_cold_escalate}
   - {name: oracle}                                        # upper bound; uses true is_safe
-  - {name: quality_aware, predictor: kvroute/data/predict/both_logistic.json}
+  - {name: quality_aware, predictor: kvroute/data/predict/models.pkl}
 out: kvroute/data/records/route_sim.jsonl

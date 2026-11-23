@@ -1,0 +1,9 @@
+benchmark,quantity,n,min,median,mean,max,std,p90
+CoQA,turns per conversation,7199,1,16.0,15.09,36,5.18,20.0
+CoQA,question,108647,1,5.0,5.46,42,2.47,9.0
+CoQA,gold answer,108647,1,2.0,2.65,353,2.92,6.0
+CoQA,passage,7199,70,266.0,271.03,1030,64.89,331.0
+QuAC,turns per conversation,11567,4,7.0,7.22,12,2.11,10.0
+QuAC,question,83568,1,6.0,6.52,23,2.17,9.0
+QuAC,gold answer,83568,1,13.0,12.62,30,8.71,25.0
+QuAC,passage,11567,250,364.0,393.8,1614,150.33,509.0

@@ -9,7 +9,44 @@ environment are in `results/*_config.json`; raw logs are in `results/logs/`.
 | 1. TTFT cost of switching | Escalating to 70B mid-conversation at a 32k-token history costs **6.57 s** TTFT, vs **0.08 s** if the 70B already had the history cached (**81×**). At 8k: 1.21 s vs 0.044 s (28×). | `plots/exp1_ttft_vs_length.png` |
 | 2. Prefill caused by switching | With a simple escalation heuristic on BFCL tool-use traces, **28%** of estimated prefill latency is caused by switches (17% of prefill tokens). Random switching at p = 0.1–0.5 per turn: **47–70%** (BFCL), **23–43%** (ultrachat). Free transfer would remove all of it. | `plots/exp2_switch_fraction.png` |
 | 3a. KV translation (3B → 8B) | Fully translated history keeps **88%** of the history's benefit (KL to cold 0.045 vs 0.39 with no history; top-1 agreement 93.9% vs 82.8%), and translating is **4.2–6.8× faster** than 8B prefill at 2k–8k tokens. | `plots/exp3_ppl_by_condition.png`, `plots/exp3_layer_r2.png` |
-| 3b. Predicting when transfer is safe | Transfer quality varies **~6×** across conversations (KL p10 0.015 → p90 0.091 nats/token). A **64-token tail probe** predicts bad transfers with **AUROC 0.81** [0.75, 0.86] (random 0.55). Gating to 75% of conversations keeps **68%** of the maximum prefill-time saving at **55%** of the full-transfer quality loss (random: 73% / 69%; oracle: 78% / 46%). | `plots/exp3b_gating_curve.png`, `plots/exp3b_loss_hist.png` |
+| 3b. Predicting when transfer is safe | Prediction mismatch varies **~6×** across conversations (KL p10 0.015 → p90 0.091 nats/token). A **64-token tail probe** identifies high-KL transfers with **AUROC 0.81** [0.75, 0.86]. When transferring 75% of conversations, it incurs **21% less KL than random selection**. Better answer accuracy and a latency benefit have not been established. | `plots/slide_findings/05_selective_transfer.png`, `plots/exp3b_loss_hist.png` |
+
+## Figures for slides
+
+These views use shorter labels to make the findings easier to present. Each figure is available as a PNG, editable SVG and PDF in `plots/slide_findings/`.
+[Preview all five](plots/slide_findings/preview.png) · [Download all formats](plots/slide_findings/slide_figures.zip) · [Data sources and calculations](plots/slide_findings/figure_sources.json).
+
+### Reusing a cache avoids seconds of waiting
+
+With 32k history tokens, the 70B **FP8** model took **6.57 s** to start responding after a full reread, **0.64 s** when returning to a cache missing only the latest 2k tokens, and **0.08 s** with the history already cached. Measured on one H200 with vLLM, one request at a time; medians of six runs after warmup.
+
+![Time to first token at 32k history tokens: 6.57 seconds for a full reread, 0.64 seconds with 2k tokens missing from the cache, and 0.08 seconds with the history cached](plots/slide_findings/01_cache_reuse_delay.png)
+
+### Switching overhead depends on the workload
+
+Under the simple escalation rule, switching caused **27.8%** of estimated prompt-processing time on BFCL and **2.1%** on UltraChat. These are **simulation results**, using the latency fit from Experiment 1. The percentages cover prompt processing, not total response time.
+
+![Simulated share of prompt-processing time caused by switching: 27.8 percent on BFCL and 2.1 percent on UltraChat](plots/slide_findings/02_switching_overhead.png)
+
+### Translation saves more time as history grows
+
+For 3B → 8B, translating an 8k-token history took **37 ms**, versus **254 ms** to reread it (**6.8×** faster). At 512 tokens the advantage was only **1.4×**. These measurements cover history processing in Hugging Face Transformers and assume the source cache already exists; they are not full-router speedups.
+
+![History-processing time for translation and a full reread from 512 to 8k tokens, showing speedups growing from 1.4 times to 6.8 times](plots/slide_findings/03_translation_time.png)
+
+### QA scores stayed close on CoQA, fell more on QuAC
+
+In the preliminary A40 snapshot, translated-cache F1 was **0.685 vs 0.702** for a full reread on CoQA and **0.308 vs 0.355** on QuAC. The plot shows F1 on a 0–100 scale. Each benchmark pools 40 train and test conversations, so this is **a progress snapshot, not a held-out test result**. The plot uses the documented summary in the comparison section below; the underlying A40 snapshot is absent from this checkout and no confidence intervals are available. The target retains the shared instruction prefix.
+
+![Preliminary A40 answer F1: full reread versus translated cache, 70.2 versus 68.5 on CoQA and 35.5 versus 30.8 on QuAC](plots/slide_findings/04_qa_scores_snapshot.png)
+
+### A 64-token check reduced prediction mismatch
+
+In the original 300-conversation UltraChat experiment, both strategies transfer 225 conversations and fully reread the other 75. Mean KL over all 300 conversations is **0.0248 with the check vs 0.0315 with random selection**, a **21% reduction**. The reread conversations contribute zero KL. Here KL measures **prediction mismatch, not answer accuracy**; this result does not show that the check prevents worse answers. The check still leaves about 55% of the KL incurred by transferring every conversation, compared with 69% for random selection. Random selection uses one fixed seed. This is the Experiment 3b tail check, separate from the main pipeline's `oracle_probe`, which needs a full target-history cache.
+
+The original time-saving panel has been removed: its cost model omitted translation work on conversations rejected after the check, even though the check needs a translated prefix. A latency benefit requires complete cost accounting or an end-to-end measurement.
+
+![At the same 75 percent transfer rate, mean KL is 0.0315 for random selection and 0.0248 for a 64-token check; lower is better and answer-quality gains are untested](plots/slide_findings/05_selective_transfer.png)
 
 ---
 
@@ -30,6 +67,8 @@ Histories are real ultrachat_200k test conversations, concatenated through the c
 | 8B warm (cached) | 0.010 | 0.011 | 0.013 | 0.017 | 0.025 | 0.040 |
 
 Values are median TTFT in seconds; full table with p90 in `results/exp1_ttft_summary.csv`.
+
+![TTFT against history length for cold, switchback and warm, on the 70B and the 8B](plots/table_exp1_ttft.png)
 
 - Prefill throughput is 6.7–7.0k tokens/s for the 70B, falling to 5.0k at 32k. The 8B does 40k tokens/s, falling to 26.6k at 32k.
 - A switchback costs roughly the missed segment, not the whole history. At 32k, missing 2k tokens costs 0.64 s on the 70B.
@@ -61,6 +100,8 @@ MTRouter was not attempted.
 
 The always-small and always-large baselines have 0% by construction. Full table: `results/exp2_summary.csv`.
 
+![Share of prefill tokens and of prefill latency caused by switches, by policy, BFCL and ultrachat](plots/table_exp2_switch_share.png)
+
 - **BFCL:** switches cost more latency than their token share, because nearly all switch-induced tokens are full 70B re-prefills on escalation, including the large tool-schema system prompt.
 - **ultrachat:** the reverse. More of the recompute happens on the cheap 8B when switching back.
 
@@ -90,6 +131,8 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | 4 | +0.002 ± 0.016 | 0.057 ± 0.007 | 0.847 / 0.698 |
 | **8 (used)** | +0.008 ± 0.014 | **0.049 ± 0.007** | 0.854 / 0.713 |
 
+![ΔNLL, KL and held-out R² for k = 1, 4, 8](plots/table_exp3a_ksweep.png)
+
 ΔNLL on the reference text could not separate the k values, because its noise (±0.03) exceeds the differences between them. KL to the cold-prefill distribution does separate them, so k was **selected by KL** (decision recorded; diagnostic in `preliminary_experiments/exp3_kv_translate/diag_ksweep.py`, `results/exp3_ksweep_diag.json`). k = 1 is clearly worse, as expected.
 
 **Quality on 300 held-out test conversations** (ultrachat test_sft, history 256–6k tokens, median 858):
@@ -103,6 +146,8 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | **full translation** | 300 | 1.181 | **0.045** | **93.9%** |
 | other conversation's translated cache (control) | 299 | 1.763 | 0.864 | 74.4% |
 | no history (lower bound) | 300 | 1.456 | 0.395 | 82.8% |
+
+![KL to cold and top-1 agreement with cold, by cache condition](plots/table_exp3a_quality.png)
 
 \* Only conversations with ≥ 1,056 history tokens, so this NLL is not comparable across rows. On the 113 conversations that have every condition, the order is the same; see `results/exp3_quality_summary.csv`.
 
@@ -118,6 +163,8 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | translate | 13.6 ms | 13.6 ms | 14.0 ms | 20.4 ms | 37.2 ms |
 | 8B prefill | 18.4 ms | 31.0 ms | 59.4 ms | 120.8 ms | 254.4 ms |
 | speedup | 1.4× | 2.3× | 4.2× | 5.9× | 6.8× |
+
+![Translate time and 8B prefill time against history length](plots/table_exp3a_timing.png)
 
 **Caveats**
 - **Small pair:** this is a proxy pair (3B → 8B), not the 8B → 70B escalation timed in Exp 1.
@@ -137,6 +184,8 @@ The always-small and always-large baselines have 0% by construction. Full table:
 
 **How much does it vary?** (KL, n = 300) Mean 0.045, median 0.032, p10 0.015, p90 0.091, max 0.69 nats/token. 18% of conversations exceed 2× the median, and the worst 10% account for 31% of the total loss.
 
+![Histogram of per-conversation transfer loss](plots/exp3b_loss_hist.png)
+
 | signal (cost at switch time) | Spearman ρ [95% CI] | AUROC [95% CI] |
 |---|---|---|
 | CV logistic regression (64-token probe + free features) | 0.61 [0.53, 0.68] | **0.83** [0.77, 0.88] |
@@ -150,9 +199,13 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | random | 0.10 [−0.02, 0.21] | 0.55 [0.47, 0.62] |
 | history length / number of turns | −0.19 / −0.11 | 0.40 / 0.44 (longer histories transfer *better*) |
 
+![AUROC and Spearman correlation with 95% intervals for each signal](plots/table_exp3b_predictors.png)
+
 The tail probe is not a proxy for history length: its partial Spearman correlation with loss, controlling for history length, is 0.57.
 
 **Gating** (`plots/exp3b_gating_curve.png`). Conversations are sorted by predicted risk; the safest fraction is transferred and the rest fall back to cold prefill. Time saved per conversation = 8B prefill time − translation time, both fitted from the timing table. Probe signals pay their N-token recompute on *every* conversation.
+
+**Timing correction (2026-11-23).** The original saving estimates below and in the gating-curve plot omit the cost of translating the prefix on conversations that the probe later rejects. That translated prefix is needed to run the probe, so the saving estimates are optimistic. The table is retained as a record of the original analysis; use its KL-loss results, not its saving estimates, as evidence. The revised slide figure above reports KL only.
 
 | transfer fraction | oracle (speedup kept / loss incurred) | random | tail probe rel. L2 (N = 64) | CV logistic regression |
 |---|---|---|---|---|
@@ -160,10 +213,14 @@ The tail probe is not a proxy for history length: its partial Spearman correlati
 | 75% | 78% / 46% | 73% / 69% | 68% / 55% | 68% / 53% |
 | 90% | 93% / 69% | 89% / 87% | 82% / 76% | 81% / 76% |
 
+![Gating curves: quality loss against fraction transferred and against prefill-time saving kept](plots/exp3b_gating_curve.png)
+
+The table's rows are points on the right-hand panel's curves.
+
 **Filled-in headline:**
 - Transfer quality varies by **~6× across conversations** (p10 → p90 of KL), and the worst 10% carry 31% of the loss.
 - **The 64-token tail probe** predicts bad transfers with **AUROC 0.81** [0.75, 0.86].
-- **Gating at 75% transferred** keeps **68%** of the speedup at **55%** of the quality loss, versus 69% of the loss for random gating at a similar speedup. That captures about 60% of the oracle's improvement over random.
+- **At 75% transferred**, the check incurs **21% less KL than random selection** (mean KL 0.0248 vs 0.0315 over all 300 conversations). This is evidence of ranking prediction mismatch, not of preserving answer accuracy or reducing end-to-end latency.
 
 **Caveats; read these before presenting**
 - **The headline depends on KL as the quality measure.** With the originally specified ΔNLL on the reference turn, prediction is weak:
@@ -174,14 +231,146 @@ The tail probe is not a proxy for history length: its partial Spearman correlati
   This is consistent with ΔNLL being dominated by noise from the reference text: 35% of conversations have *negative* ΔNLL, and its coefficient of variation is 5.6. It is still a real limitation, since KL measures deviation from the 8B's own cold behavior, not task quality.
 - **The probe's cost cuts into the saving.** It is charged at 64/L of the 8B's prefill time, which is large here because histories are short (median 858 tokens). The cost shrinks for long histories, where transfer matters most.
 - **Scope:** one model pair, one domain (ultrachat), 300 conversations, top quartile = 75 "bad" ones.
-- **Gating time is modelled**, from the timing fit and 8B prefill in HF transformers, not measured end to end.
+- **Gating time is modelled**, from the timing fit and 8B prefill in HF transformers, not measured end to end. The original model also omits translation on probe-rejected conversations; its saving estimates need correction before use as latency evidence.
+
+## Benchmark shape: CoQA and QuAC turn statistics
+
+Not one of the three experiments: descriptive statistics of the two benchmarks the main pipeline (`kvroute/`) labels, added 2026-11-22.
+
+**What was computed.** Each dataset's own `train` portion, as public parquet from the Hub (`stanfordnlp/coqa` on `main`; `allenai/quac` on `refs/convert/parquet`), read with pandas on a laptop. No model and no tokenizer: lengths are **whitespace-separated words**, not Llama tokens (roughly 1.3 tokens per word). QuAC's trailing `CANNOTANSWER` is stripped from the passage, as the adapter does. Std is the sample standard deviation.
+
+![Turns per conversation, CoQA and QuAC](plots/bench_turns_per_conversation.png)
+
+![Words per question, gold answer and passage, CoQA and QuAC](plots/bench_words_per_turn.png)
+
+Each panel prints its own median, mean, min, max and std; the same numbers, with n and p90, are in `results/bench_turn_stats.csv`.
+
+- CoQA conversations pile up at exactly 20 turns (a third of them) and 10; QuAC's run 4 to 12.
+- The spike at one word in QuAC's gold answers is the literal `CANNOTANSWER`: **17.3%** of them (14,459 of 83,568).
+- The passage dominates: a CoQA turn adds about 8 words to a ~270-word passage, a QuAC turn about 19 to ~390.
+- Estimated from these word counts, a full conversation's history ends around 1,000 tokens in either benchmark, chat-template overhead included. That is the short-context regime.
+
+**Caveats**
+- **Words, not tokens**, and the ~1,000-token history figure is an estimate, not a tokenizer run.
+- **Gold answers, not model answers.** Labelling histories carry what the source model wrote, which can be longer, especially on CoQA.
+- **The CoQA file is not exactly the split population.** The raw file has 7,199 conversations / 108,647 turns; `splits/coqa.json` covers 7,080 / 108,508. The 119 the adapter drops were not traced. QuAC matches its split exactly.
+- The dataset revisions were not pinned.
+
+## Ridge transfer beside Heo et al. (preliminary, 2026-11-23)
+
+Not one of the three experiments: the first records from the main pipeline (`kvroute/labels/run.py`, commit `36dc883`, clean tree) set beside the numbers Heo et al. report (arXiv 2608.03893, Tables 1 and 5 and §4.6). **Preliminary**: a snapshot taken mid-run, 20 conversations per benchmark and split.
+
+![Retention, translate-vs-re-prefill speedup and per-turn CoQA loss, ours beside Heo et al.](plots/heo_compare.png)
+
+**What was measured (ours).** Llama-3.2-3B ↔ Llama-3.1-8B on a dedicated A40, bf16, ridge k = 8 calibrated on UltraChat. Timings are the median of 5 runs after 2 warmup. 3B → 8B pools train and test (40 conversations per benchmark); 8B → 3B is train only (20).
+
+| | Heo et al. | ours |
+|---|---|---|
+| Accuracy kept, small → large | 42–98% over six pairs (four at 73–98%) | 98% CoQA (F1 0.685 vs 0.702), 87% QuAC (0.308 vs 0.355) |
+| Re-prefill ÷ translate, small → large | 4× at 64 tokens, 17× at 8K, 25× at 32K | 2.5× at ~590 tokens, 2.6× at ~920 |
+| Re-prefill ÷ translate, large → small | 3× to 7× | 1.4× |
+| CoQA loss by turn | gap +1.7 points over turns 1–10 up; +0.33 points/turn down | fitted −0.70 points/turn up, +0.86 down, inside the noise |
+
+- Quality sits in their good tier; the speedup is below theirs at these history lengths.
+- The per-turn panel supports no claim: each point is 16–40 turns and swings from −7 to +14 points.
+
+**Caveats**
+- **Not like-for-like.** They never test this pair (theirs: Qwen3, Llama 3.1 8B → 70B, Ministral 3). Their retention is on ARC-C, HellaSwag, WinoGrande, MMLU and GSM8K, calibrated on FineWeb-Edu; their CoQA result is a figure for Qwen3 14B ↔ 32B only, alternating models every turn, where ours hands off once per turn from the source's own history.
+- **Timing protocols differ.** Theirs is the mapper alone against a re-prefill without the LM head, 50 warmup + 30 trials, on their hardware. Ours is cold's `prefill_ms` over `translate_ms` (per-turn median of the ratio).
+- **Retention flatters this pair.** The 3B alone scores about what the 8B does here (CoQA 0.68 vs 0.69, QuAC 0.37 vs 0.39 on their own trajectories), so high retention does not show the transfer carried anything the small model lacked.
+- **No intervals**, and the 8B → 3B test split had not been labelled when the snapshot was taken.
+- The paper was read from the Papers with Code copy, which was cut off partway through the appendices.
+
+## Safety predictor at the 20-conversation checkpoint (preliminary, 2026-11-23)
+
+Not one of the three experiments: Part B of the main pipeline (`kvroute/predict/train.py`, commit `36dc883`, clean tree), trained at the first checkpoint of the A40 labelling run. For each direction and lossy handoff it predicts, from inputs available before the handoff, whether the turn will be safe (`score_drop ≤ 0` and KL to cold ≤ 0.05). **Preliminary**: a final version trains on twice the conversations at the end of the run.
+
+![What the predictor would say on each test turn, and whether it was right, per handoff and direction](plots/predictor_decisions.png)
+
+**How to read it.** The predictor does not choose a handoff; it outputs a probability that one given handoff is safe on this turn, and the router decides. Here a turn counts as "says transfer" when that probability is at least 0.5, which is an illustration, not the router's rule. Each bar is the 444 test turns of one handoff, split by what the predictor said and what happened. Counts are in `results/predictor_decisions.csv`.
+
+| handoff | 3B → 8B: says transfer | right when it does | safe overall | 8B → 3B: says transfer | right when it does | safe overall |
+|---|---|---|---|---|---|---|
+| translated | 21% | 37% | 37% | never | n/a | 24% |
+| hybrid_64 | 75% | 50% | 48% | 25% | 53% | 40% |
+| hybrid_256 | 97% | 61% | 61% | 68% | 61% | 55% |
+| text summary | never | n/a | 21% | never | n/a | 21% |
+
+- **It mostly follows the base rate.** Where most turns are safe (hybrid_256) it says transfer on nearly all of them; where most are unsafe (text summary, translated going down) it never does.
+- **When it says transfer it is right about as often as the handoff is safe overall**, so it adds little turn-by-turn selection. The exception is going down: 53% against 40% on hybrid_64, 61% against 55% on hybrid_256.
+
+**How it is trained and chosen.** Each model is a classifier (logistic regression or gradient-boosted trees) fitted to the safe / unsafe label by minimising log loss, not accuracy. Hyperparameters and the headline feature set are chosen by AUROC, which measures ranking: how often a safe turn is scored above an unsafe one. The second figure shows that number.
+
+![Test AUROC and share of the random-to-oracle gap closed, per handoff and direction](plots/predictor_ckpt20.png)
+
+**What was measured.** Llama-3.2-3B ↔ Llama-3.1-8B, CoQA and QuAC. Trained on 20 train conversations per benchmark, hyperparameters chosen by conversation-grouped cross-validation on train, scored on 20 test conversations per benchmark (444 turns per handoff). The headline model is the feature set that selection picked, without looking at test.
+
+| handoff | AUROC 3B → 8B | AUROC 8B → 3B | gap closed 3B → 8B | gap closed 8B → 3B |
+|---|---|---|---|---|
+| translated | 0.52 | 0.57 | 6% | 13% |
+| hybrid_64 | 0.57 | 0.60 | 15% | 27% |
+| hybrid_256 | 0.53 | 0.61 | 13% | 23% |
+| text summary | 0.69 | 0.62 | 34% | 14% |
+
+- On the handoffs a router would use (translated, hybrid), the predictor is close to guessing.
+- The leaky upper bound, which reads the translated cache against the target's true cache, is no better (its best model scores 0.52–0.60 on translated and hybrid), so the weakness is not specific to the deployable feature sets.
+- The text summary (`text` in the records) is the most predictable handoff and the one least worth choosing: it is the slowest and unsafe on about 80% of test turns.
+
+**Caveats**
+- **No intervals.** 40 test conversations; differences of a few hundredths of AUROC between rows are not established.
+- **The label is mostly a KL threshold.** F1 rarely moves on these benchmarks, so the predictor is in effect asked whether KL crosses 0.05; another threshold could change these numbers.
+- **Small training set**, and dev was not labelled yet, so selection used cross-validation on train.
+- All eight feature-set and model rows per handoff are in `results/predictor_ckpt20_summary.csv`.
+
+## Router simulation at the 20-conversation checkpoint (preliminary, 2026-11-23)
+
+Not one of the three experiments: Part C of the main pipeline (`kvroute/route/simulate.py`, commit `51b6088`, clean tree, run on a laptop), replaying the checkpoint's label records. The predictor above only scores handoffs; the **router** is what chooses, each turn, which model answers and how the history reaches it. **Preliminary**, and so far a null result for routing on this pair.
+
+![Share of test turns on which each policy stays, resumes, re-reads cold or uses a translating handoff](plots/router_choices_ckpt20.png)
+
+**What was simulated.** 40 test conversations (444 turns), Llama-3.2-3B ↔ Llama-3.1-8B, CoQA and QuAC. Quality, handoff-loss and latency estimates are fitted on the train conversations only. The plot is at μ = 0.01 (the per-model cost weight); λ is the price of latency. `oracle` sees the true outcomes and is an upper bound, not a policy.
+
+| policy | F1 | mean TTFT | turns on the 8B | how it switches |
+|---|---|---|---|---|
+| always small (3B) | 0.615 | 24 ms | 0% | never |
+| always large (8B) | 0.582 | 38 ms | 100% | never |
+| cold-switch router, λ = 1e-4 | 0.610 | 59 ms | 39% | cold re-read, 42% of turns |
+| ours, λ = 1e-4 | 0.606 | 38 ms | 39% | resume 34%, cold 7%, hybrid_64 1% |
+| ours, λ = 1e-3 | 0.602 | 33 ms | 23% | resume 20%, hybrid_64 8% |
+| oracle, λ = 1e-4 | 0.715 | 57 ms | 19% | resume 17%, translated 7%, others 9% |
+
+- **`always small` is not beaten by any real policy.** On these test conversations the 3B scores higher than the 8B (CoQA 0.721 vs 0.684, QuAC 0.352 vs 0.328) and is faster, so every switch to the 8B costs time without buying quality.
+- **Our router never picks `translated` or `hybrid_256`**, at any λ or μ in the sweep, and picks `hybrid_64` on at most 9% of turns. Its switches are almost all `resume`, which reuses a cache the model already holds.
+- **Against the cold-switch router, ours cuts TTFT by about a third at the same F1** (38 ms vs 59 ms at λ = 1e-4). That saving comes from `resume`, not from translation, and it assumes the earlier cache is still resident.
+- **The per-turn predictor changes nothing.** `ours` and the version that uses a flat average risk (`ours_base_rate`) are within 0.005 F1 and 0.1 ms of each other at every setting checked.
+- **There is headroom the estimates do not find.** The oracle reaches 0.715 by choosing the right model each turn, about 0.10 above every real policy.
+
+![Quality versus response latency across the checkpoint's latency settings, with separate CoQA and QuAC panels, single-model baselines and an oracle upper bound](plots/paper_router_ckpt20.png)
+
+This paper-style view shows all latency settings at μ = 0.01, with a logarithmic time axis and separate panels for the 20 CoQA and 20 QuAC test conversations. Curves connect settings of the same policy, not successive conversation turns. [Full comparison with all policies and pooled results](plots/f4_frontier_ckpt20.png).
+
+**Caveats**
+- **Question-text features were off** in this run: the benchmark data is not on the laptop, so the quality estimate used the remaining features only. The same simulation on the pod would have them.
+- **Path independence is assumed**: a turn's outcome is taken to depend only on who answers and how its context arrives, not on how earlier turns were routed. The live router exists to test that.
+- **Switch direction is not broken out** in the simulator's output; "turns on the 8B" is the nearest summary.
+- **No intervals**, 40 test conversations, and μ = 0.01 uses parameter counts (3 : 8) as the cost ratio, which the team has not settled.
+- Every policy, λ and μ is in `results/route_sim_ckpt20.csv`.
 
 ## Reproduce
 
-All commands run on the GPU pod. `setup_pod.sh` installs everything (it needs `HF_TOKEN`).
+The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
 
 | Step | Command |
 |---|---|
 | Exp 1 | `bash preliminary_experiments/exp1_ttft/run_exp1.sh both`, then `python preliminary_experiments/exp1_ttft/analyze_exp1.py` |
 | Exp 2 | `python preliminary_experiments/exp2_traces/simulate.py` |
 | Exp 3 | `cd preliminary_experiments/exp3_kv_translate && python smoke_checks.py && bash run_full.sh && python analyze_exp3.py` |
+| Plots beside the tables (`plots/table_*.png`) | `python plots/results_tables.py` (laptop; reads `results/*.csv`; needs pandas, matplotlib) |
+| Benchmark shape | `python plots/bench_turn_stats.py COQA_TRAIN.parquet QUAC_TRAIN.parquet` (laptop; needs pandas, pyarrow, matplotlib) |
+| Router choices plot | `python plots/router_choices.py results/route_sim_ckpt20.csv plots/router_choices_ckpt20.png` (laptop; needs pandas, matplotlib) |
+| Frontier plot (`plots/f4_frontier_ckpt20.png`) | `python -m kvroute.route.simulate --config route_sim`, then `python -m kvroute.figures.f4_frontier kvroute/data/route/route_sim.csv --mu 0.01` (laptop; needs the label records and the predictor's output under `kvroute/data/`; set `OMP_NUM_THREADS=1` or the simulator takes over an hour) |
+| Paper-style checkpoint curves | `python plots/paper_router_ckpt20.py` (laptop; reads `results/route_sim_ckpt20.csv`; needs matplotlib; writes PNG, SVG, PDF and source JSON) |
+| Predictor decisions plot | `python plots/predictor_decisions.py PREDICT_DIR RECORDS_DIR plots/predictor_decisions.png` (laptop, from the repo root; the predictor's output folder and the label records; needs pandas, matplotlib) |
+| Safety predictor plot | `python plots/predictor_ckpt20.py results/predictor_ckpt20_summary.csv plots/predictor_ckpt20.png` (laptop; needs pandas, matplotlib) |
+| Heo et al. comparison | `python plots/heo_compare.py RECORDS_DIR plots/heo_compare.png` (laptop, from the repo root; `RECORDS_DIR` holds `labels_primary_convqa.src.jsonl` and `labels_primary_down.src.jsonl`; needs matplotlib) |
+| Figures for slides | `python plots/slide_findings.py` (laptop; reads result CSVs and the A40 summary in this file; needs numpy and matplotlib; writes PNG, SVG, PDF, preview, source manifest and ZIP) |

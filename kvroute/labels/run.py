@@ -17,7 +17,7 @@ exists", so it includes translation or summarisation, the prefill, and the first
 `translate_ms` and `prefill_ms` are its components (`translate_ms` holds the summariser's time for
 `text`). All three are the median of the config's `timing.repeats` runs of the handoff, after
 `timing.warmup` discarded ones; everything else runs once. `kl_cold_vs_cond` is the mean per-token
-KL(p_cold || p_cond) over the first `--kl-tokens` (64) tokens of the *cold* response, teacher-forced,
+KL(p_cold || p_cond) over the first `kl_tokens` (64) tokens of the *cold* response, teacher-forced,
 so every condition is scored against the same token sequence.
 
 Resumable, shardable, and it never re-measures a record that is already on disk:
@@ -366,9 +366,6 @@ class LabelRunner:
         del cache
         return text
 
-    # kept as the old name so existing callers and tests do not break
-    source_turn = rollout_turn
-
     @torch.no_grad()
     def _forced_logprobs(
         self, cache, past_len: int, logits_last: torch.Tensor, forced: list[int]
@@ -474,7 +471,6 @@ class LabelRunner:
         if self.tr is None:
             raise RuntimeError(f"condition {condition!r} needs a translator; pass --translator")
 
-        m = CONDITION_RE.match(condition)
         n_cold = int(m.group("n")) if m and m.group("n") else 0
         n_translate = max(H - n_cold, 0)
         if n_translate == 0:
@@ -929,7 +925,7 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int, default=None, help="max conversations per benchmark")
     ap.add_argument("--dry-run", action="store_true", help="5 conversations, short decodes, .dryrun output")
     ap.add_argument("--jsonl", default=None, help="use the jsonl bench adapter on this file")
-    ap.add_argument("--kl-tokens", type=int, default=64)
+    ap.add_argument("--kl-tokens", type=int, default=None, help="override the config's kl_tokens")
     ap.add_argument("--max-new-tokens", type=int, default=None)
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--out", default=None)
@@ -1008,7 +1004,7 @@ def main(argv=None) -> int:
         tr,
         max_new_tokens=args.max_new_tokens
         or (64 if args.dry_run else cfg.get_path("decode.max_new_tokens", 512)),
-        kl_tokens=args.kl_tokens,
+        kl_tokens=args.kl_tokens or cfg.get("kl_tokens", 64),
         gold_tokens=cfg.get("gold_tokens", 128),
         probe_positions=cfg.get_path("probes.positions", 64),
         max_history_tokens=cfg.get("max_history_tokens"),

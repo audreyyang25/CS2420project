@@ -419,6 +419,20 @@ never the headline model. The deployable probe (prefill the target on the last P
 plan item B1) needs a GPU pass that has not run. `tests/test_predict.py` checks that no feature
 moves when an outcome field does, and that text features never read a gold answer.
 
+## Router and simulator (`route/`)
+
+`simulate.py` replays **test** conversations under every policy × λ × μ and writes
+`kvroute/data/route/route_sim.{csv,json}`; `figures/f4_frontier.py` plots it. Every learned policy
+scores an option as `q̂(to) − ℓ̂(handoff) − λ·TTFT̂ − μ·cost(to)` and they differ only in which
+handoffs they may use, so `ours` vs `mtrouter_cold` isolates pricing the handoff. q̂, ℓ̂ and the
+latency fit come from **train** conversations only; ℓ̂ uses Part B's `predictions.jsonl` when present.
+It needs **both directions** of a pair labelled (switches up *and* down, and each model's own
+trajectory for `warm`). Two things to state in the paper: the simulator assumes **path
+independence** (a turn's outcome depends only on who answers and how its context arrives), and
+`resume` assumes the earlier cache is still resident. **Without μ, always_large is hard to beat**:
+staying warm on the large model is the best quality and nearly the lowest TTFT, so routing down only
+pays when the large model costs more per turn (`model_cost`), as in MTRouter's dollar budget.
+
 ## Conventions
 
 **Split by conversation, never by turn.** A conversation's turns are correlated; a predictor tested
@@ -463,11 +477,11 @@ kvroute/
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
                    validate.py (exhibit T1)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
-  route/        C: objective, policies, simulator, live runner    -- stub
+  route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4); live runner -- stub
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
-  figures/      D: one script per paper figure                    -- stub
+  figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline)
   data/         gitignored: turn records, shards, fitted translators
 configs/        one YAML per experiment, all inheriting base.yaml
 splits/         committed conv_id lists, one file per benchmark
@@ -479,7 +493,7 @@ preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 t
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
 ```
 
-`route/`, `figures/` and the `scienceworld` / `tau2` adapters are **stubs**; their docstrings
+The live router (`route/live.py`) and the `scienceworld` / `tau2` adapters are **stubs**; their docstrings
 state scope and owner. Fill them in, don't reorganise them. An unimplemented bench adapter raises
 `NotImplementedError` naming its owner rather than returning an empty list, so it can never be
 mistaken for "no data".

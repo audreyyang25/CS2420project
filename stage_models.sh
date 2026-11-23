@@ -18,8 +18,9 @@ mkdir -p "$HF_HOME"
 MODELS=(
   meta-llama/Llama-3.2-3B-Instruct
   meta-llama/Llama-3.1-8B-Instruct
-  RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8
 )
+# STAGE_70B=0 skips the ~71 GB 70B: for a pod or machine that only runs the 3B/8B pairs.
+[[ "${STAGE_70B:-1}" == 1 ]] && MODELS+=(RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8)
 for m in "${MODELS[@]}"; do
   echo "[stage] $m"
   hf download "$m" --exclude "original/*" >/dev/null

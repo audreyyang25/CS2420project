@@ -529,10 +529,121 @@ Before the first GPU job on a new environment, run the CPU suite **there** too:
 `CUDA_VISIBLE_DEVICES="" python -m pytest -q` — it takes seconds and catches this class of break
 without spending GPU time.
 
-### GPU: Slurm cluster, a shared lab machine, or a Runpod pod
+### GPU: Runpod (current), or a Slurm cluster
 
 Nothing under `kvroute/` is host-specific — it goes through `torch.cuda.is_available()` and
 repo-relative paths. Only the provisioning scripts differ.
+
+#### What to run next (from 2026-11-22, on Runpod)
+
+`runpod_queue.sh` runs a whole pair end to end on a dedicated pod, in this order:
+
+1. a **load check**: a few minutes, so a broken FP8 load fails before hours of fitting;
+2. the **translator fit**, skipped if one is already on disk;
+3. the **sanity test**;
+4. **labels** for both rollouts on each split (`test` then `dev`, `LIMIT` = 20 conversations per benchmark).
+
+With no offload on a dedicated card, the labels' `ttft_ms` / `prefill_ms` / `translate_ms` are
+**real**. So one pass gives fits, quality labels and timings. If a step fails, the queue skips the
+rest of that pair and moves on. It is resumable: rerun the same command. Progress is in
+`logs/runpod_queue.log`, and each step's output in `logs/rq_<step>.log`.
+
+**Priority: the 8B → 70B pair, if it can finish within a day; otherwise the 3B ↔ 8B pairs.**
+It has never run, so whether it fits in a day is decided by measuring, not guessing:
+
+1. **H200 pod** (141 GB: the 70B FP8 is ~70 GB, the 8B ~16 GB; an 80 GB H100 does not hold the pair),
+   volume ~250 GB (93 GB of models + ~67 GB of fit shards, deleted after the fit):
+
+   ```sh
+   PAIRS=secondary SPLITS=test LIMIT=20 bash runpod_queue.sh
+   ```
+
+2. **Go / no-go.**
+   - If `secondary_load` or `secondary_fit` fails and is not fixed within a couple of hours, stop
+     and run the 3B ↔ 8B pairs on the same pod instead.
+   - If `secondary_sanity` passes, wait an hour into `secondary_test_src` and count finished
+     conversations:
+
+     ```sh
+     grep -o '"conv_id": *"[^"]*"' kvroute/data/records/labels_secondary.src.jsonl | sort -u | wc -l
+     ```
+
+     The step needs 40 (20 CoQA + 20 QuAC), and the `tgt` rollout takes about as long again. If that
+     projects past a day, stop and rerun with `LIMIT=10`. Resume keeps every record already written.
+3. Then, as time allows: `PAIRS=secondary_down` (the same pod), then the 3B ↔ 8B pairs.
+
+   ```sh
+   PAIRS="primary primary_down" bash runpod_queue.sh
+   ```
+
+   An H100 is enough for the 3B ↔ 8B pairs, so a second, cheaper pod can run them **in parallel**
+   from the start if the budget allows. Pods share no files. Stage with `STAGE_70B=0` there.
+
+**Rough timing**, an unverified extrapolation from the 3B/8B labelling: 8B → 70B on test at
+`LIMIT=20` is roughly 12–18 h including setup and the fit, so one direction fits in a day and both
+directions probably do not. Flag **FP8** wherever 70B numbers appear.
+
+#### Setting up a pod
+
+```sh
+git clone <repo> && cd CS2420project
+HF_HOME=/workspace/hf KVROUTE_ENV=/workspace/venv bash setup_cluster.sh
+source /workspace/venv/bin/activate
+read -s HF_TOKEN && export HF_TOKEN          # the account must have accepted the meta-llama licenses
+HF_HOME=/workspace/hf bash stage_models.sh    # STAGE_70B=0 for a 3B/8B-only pod
+export HF_HOME=/workspace/hf HF_HUB_OFFLINE=1
+PAIRS=... bash runpod_queue.sh                # inside tmux
+```
+
+- The queue runs the CPU test suite first: the pod gets transformers 5, the Mac 4.x.
+- **Terminate** a pod when done, don't just stop it. A stopped pod's disk keeps billing (once $21 of
+  idle disk against $11 of real work).
+- **Records already on disk are skipped.** The 3B ↔ 8B records made earlier on a shared GPU (see
+  below) belong in another folder, e.g. `kvroute/data/records_sharedgpu/`. In
+  `kvroute/data/records/`, the pod would skip those turns and never time them.
+- Do copy the earlier 3B ↔ 8B translators into `kvroute/data/translators/`. The queue reuses them
+  instead of refitting, so old and new records share one translator.
+- The secondary fits cap calibration at **150k** captured tokens, against primary's 2M. The sharded
+  fit writes both models' fp16 K/V to disk (~450 KB per token for 8B + 70B), so 2M would be
+  ~900 GB. Say so when comparing pairs.
+- The older `setup_pod.sh` (root, always-online, downloads inline) is legacy.
+
+#### Records made before the Runpod pass
+
+The 3B → 8B pilot and the first test/dev labels, the 8B → 3B fit and its labels, and both
+3B ↔ 8B translators were produced on a **shared 24 GB GPU**, with the translator offloaded.
+- Their **quality fields are valid**: greedy decoding, `temperature: 0`.
+- Their **timings are not results**: other jobs shared the card, and offload adds a host → GPU copy
+  to `translate_ms`. Every file's `RunMeta` records where it ran.
+
+#### On a 24 GB card
+
+This applies to 24 GB Runpod cards as well.
+- **Labelling.** 3B + 8B in bf16 is ~22.4 GiB, so the run needs an essentially empty card. Grep every
+  log for `[skip]`.
+- **The ridge fit.** Neither mode fits on the GPU alone:
+  - `memory` adds ~15 GiB of K+V statistics to both models (~31 GiB in total);
+  - `sharded` holds the 8B plus one kind's statistics (~24.4 GiB).
+
+  Use `memory` with **`--stats-device cpu`**. The moments go to host RAM, fp32 either way, so it is the
+  same fit. Cap the CPU threads with `OMP_NUM_THREADS`. `--estimate-only` prints the whole budget and
+  a fits / does-not-fit verdict.
+- **Applying the translator.** Its maps are 2 GiB fp32 and OOM beside the pair, so pass
+  `--translator-offload`. It is exact (`tests/test_ridge.py` checks it is bit-identical), but
+  `translate_ms` then includes the transfer, and the `RunMeta` notes say so.
+
+#### Syncing code to a remote GPU host without git
+
+- **Code goes one way.** Edit and commit on the Mac, then `rsync` *including* `.git`, so that
+  `RunMeta.git_sha` is real. Exclude `kvroute/data`, `logs`, `*.egg-info` and `__pycache__`.
+- **Bring outputs back by file**, never by whole tracked folder: `splits/*.json`, not `splits/`.
+- `rsync` copies **from its first path to its second**. Reversed, it overwrites the Mac's files
+  **and its `.git`**. So commit and push before syncing in either direction.
+- Excluding `kvroute/data` skips the tracked `.gitkeep`. Restore it with
+  `git checkout -- kvroute/data/.gitkeep`, or every run records `git_dirty: true`.
+- With git on the host (as on a pod), just `git pull` instead.
+
+#### Slurm cluster
 
 **Slurm.** Two steps on a **login** node, then batch jobs:
 
@@ -564,61 +675,3 @@ Three cluster facts the scripts encode, each of which otherwise costs a day:
 (sm_89+). On H100/H200 it is correct and fits one card. **On A100 (sm_80) there is no native FP8**
 — vLLM refuses it or silently dequantizes to bf16 and OOMs past 80 GB — so an A100 cluster needs
 bf16 70B across 2 cards or an int4 quant, which changes `MODEL_SLUGS`.
-
-**Runpod** (the pod used for the preliminary experiments): `setup_pod.sh`, which assumes root,
-`/workspace` and an always-online container, and downloads inline.
-
-**Shared lab machine (`kunglab`, used since 2026-11-13).** Two RTX 4090s (24 GB each, sm_89),
-Ubuntu 22.04, **no Slurm** — launch with `tmux` and `CUDA_VISIBLE_DEVICES`, not `sbatch`. Other
-users' jobs share the GPUs through **MPS**, so per-process GPU% in `nvtop` reads 0% (the MPS server
-takes the credit) and per-process memory under-counts — trust `nvidia-smi`'s per-GPU *used*
-column. What made it work, each of which cost time once:
-
-- **Space.** `/` (which holds `$HOME`) is ~99% full — never put models, the venv or caches
-  there; filling the root disk breaks the machine for everyone. Use `/mnt/sda/$USER`, writable
-  through the `kunglab` group (group membership only applies from a **new** login). `/mnt/nvme1`
-  looks writable but is a plain folder on `/`, not a mounted disk — check `df -h` before trusting a
-  path. Set `HF_HOME` and `UV_CACHE_DIR` under `/mnt/sda/$USER` in `~/.bashrc`, and pass
-  `KVROUTE_ENV=/mnt/sda/$USER/venv` to `setup_cluster.sh`. Don't delete the uv cache: the venv
-  hard-links its packages from it.
-- **No pip** in the system Python, which `setup_cluster.sh` uses only to get `uv`; install uv
-  standalone first (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
-- **Stage only the 3B and 8B** (~22 GB). The 70B cannot run on a 24 GB card and would take
-  ~71 GB of a shared disk; comment it out of `MODELS` in `stage_models.sh`.
-- **24 GB is exactly the primary pair.** 3B + 8B in bf16 is ~22.4 GiB on one card, so a
-  labelling run needs a GPU that is essentially empty (it ran within ~100 MB of the limit, with
-  allocator OOM-retry warnings but no skipped turns — grep the log for `[skip]` on every run).
-  For the **ridge fit**, neither mode fits on the GPU alone: `memory` adds K+V statistics
-  (~15 GiB) to both models (~31 GiB total), and `sharded` holds the 8B plus one kind's
-  (~24.4 GiB). Use `memory` mode with **`--stats-device cpu`**: models on the GPU as for
-  labelling, the moments (~15 GiB, fp32 either way, so the same fit) in host RAM. torch then uses
-  every CPU core for the moment updates on a shared machine — cap it with
-  `OMP_NUM_THREADS`. `--estimate-only` now prints the whole budget (models + both kinds) and a
-  fits / does-not-fit verdict; its first line alone counts one kind's statistics only, which is
-  how a 31 GiB fit first read as 8.4 GiB.
-  **Applying** the fitted translator has the same problem: its maps are 2 GiB fp32, and pair +
-  maps OOM a 24 GB card. Pass `--translator-offload` to `labels/run.py` (the sanity test does it
-  automatically below 40 GiB): the maps stay in pinned host RAM and cross to the GPU one layer at
-  a time. Exact — `tests/test_ridge.py` checks offloaded output is bit-identical — but
-  `translate_ms` then includes the transfer, and the `RunMeta` notes say so. Not bf16 maps: that
-  would change the numbers being validated.
-- After staging, `export HF_HUB_OFFLINE=1`: online, transformers checks the Hub even for cached
-  gated models and can fail without a token.
-- **Code goes one way.** Edit and commit on the Mac, then `rsync` *including* `.git` (so
-  `RunMeta.git_sha` is real) and excluding `kvroute/data`, `logs`, `*.egg-info`, `__pycache__`;
-  bring outputs back by **file**, never by whole tracked folder: `splits/*.json`, not `splits/`
-  (that once overwrote the Mac's `splits/README.md` with the machine's stale copy). Records and
-  logs are gitignored, so their folders are safe. Never edit code on the machine.
-  `rsync` copies **from its first path to its second** — Mac → machine puts the host second.
-  Reversed, a whole-repo sync overwrites the Mac's files **and its `.git`** with the machine's
-  older copy, rewinding the local branch (it happened once). Pushed commits survive that — `git
-  fetch` then `git merge --ff-only origin/main` restores them — so **commit and push before
-  syncing in either direction.**
-  Excluding `kvroute/data` skips the tracked `kvroute/data/.gitkeep` — restore it once with
-  `git checkout -- kvroute/data/.gitkeep`, or every run records `git_dirty: true`.
-- **`kunglab_queue.sh`** runs Part A's remaining GPU work for the Nov 22 freeze as one resumable
-  queue on GPU 0: 3b → 8b on test, the 8b → 3b fit + sanity test, 8b → 3b on test, then 3b → 8b on
-  dev, `LIMIT` (default 20) conversations per benchmark per split. Rerun it to resume; progress is
-  in `logs/queue.log`. A failed down sanity test skips the down labels, not the rest.
-- Timings from this machine are **not results** (shared GPUs, and GPU 1 sits on a PCIe x4 link).
-  Label quality here; measure TTFT on a dedicated card.

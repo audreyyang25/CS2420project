@@ -7,7 +7,12 @@ pair: secondary_down
 translator: {kind: ridge, k: 8, lambda: 0.01, center: true, strip_rope_k: true, exclude_bos: true}
 fit:
   split: train
-  max_conversations: 200
+  max_conversations: null
+  # Captured (post-stride) tokens. Far below primary's 2M because the sharded fit writes both
+  # models' K and V to disk in fp16: ~128 KB/token for the 8B + ~320 KB for the 70B, so 150k tokens
+  # is ~67 GB of shards (deleted after the fit) -- 2M would be ~900 GB. 150k was the prelim budget;
+  # the Gram is 8192-wide, so it is still ~18 samples per feature. Say so when comparing pairs.
+  max_tokens: 150000
   streaming_moments: true
 fit_mode: sharded
 shard_dir: kvroute/data/shards/{pair}

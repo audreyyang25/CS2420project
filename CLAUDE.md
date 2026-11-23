@@ -391,8 +391,23 @@ once per turn — seconds of decoding, already precise — and that time is adde
 TTFT. A file's `RunMeta` notes say which protocol made it (`timing: median of 5 after 2 warmup` or
 `single shot, no warmup`). **Records made before this fix carry single-shot timings**: their quality
 fields are fine, their timings are provisional, and resume will not replace them (it skips by key),
-so move them aside to re-time. Still unexplained in those records, and not fixed by repeats alone:
-`warm` read slower than `cold` (55 ms vs 23 ms, H200, ~600-token histories).
+so move them aside to re-time.
+
+Why the single-shot H200 records read `warm` (55 ms) slower than `cold` (23 ms), and `src` cold
+(59 ms) slower than `tgt` cold (23 ms): **a one-time cost per new sequence length** (~35 ms), paid
+by the first forward of a shape the process has not run before. `tgt` cold is fast only because
+`rollout_turn` had just run the target on exactly `hist + prompt`; `src` cold, `warm`, `resume_N`
+and every translating condition always meet a new shape. The H200 records show it directly: `text`
+prefills are bimodal (~22 vs ~57 ms), and the fast ones are exactly the 15 whose length the target
+had already run (0 of the 48 slow ones). The likely mechanism (inferred, not checked on an H200) is
+cuDNN SDPA, which recent PyTorch can prefer on Hopper and which builds an execution plan per shape:
+forcing it on an A40 (2026-11-23)
+reproduces the pattern (warm 588 ms single-shot vs 35 ms from the second repeat), and on the A40's
+default backends the anomaly does not occur (warm 36, resume_256 77, cold 95 ms at ~460 tokens).
+A server does not pay this per request, so it is not a handoff cost: `timing.warmup >= 1` removes
+it, and `run.py` warns when warmup is 0. Not yet re-measured on an H200. Separately, the
+resident-prefix splice (a copy, ~3 ms per translating record on the H200) used to sit inside the
+TTFT clock; it is now timed and excluded.
 
 **Timings from a shared GPU are not results.** Under MPS another process's kernels run alongside
 ours, so `ttft_ms` / `prefill_ms` / `translate_ms` are contaminated; quality fields are not

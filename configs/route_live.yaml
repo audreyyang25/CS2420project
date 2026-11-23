@@ -1,8 +1,37 @@
-# Experiment: run the chosen policy live and measure what it actually costs. Confirms route_sim.
+# Experiment: one routing policy run live on real models (route/live.py). Needs a dedicated GPU
+# holding both models, both translators, and the label records the simulator fits from.
+#   python -m kvroute.route.live --config route_live                      # the config's policy
+#   python -m kvroute.route.live --config route_live --policy mtrouter    # one file per policy/lambda/mu
 defaults: base
-pair: primary
-policy: {name: quality_aware, predictor: kvroute/data/predict/models.pkl, risk_tolerance: 0.1}
+benchmarks: [coqa, quac]
+pairs: {up: primary, down: primary_down}        # both directions, on one copy of each model
+translators:
+  up: kvroute/data/translators/primary_ridge_k8
+  down: kvroute/data/translators/primary_down_ridge_k8
+shared_prefix_resident: true                    # as in every labels config
+
+# The decision: any name route/policies.py builds except `oracle`, at one (lambda, mu).
+policy: ours
+lam: 1.0e-4
+mu: 0.01
+model_cost: {llama-3.2-3b: 3.0, llama-3.1-8b: 8.0, llama-3.1-70b: 70.0}
+handoffs: [cold, translated, hybrid_64, hybrid_256, text]   # resume_N is offered when a cache allows
+
+# What the policy believes: fitted exactly as route_sim does, from TRAIN conversations.
+records:
+  - kvroute/data/records_sharedgpu/labels_primary*.jsonl
+  - kvroute/data/records/labels_primary*.jsonl
+models: [llama-3.2-3b, llama-3.1-8b]
+fit_split: train
+predictions: kvroute/data/predict/predictions.jsonl   # used only to fit l-hat's base rates
+predictor: kvroute/data/predict/models.pkl            # Part B, applied to each live turn
+mtrouter: kvroute/data/route/mtrouter                 # for the mtrouter* policies
+text_features: true
+
 split: test
-max_conversations_per_benchmark: 50
+max_conversations_per_benchmark: 20
+shadow_cold: true            # untimed cold prefill per turn: KL and score drop on the live trajectory
+kl_tokens: 64
+max_history_tokens: 32768
 decode: {max_new_tokens: 512, temperature: 0.0}
-out: kvroute/data/records/route_live.jsonl
+out: kvroute/data/live       # NOT kvroute/data/records: the labels_*.jsonl globs must not see these

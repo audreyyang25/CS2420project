@@ -27,6 +27,7 @@ import csv
 import hashlib
 import json
 import logging
+import pathlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -77,7 +78,9 @@ def candidates(cell: dict, state: CacheState, history: int, latency: Latency) ->
     return out
 
 
-def simulate(policy, lam, convs, cells, small, large, q, loss, latency, seed=0, mu=0.0, model_cost=None):
+def simulate(
+    policy, lam, convs, cells, small, large, q, loss, latency, seed=0, mu=0.0, model_cost=None, q_mt=None
+):
     rng = np.random.default_rng(seed)
     turns = []
     for (bench, conv_id), ts in sorted(convs.items()):
@@ -88,7 +91,7 @@ def simulate(policy, lam, convs, cells, small, large, q, loss, latency, seed=0, 
             history = history_at(cell)
             state.advance(history)
             cands = candidates(cell, state, history, latency)
-            ctx = P.Ctx(key, history, state.prev, cands, q, loss, latency, lam, rng, mu, model_cost)
+            ctx = P.Ctx(key, history, state.prev, cands, q, loss, latency, lam, rng, mu, model_cost, q_mt)
             pick = policy.choose(ctx)
             if pick is None:
                 turns.append({"benchmark": bench, "conv_id": conv_id, "turn_idx": t, "skipped": True})
@@ -159,7 +162,10 @@ def split_cells(cells: dict, split: str, splits_dir) -> dict:
     return keep
 
 
-def run(cfg) -> dict:
+def estimates(cfg) -> dict:
+    """Everything a policy believes before it commits, fitted on the `fit_split` conversations:
+    q-hat, l-hat and the latency model, plus the replayed cells. Shared with route/live.py so the
+    live router decides with exactly what the simulator scored."""
     seed = int(cfg["seed"])
     small, large = sorted(cfg["models"], key=lambda m: MODEL_RANK[m])
     splits_dir = REPO / cfg.get("splits_dir", "splits")
@@ -197,19 +203,46 @@ def run(cfg) -> dict:
     if pred and not loss.per_turn:
         log.warning("no Part B predictions at %s: `ours` uses base rates, same as ours_base_rate", pred)
 
+    return {
+        "seed": seed, "small": small, "large": large, "paths": paths, "test": test, "fit": fit,
+        "q": q, "loss": loss, "latency": latency, "convs": convs,
+    }  # fmt: skip
+
+
+def run(cfg) -> dict:
+    est = estimates(cfg)
+    seed, small, large, paths, test = (est[k] for k in ("seed", "small", "large", "paths", "test"))
+    q, loss, latency = est["q"], est["loss"], est["latency"]
     tconvs = conversations(test)
     rows, all_turns = [], {}
     model_cost = cfg.get("model_cost") or {}
-    for pol in P.build(cfg["policies"]):
+    pols = P.build(cfg["policies"])
+    q_mt = None
+    if any(p.needs_mtrouter for p in pols):
+        from kvroute.route import mtrouter
+
+        ckpt = cfg.get("mtrouter")
+        ckpt = (REPO / ckpt) if ckpt and not str(ckpt).startswith("/") else ckpt
+        if not ckpt or not (pathlib.Path(ckpt) / "q.pt").exists():
+            need = [p.name for p in pols if p.needs_mtrouter]
+            raise SystemExit(
+                f"policies {need} need MTRouter's estimator at `mtrouter:` ({ckpt}); "
+                "train it with python -m kvroute.route.mtrouter"
+            )
+        q_mt = mtrouter.load(pathlib.Path(ckpt), fallback=q)
+    for pol in pols:
         lams = cfg["lambdas"] if pol.uses_lambda else [None]
-        mus = cfg.get("mus", [0.0]) if pol.uses_lambda else [None]
+        mus = cfg.get("mus", [0.0]) if pol.uses_mu else [None]
         for mu in mus:
             for lam in lams:
                 turns = simulate(
-                    pol, lam or 0.0, tconvs, test, small, large, q, loss, latency, seed, mu or 0.0, model_cost
-                )
+                    pol, lam or 0.0, tconvs, test, small, large, q, loss, latency, seed, mu or 0.0,
+                    model_cost, q_mt,
+                )  # fmt: skip
                 rows += summarise(pol.name, lam, turns, large, mu)
                 all_turns[(pol.name, lam, mu)] = turns
+    if q_mt is not None and q_mt.misses:
+        log.warning("MTRouter estimator: %d lookups had no embedded history and used our q-hat", q_mt.misses)
     return {"rows": rows, "turns": all_turns, "sources": paths, "small": small, "large": large}
 
 
@@ -218,7 +251,8 @@ def render(rows: list[dict]) -> str:
         return "--" if x is None else f"{x:.{nd}f}"
 
     head = (
-        f"{'policy':<17} {'lambda':>8} {'score':>6} {'TTFT ms':>8} {'p90 ms':>8} {'switch':>6} {'large':>6}"
+        f"{'policy':<17} {'mu':>6} {'lambda':>8} {'score':>6} {'TTFT ms':>8} {'p90 ms':>8} "
+        f"{'switch':>6} {'large':>6}"
     )
     lines = [head, "-" * len(head)]
     for r in rows:

@@ -80,7 +80,8 @@ class QualityModel:
                 ).fit(X, np.asarray(ys))
         return cls(models, columns, fallback, convs)
 
-    def predict(self, m: str, key: Key, history: int) -> float:
+    def predict(self, m: str, key: Key, history: int, frm: str | None = None) -> float:
+        """`frm` (who wrote the history) is unused here; MTRouterQ, the drop-in alternative, reads it."""
         if m in self.models:
             X, _ = vectorise([turn_features(key, history, self.convs.get(key[:2]))], self.columns[m])
             return float(self.models[m].predict(X)[0])

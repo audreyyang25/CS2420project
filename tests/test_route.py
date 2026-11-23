@@ -267,3 +267,162 @@ def test_model_cost_makes_routing_switch_and_handoff_pricing_pay(cfg):
     assert ours["switch_rate"] > 0.3
     assert ours["mean_score"] >= mt["mean_score"] - 0.01
     assert ours["mean_ttft_ms"] < mt["mean_ttft_ms"]
+
+
+def test_latency_blind_baseline_ignores_lambda_but_pays_the_ttft(cfg):
+    """mtrouter_blind chooses as mtrouter_cold does at lambda = 0, is swept over mu only, and is
+    billed the recorded TTFT of what it chose."""
+    cfg["policies"] = [*cfg["policies"], "mtrouter_blind"]
+    cfg["model_cost"] = {S: 3.0, L: 8.0}
+    cfg["mus"] = [0.0, 0.01]
+    res = run(cfg)
+
+    def row(p, lam, mu):
+        return next(
+            r
+            for r in res["rows"]
+            if (r["policy"], r["lambda"], r["mu"], r["benchmark"]) == (p, lam, mu, "all")
+        )
+
+    blind = [r for r in res["rows"] if r["policy"] == "mtrouter_blind" and r["benchmark"] == "all"]
+    assert [(r["lambda"], r["mu"]) for r in blind] == [(None, 0.0), (None, 0.01)], "one row per mu"
+    for mu in (0.0, 0.01):
+        b, aware0 = row("mtrouter_blind", None, mu), row("mtrouter_cold", 0.0, mu)
+        for k in ("mean_score", "mean_ttft_ms", "switch_rate", "frac_large"):
+            assert b[k] == pytest.approx(aware0[k]), (mu, k)
+    # where the price on the large model makes it switch, blindness costs latency
+    b, aware = row("mtrouter_blind", None, 0.01), row("mtrouter_cold", 1e-3, 0.01)
+    assert b["switch_rate"] > 0
+    assert b["mean_ttft_ms"] >= aware["mean_ttft_ms"]
+    assert row("mtrouter_blind", None, 0.0)["frac_large"] != b["frac_large"], "mu still moves it"
+
+
+# ----------------------------------------------------- MTRouter's estimator (vendored upstream)
+
+
+def _fake_encoder(dim=16):
+    """Stands in for Qwen3-Embedding: the embedding says whether the LAST question is hard."""
+    import torch
+    import torch.nn as nn
+
+    class Fake(nn.Module):
+        encoder = None
+        output_dim = dim
+
+        def forward(self, messages=None, text=None):
+            hard = "hard" in messages[-1]["content"]
+            v = torch.zeros(dim)
+            v[0], v[1] = (1.0, 0.0) if hard else (0.0, 1.0)
+            return v
+
+        def forward_batch(self, batch):
+            return torch.stack([self.forward(messages=m) for m in batch])
+
+    return Fake()
+
+
+@pytest.fixture
+def mt_cfg(cfg, tmp_path):
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    from kvroute.bench.base import Conversation
+    from kvroute.route import mtrouter
+
+    convs = {
+        (BENCH, f"c{i:03d}"): Conversation(
+            conv_id=f"c{i:03d}",
+            benchmark=BENCH,
+            task_type="t",
+            system="a passage",
+            user_turns=[f"{'hard' if t % 2 else 'easy'} question {t}" for t in range(N_TURNS + 1)],
+        )
+        for i in range(N_CONV)
+    }
+    # label records carry no output in this synthetic world; the estimator needs each model's replies
+    recs = cfg.out_path().parent / "records" / "labels_primary_x.jsonl"
+    lines = []
+    for line in recs.read_text().splitlines():
+        d = json.loads(line)
+        d["output"] = "an answer"
+        lines.append(json.dumps(d))
+    recs.write_text("\n".join(lines) + "\n")
+    train_ids = {BENCH: {f"c{i:03d}" for i in range(24)}}
+    hp = {**mtrouter.HPARAMS, "epochs": 60, "early_stop": 0}
+    qf, emb, meta = mtrouter.fit_from_records(
+        [str(recs)], convs, train_ids, [S, L], {S: 3.0, L: 8.0}, _fake_encoder(), seed=0, hp=hp
+    )
+    out = tmp_path / "mtrouter"
+    mtrouter.save(out, qf, emb, meta)
+    cfg["mtrouter"] = str(out)
+    return cfg, meta
+
+
+def test_mtrouter_messages_put_the_passage_where_upstream_reads_the_task():
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    from kvroute.bench.base import Conversation
+    from kvroute.route import mtrouter
+
+    mtrouter.vendor()
+    from miniagenticrouter.research.training.encoders import segment_history_standalone
+
+    class Tok:  # upstream only counts and truncates tokens
+        def encode(self, text, add_special_tokens=False):
+            return text.split()
+
+        def decode(self, ids):
+            return " ".join(ids)
+
+    conv = Conversation(
+        conv_id="c", benchmark="b", task_type="t", system="THE PASSAGE", user_turns=["q0", "q1", "q2"]
+    )
+    msgs = mtrouter.render_messages(conv, 2, {1: "a1"})  # turn 0's answer is not in label records
+    text = segment_history_standalone(msgs, Tok(), max_tokens=8192)
+    assert text.startswith("[Task]\nTHE PASSAGE\n\n[Context]\n")
+    assert [m["role"] for m in msgs] == ["user", "user", "assistant", "user"]
+    for part in ("q0", "q1", "a1", "q2"):
+        assert part in text
+
+
+def test_mtrouter_estimator_learns_the_turn_and_survives_a_round_trip(mt_cfg):
+    from pathlib import Path
+
+    from kvroute.route import mtrouter
+
+    cfg, meta = mt_cfg
+    assert meta["turn0_answer"] is False and meta["histories_by_model"] == {S: 240, L: 240}
+    q = mtrouter.load(Path(cfg["mtrouter"]))
+    hard, easy = (BENCH, "c035", 3), (BENCH, "c035", 4)  # a test conversation
+    assert q.predict(L, hard, 600, frm=S) - q.predict(S, hard, 600, frm=S) > 0.5
+    assert abs(q.predict(L, easy, 800, frm=S) - q.predict(S, easy, 800, frm=S)) < 0.2
+    assert q.greedy(hard, S, [S, L]) == L
+    assert q.misses == 0
+
+
+def test_mtrouter_policies_in_the_simulator(mt_cfg):
+    cfg, _ = mt_cfg
+    cfg["policies"] = [*cfg["policies"], "mtrouter", "mtrouter_q_blind", "ours_mtq"]
+    cfg["model_cost"] = {S: 3.0, L: 8.0}
+    cfg["mus"] = [0.0, 0.01]
+    res = run(cfg)
+
+    def rows(p):
+        return [r for r in res["rows"] if r["policy"] == p and r["benchmark"] == "all"]
+
+    (mt,) = rows("mtrouter")  # no knob: one point
+    assert (mt["lambda"], mt["mu"]) == (None, None)
+    assert set(k for k in mt if k.startswith("frac_") and k != "frac_large") <= {"frac_warm", "frac_cold"}
+    large = _row(res, "always_large", None)
+    assert mt["mean_score"] >= large["mean_score"] - 0.02, "it reaches the large model on hard turns"
+
+    blind = next(r for r in rows("mtrouter_q_blind") if r["mu"] == 0.01)
+    ours = next(r for r in rows("ours_mtq") if r["mu"] == 0.01 and r["lambda"] == 1e-3)
+    assert blind["switch_rate"] > 0.3
+    assert ours["mean_score"] >= blind["mean_score"] - 0.01
+    assert ours["mean_ttft_ms"] < blind["mean_ttft_ms"], "same estimator; pricing the handoff pays"
+
+
+def test_mtrouter_policy_without_a_checkpoint_fails_loudly(cfg):
+    cfg["policies"] = [*cfg["policies"], "mtrouter"]
+    with pytest.raises(SystemExit, match=r"kvroute\.route\.mtrouter"):
+        run(cfg)

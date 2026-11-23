@@ -1,0 +1,14 @@
+# MTRouter's estimator (arXiv 2604.23530, code vendored in third_party_mtrouter/) retrained on our
+# label records. Embeds histories with Qwen3-Embedding-0.6B, so run it where that model is staged.
+#   python -m kvroute.route.mtrouter --config route_mtrouter
+defaults: base
+# Needs each model's own answers to rebuild histories: the `tgt` rollout of BOTH directions.
+records:
+  - kvroute/data/records_sharedgpu/labels_primary*.jsonl
+  - kvroute/data/records/labels_primary*.jsonl
+models: [llama-3.2-3b, llama-3.1-8b]
+fit_split: train                          # the estimator never sees dev or test scores
+# Prices for upstream's model encoder; keep equal to route_sim.yaml's model_cost.
+model_cost: {llama-3.2-3b: 3.0, llama-3.1-8b: 8.0, llama-3.1-70b: 70.0}
+# hparams: {}                             # overrides of route/mtrouter.py::HPARAMS (upstream's values)
+out: kvroute/data/route/mtrouter

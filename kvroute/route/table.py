@@ -48,8 +48,8 @@ def load_cells(paths: list[str]) -> dict[Key, dict[Option, Outcome]]:
     cells: dict[Key, dict[Option, Outcome]] = defaultdict(dict)
     for p in paths:
         for r in read_jsonl(p):
-            if r.turn_idx == 0:
-                continue
+            if r.turn_idx == 0 or r.rollout == "live":
+                continue  # live records sit on a routed trajectory, not on a labelled one
             frm = r.tgt_model if r.rollout == "tgt" else r.src_model
             cells[(r.benchmark, r.conv_id, r.turn_idx)][(frm, r.tgt_model, r.condition)] = Outcome(
                 score=r.task_score,

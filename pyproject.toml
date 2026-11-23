@@ -35,7 +35,7 @@ markers = [
 line-length = 110
 target-version = "py312"
 # The preliminary experiments and the vendored repo are frozen; lint only new code.
-extend-exclude = ["third_party_kvtransfer", "preliminary_experiments", "common.py"]
+extend-exclude = ["third_party_kvtransfer", "third_party_mtrouter", "preliminary_experiments", "common.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

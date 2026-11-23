@@ -5,6 +5,8 @@
   estimates.py  q-hat (per-turn cold quality per model) and l-hat (handoff loss, from Part B)
   policies.py   ours, its ablation, and the baselines -- all share one model-choice objective
   simulate.py   replays test conversations under every policy x lambda x mu (exhibit F4's data)
+  mtrouter.py   MTRouter's own estimator (vendored upstream code), retrained on our records
+  live.py       one policy executed on real models with real caches (C3)
 
-The live runner (C3) is not built yet. Simulation assumes path-independence; see table.py.
+Simulation assumes path-independence (see table.py); live.py is what measures it.
 """

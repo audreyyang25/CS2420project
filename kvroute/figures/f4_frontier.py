@@ -20,7 +20,11 @@ from pathlib import Path
 STYLE = {
     "ours": ("#2a78d6", "-", "ours (prices the handoff)"),
     "ours_base_rate": ("#6250d6", "-", "ours, no per-turn predictor"),
-    "mtrouter_cold": ("#eb6834", "-", "MTRouter-style (always cold)"),
+    "mtrouter_cold": ("#eb6834", "-", "cold-switch router, latency-aware"),
+    "mtrouter_blind": ("#b3401a", "", "cold-switch router, latency-blind (MTRouter-style)"),
+    "mtrouter": ("#7a2d12", "", "MTRouter (its estimator and rule, retrained)"),
+    "mtrouter_q_blind": ("#eb6834", "--", "cold-switch, MTRouter estimator"),
+    "ours_mtq": ("#2a78d6", "--", "ours, MTRouter estimator"),
     "always_translate": ("#1baf7a", "-", "always translate"),
     "random_handoff": ("#eda100", "-", "random handoff"),
     "oracle": ("#52514e", "--", "oracle"),

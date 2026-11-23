@@ -11,6 +11,10 @@ anything under `kvroute/`.
 - **Built, waiting on those labels:**
   - Part B, the safety predictor (`predict/`);
   - the router and simulator (`route/`);
+  - MTRouter's own estimator as a baseline (`route/mtrouter.py`, code vendored in
+    `third_party_mtrouter/`): needs the `tgt` rollout of **both** directions, and a GPU pass to
+    embed histories;
+  - the live router (`route/live.py`): tested on tiny models only, **never run on a GPU**;
   - the F1 handoff figure and the F4 frontier figure (`figures/`).
 
   All of them are tested on synthetic records. The router needs **both directions** on train and test.
@@ -18,7 +22,6 @@ anything under `kvroute/`.
   `always_large` is nearly unbeatable. See *Router and simulator*.
 - **Not started:**
   - the leak-free probe (target prefilled on the last P tokens);
-  - the live router (`route/live.py`);
   - the scienceworld / tau2 adapters;
   - the paper draft.
 
@@ -151,7 +154,19 @@ conversation — near-zero spread means no routing signal, whatever its task tax
 - **MTRouter** (ACL 2026, arXiv 2604.23530) routes per turn under a **dollar** budget
   (`max E[S_final] s.t. Σc_t ≤ B`, B = $2/episode). It **never measures latency**, and treats
   prompt-cache effects qualitatively only — they are in neither the objective nor the reported
-  costs. Quantifying exactly that is this project's contribution.
+  costs. Quantifying exactly that is this project's contribution. Read from the paper and its
+  code on 2026-11-23, so the comparison is stated correctly:
+  - **Greedy per turn**, like us: `argmax_a ŝ(h_t, a)`, no planning. ŝ regresses the episode's
+    *terminal* score (MSE, offline, on random-router and single-model trajectories).
+  - **The budget is only a hard stop** in the agent loop. The router has no remaining-budget,
+    turn-index or current-model input, and its decision has **no cost term**: cost reaches it only
+    through which training episodes ended well. So it has no knob to sweep.
+  - ŝ = MLP over [frozen Qwen3-Embedding-0.6B of the history ; a learned model embedding].
+  - Benchmarks are ScienceWorld and HLE; six API models; a switch re-sends the whole history as
+    text. The limitations section concedes that switching "could inadvertently increase latency"
+    by losing the KV cache, with switch counts as the only evidence.
+  - Official code: `github.com/ZhangYiqun018/MTRouter` (MIT). No checkpoints or trajectories are
+    released, and its README's learned-router command does not run.
 - **KV-Lingo** (arXiv 2609.32610) is the closest prior method: linear maps, one per target layer,
   applied per token to K and V — the same architecture as our ridge, but fitted by **distillation**
   against the target's own next-token distribution rather than closed form. It already runs a
@@ -196,7 +211,9 @@ Field notes:
   escalation trajectory (`cold`/`translated`/`text`/`hybrid_N` live here); `tgt` is the target's
   own trajectory, the only one where `warm` exists and where the `always_large` baseline comes
   from. Part of `key`, so the two passes never collide on resume. `ROLLOUT_CONDITIONS` in
-  `labels/run.py` says which conditions are defined on each.
+  `labels/run.py` says which conditions are defined on each. A third value, `live`, marks records
+  from `route/live.py`: the history is whatever a policy's routing produced. They are never labels
+  (`route/table.py` skips them) and they live in `kvroute/data/live/`, outside the `labels_*` globs.
 - timings are **milliseconds**, all non-negative. `prefill_ms` counts whatever was **not** already
   cached and so always includes this turn's prompt — `warm`'s saving is the history, not the
   prompt, so its `prefill_ms` is small but non-zero. `prefill_tokens` records how many tokens that
@@ -481,6 +498,45 @@ independence** (a turn's outcome depends only on who answers and how its context
 staying warm on the large model is the best quality and nearly the lowest TTFT, so routing down only
 pays when the large model costs more per turn (`model_cost`), as in MTRouter's dollar budget.
 
+**The MTRouter baselines** (added 2026-11-23). Call none of them "MTRouter" without the qualifier:
+
+| policy | quality term | prices TTFT when choosing | what it is |
+|---|---|---|---|
+| `mtrouter_cold` | ours | yes | cold-switch router, latency-**aware**: stronger than MTRouter on the axis we claim |
+| `mtrouter_blind` | ours | no (λ = 0) | the same, latency-blind; still billed the real TTFT. One point per μ |
+| `mtrouter` | MTRouter's ŝ | no | upstream's estimator and argmax, retrained. No λ, no μ: one point |
+| `mtrouter_q_blind` | MTRouter's ŝ | no | `ŝ − μ·cost`, cold switches: MTRouter given a cost knob |
+| `ours_mtq` | MTRouter's ŝ | yes | ours on the same ŝ. Against `mtrouter_q_blind` only handoff pricing differs |
+
+`route/mtrouter.py` is the only code of ours that touches upstream's (`third_party_mtrouter/`,
+unmodified, commit `ee9e457`). Upstream's estimator, model encoder, history segmentation and greedy
+rule are called as they are; **ours** are the training loop (upstream's recipe and hyperparameters,
+on precomputed embeddings), the target (**this turn's** score, since CoQA/QuAC have no terminal
+score), the data (single-model rollouts, no random-router trajectories) and the pool (local Llamas
+with relative prices). State all four in the paper. Label records hold **no turn-0 answer**, so
+rebuilt histories lack the first assistant message; the checkpoint records that and the live router
+renders its histories the same way. Train it with `python -m kvroute.route.mtrouter` once both
+directions' `tgt` rollouts exist, then add the three policies to `route_sim.yaml`.
+
+**The live router** (`route/live.py`, added 2026-11-23, **not yet run on a GPU**) executes one
+policy's choices on real models, so path independence is measured instead of assumed. It reuses
+`policies.py` and the simulator's fitted estimates unchanged, and `LabelRunner.build_target_cache`
+for every handoff (one runner per direction, both on one copy of each model). What it adds is the
+cache state: each model keeps its KV cache and the token ids it covers, and what is reusable at a
+new turn is the longest common prefix of those ids with the new history's. Three things about its
+records:
+- **Staying is rarely exactly `warm`.** The chat template re-tokenises the answer the model just
+  generated, so the tail differs and "stay" is recorded as `resume_N` with a small N. Count
+  `warm` and same-model `resume_N` together.
+- **Timings are single readings**, one handoff per turn as when serving, not the median of
+  repeats. The policy's decision time is in the run's JSON (`decide_ms`), not in `ttft_ms`.
+- **A translated cache persists.** After `translated` / `hybrid_N` the target continues from
+  translated KV on later turns (`features.cache_lossy_tokens`); the simulator treats those turns
+  as lossless. `shadow_cold` runs an untimed cold prefill each turn, so `kl_cold_vs_cond` and
+  `score_drop` show whether that loss compounds. After `text` nothing of the history is resident.
+
+  On tiny models a stay or a switch-back resume matches cold to KL ~1e-8 (`tests/test_live.py`).
+
 ## Conventions
 
 **Split by conversation, never by turn.** A conversation's turns are correlated; a predictor tested
@@ -525,7 +581,8 @@ kvroute/
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
                    validate.py (exhibit T1)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
-  route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4); live runner -- stub
+  route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
+                   mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
@@ -539,9 +596,10 @@ slurm/          env.sh + sbatch scripts for the HPC cluster (logs/ gitignored)
 preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 traces,
                            exp3 KV translate) + their RESULTS.md. Frozen; not linted.
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
+third_party_mtrouter/      vendored, commit ee9e457, unmodified. MTRouter's estimator and rule only.
 ```
 
-The live router (`route/live.py`) and the `scienceworld` / `tau2` adapters are **stubs**; their docstrings
+The `scienceworld` / `tau2` adapters are **stubs**; their docstrings
 state scope and owner. Fill them in, don't reorganise them. An unimplemented bench adapter raises
 `NotImplementedError` naming its owner rather than returning an empty list, so it can never be
 mistaken for "no data".

@@ -79,7 +79,7 @@ MODEL_PAIRS: dict[str, tuple[str, str]] = {
     "secondary_down": ("llama-3.1-70b", "llama-3.1-8b"),
 }
 
-Rollout = Literal["src", "tgt"]
+Rollout = Literal["src", "tgt", "live"]
 """Which model generated the assistant turns of the history this record's turn sits on.
 
 src   the source model rolled the conversation forward and the target takes over at this turn.
@@ -88,7 +88,12 @@ tgt   the target generated its own history. The only trajectory on which `warm` 
       the one the always-large baseline needs. Comparing `cold` at the same turn across the two
       rollouts is how the path-dependence of the simulator gets bounded.
 
-It is part of `key`, so the two passes never collide on resume.
+live  written by route/live.py: the history is whatever a routing policy's own choices produced,
+      so several models may have written it. Never a label: `src_model` is the model that
+      answered the previous turn (the target itself for `warm` / `resume_N`, as the schema
+      requires), and labels/, predict/ and route/table.py skip these records.
+
+It is part of `key`, so the passes never collide on resume.
 """
 
 SPLITS = ("train", "dev", "test")

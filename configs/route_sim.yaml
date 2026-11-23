@@ -18,5 +18,8 @@ lambdas: [0.0, 1.0e-6, 3.0e-6, 1.0e-5, 3.0e-5, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1
 # to beat (staying warm on it is cheap); mu > 0 is the budgeted setting MTRouter studies.
 model_cost: {llama-3.2-3b: 3.0, llama-3.1-8b: 8.0, llama-3.1-70b: 70.0}
 mus: [0.0, 0.003, 0.01, 0.03]
-policies: [always_small, always_large, mtrouter_cold, always_translate, random_handoff, ours_base_rate, ours, oracle]
+policies: [always_small, always_large, mtrouter_cold, mtrouter_blind, always_translate, random_handoff, ours_base_rate, ours, oracle]
+# MTRouter's own estimator (route/mtrouter.py). Once it is trained, add the policies that use it:
+# mtrouter, mtrouter_q_blind, ours_mtq.
+mtrouter: kvroute/data/route/mtrouter
 out: kvroute/data/route

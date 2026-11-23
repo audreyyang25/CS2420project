@@ -149,6 +149,23 @@ def resolve_pair(pair: str) -> tuple[str, str]:
     raise ValueError(f"unknown pair {pair!r}; expected one of {sorted(MODEL_PAIRS)} or 'src->tgt'")
 
 
+def quant_kwargs(config) -> dict:
+    """Extra `from_pretrained` kwargs that keep a compressed-tensors checkpoint compressed.
+
+    The 70B is `RedHatAI/...-FP8`, a compressed-tensors checkpoint. Loaded without this, transformers
+    registers a hook that decompresses every layer to bf16 on the first forward -- ~140 GB, which OOMs
+    an H200 (2026-11-23, `rq_secondary_load.log`: `ct_decompress_hook` -> `decompress_model`).
+    `run_compressed=True` keeps the weights in FP8. Any other checkpoint gets no extra kwargs.
+    """
+    qc = getattr(config, "quantization_config", None)
+    method = qc.get("quant_method") if isinstance(qc, Mapping) else getattr(qc, "quant_method", None)
+    if method != "compressed-tensors":
+        return {}
+    from transformers import CompressedTensorsConfig
+
+    return {"quantization_config": CompressedTensorsConfig(run_compressed=True)}
+
+
 class ModelPair:
     """Source and target, their tokenizers, their RoPE codecs, and the compatibility report.
 
@@ -187,7 +204,12 @@ class ModelPair:
         """Load one side. Idempotent. Use with `unload` to keep peak memory to one model."""
         model_id = self.src_id if role == "src" else self.tgt_id
         if getattr(self, role) is None:
-            model = load_model(model_id, device=self.device, dtype=self.dtype, device_map=self.device_map)
+            from transformers import AutoConfig
+
+            extra = quant_kwargs(AutoConfig.from_pretrained(model_id))
+            model = load_model(
+                model_id, device=self.device, dtype=self.dtype, device_map=self.device_map, **extra
+            )
             setattr(self, role, model)
             setattr(self, f"{role}_codec", RopeCodec.from_model(model))
         return getattr(self, role)

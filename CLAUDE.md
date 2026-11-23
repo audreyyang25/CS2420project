@@ -400,6 +400,25 @@ columns (added 2026-11-20):
 `validate.py` groups by `condition@rollout`, so a condition is only ever judged against the cold
 record of its own trajectory.
 
+## Predictor (`predict/`)
+
+`train.py` is **exhibit F3** and T2's feature ablations: per model pair × lossy condition
+(`translated`, `text`, `hybrid_N`, `src` rollout only), it classifies `is_safe` and regresses
+`delta_nll_gold`. Its inputs are the feature sets in `configs/predict.yaml`, built by
+`features.py`. Hyperparameters are chosen on `dev`, or by conversation-grouped CV on `train` while
+dev has no labels; `test` is scored, never selected on. F3's single number is `gap_closed`, the
+share of the random-to-oracle area closed by the fraction-transferred curve. Outputs go to
+`kvroute/data/predict/`: `summary.{json,csv}`, `predictions.jsonl` (dev and test, which route/
+replays) and `models.pkl`.
+
+**The recorded probe is a leak, so it is only an upper bound.** `probe.rel_l2_64` / `cos_64`
+compare the translated cache with the target's own cache over the last 64 positions. That KV
+depends on the whole history, so producing it costs a full cold prefill, which is exactly what a
+handoff avoids. Feature sets using it (`oracle_probe`) are reported as `LEAKY upper bound` and are
+never the headline model. The deployable probe (prefill the target on the last P tokens only,
+plan item B1) needs a GPU pass that has not run. `tests/test_predict.py` checks that no feature
+moves when an outcome field does, and that text features never read a gold answer.
+
 ## Conventions
 
 **Split by conversation, never by turn.** A conversation's turns are correlated; a predictor tested
@@ -443,7 +462,7 @@ kvroute/
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
                    validate.py (exhibit T1)
-  predict/      B: features, probes, models                      -- stub
+  predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
   route/        C: objective, policies, simulator, live runner    -- stub
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
@@ -460,7 +479,7 @@ preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 t
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
 ```
 
-`predict/`, `route/`, `figures/` and the `scienceworld` / `tau2` adapters are **stubs**; their docstrings
+`route/`, `figures/` and the `scienceworld` / `tau2` adapters are **stubs**; their docstrings
 state scope and owner. Fill them in, don't reorganise them. An unimplemented bench adapter raises
 `NotImplementedError` naming its owner rather than returning an empty list, so it can never be
 mistaken for "no data".
@@ -547,6 +566,17 @@ With no offload on a dedicated card, the labels' `ttft_ms` / `prefill_ms` / `tra
 **real**. So one pass gives fits, quality labels and timings. If a step fails, the queue skips the
 rest of that pair and moves on. It is resumable: rerun the same command. Progress is in
 `logs/runpod_queue.log`, and each step's output in `logs/rq_<step>.log`.
+
+**One pod, unattended: `runpod_all.sh`.** It calls `runpod_queue.sh` phase by phase in the
+priority below:
+1. 8b → 70b on test;
+2. 3b ↔ 8b on **train** (`LIMIT_TRAIN`, default 40), then on test and dev;
+3. 70b → 8b on test;
+4. 8b ↔ 70b on dev and train.
+
+After phases 2 and 4 it runs Part B (`predict/train.py`). `runpod_queue.sh` alone labels only
+test and dev, but the predictor fits on train, which is why phase 2 adds train. The go/no-go below
+still applies to phase 1. If 20 conversations per benchmark won't fit, rerun with `LIMIT_70B=10`.
 
 **Priority: the 8B → 70B pair, if it can finish within a day; otherwise the 3B ↔ 8B pairs.**
 It has never run, so whether it fits in a day is decided by measuring, not guessing:

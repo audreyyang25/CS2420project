@@ -1,7 +1,7 @@
 # Experiment: run the chosen policy live and measure what it actually costs. Confirms route_sim.
 defaults: base
 pair: primary
-policy: {name: quality_aware, predictor: kvroute/data/predict/both_logistic.json, risk_tolerance: 0.1}
+policy: {name: quality_aware, predictor: kvroute/data/predict/models.pkl, risk_tolerance: 0.1}
 split: test
 max_conversations_per_benchmark: 50
 decode: {max_new_tokens: 512, temperature: 0.0}

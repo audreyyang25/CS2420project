@@ -1,14 +1,24 @@
-# Experiment: per-turn safety predictor. Fit on train, select on dev, report once on test.
+# Experiment: per-turn safety predictor (exhibit F3, and T2's feature ablations).
+# Fit on train, select on dev, report once on test -- split by conversation (splits/).
+#   python -m kvroute.predict.train --config predict
 defaults: base
-records: [kvroute/data/records/labels_primary*.jsonl]   # glob: one file per --shard
-target: is_safe
+# Globs, in order: a record found in two files keeps the LATER file's. The shared-GPU records
+# (kunglab, before the Runpod pass) have valid quality fields, which is all a predictor reads.
+records:
+  - kvroute/data/records_sharedgpu/labels_*.jsonl
+  - kvroute/data/records/labels_*.jsonl
+rollout: src            # warm / resume_N (tgt rollout) are lossless up to bf16: nothing to predict
+conditions: [translated, text, hybrid_64, hybrid_256]
+# Groups are defined in predict/features.py. oracle_probe is LEAKY (the recorded probe needs the
+# target's full prefill), so its sets are upper bounds and never the headline.
 feature_sets:
-  cheap: [history_tokens, turn_idx]           # no model forward needed
-  probe: [probe.rel_l2_64, probe.cos_64]      # one short forward on the translated cache
-  both: [history_tokens, turn_idx, probe.rel_l2_64, probe.cos_64]
+  cheap: [cheap]                         # T2: no text features
+  text: [text]                           # T2: no cheap features
+  cheap_text: [cheap, text]              # the deployable predictor
+  oracle_probe: [cheap, text, oracle_probe]
+baseline: {feature_set: cheap, kind: logistic}   # F3's "logreg" line
 models:
-  - {kind: logistic, C: [0.01, 0.1, 1.0, 10.0]}
-  - {kind: gbdt, max_depth: [2, 3], n_estimators: [100, 300]}
-metrics: [auroc, auprc, accuracy_at_operating_point]
-group_by: conv_id    # no conversation may straddle a CV fold
-out: kvroute/data/predict/{feature_set}_{model.kind}.json
+  logistic: {C: [0.01, 0.1, 1.0, 10.0]}          # regression: Ridge with alpha = 1/C
+  gbdt: {max_depth: [2, 3], max_iter: [100, 300], learning_rate: 0.05, min_samples_leaf: 20}
+cv_folds: 5             # grouped by conversation; used only when dev has no labels yet
+out: kvroute/data/predict

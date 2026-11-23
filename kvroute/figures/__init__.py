@@ -4,5 +4,5 @@ Reads TurnRecord JSONL and RunMeta only -- never a model, never the GPU, never a
 number. `make figures` regenerates all of them, and each writes its source data alongside the PNG
 so every plotted point is traceable to the records behind it.
 
-Not implemented yet.
+  f1_handoffs.py  TTFT by handoff vs. history length, and quality per handoff, from labels/ records
 """

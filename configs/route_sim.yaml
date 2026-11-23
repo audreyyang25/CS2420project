@@ -1,16 +1,22 @@
-# Experiment: offline policy comparison by replaying labelled TurnRecords. No GPU.
+# Experiment: offline policy comparison by replaying labelled TurnRecords (exhibit F4). No GPU.
+#   python -m kvroute.route.simulate --config route_sim
 defaults: base
-records: [kvroute/data/records/labels_primary*.jsonl]
-split: test
-objective:
-  # minimise latency subject to holding quality; sweep the tradeoff for the frontier
-  minimise: ttft_ms
-  subject_to: {min_mean_task_score_vs_always_large: 0.98}
-  sweep: {risk_tolerance: [0.0, 0.05, 0.1, 0.2, 0.5]}
-policies:
-  - {name: always_small}
-  - {name: always_large}
-  - {name: always_cold_escalate}
-  - {name: oracle}                                        # upper bound; uses true is_safe
-  - {name: quality_aware, predictor: kvroute/data/predict/models.pkl}
-out: kvroute/data/records/route_sim.jsonl
+# Both directions of a pair are needed: 3b -> 8b gives the switches up and the 8B's own trajectory,
+# 8b -> 3b the switches down and the 3B's. Later files win on a duplicate key.
+records:
+  - kvroute/data/records_sharedgpu/labels_primary*.jsonl
+  - kvroute/data/records/labels_primary*.jsonl
+models: [llama-3.2-3b, llama-3.1-8b]     # the two-model system; small and large by MODEL_RANK
+split: test                              # replayed
+fit_split: train                         # q-hat, l-hat and the latency fit; never the test split
+predictions: kvroute/data/predict/predictions.jsonl   # Part B's per-turn P(safe); optional
+text_features: true                      # q-hat reads the question text (needs kvroute/data/bench)
+# lambda trades task score (F1, 0..1) against TTFT in ms: 1e-3 means 1 ms costs 0.001 F1.
+lambdas: [0.0, 1.0e-6, 3.0e-6, 1.0e-5, 3.0e-5, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2]
+# Per-turn price of each model, relative (here: parameter count, a proxy for GPU-seconds per token).
+# mu sweeps how much that price matters. mu = 0 is pure quality-vs-TTFT, where always_large is hard
+# to beat (staying warm on it is cheap); mu > 0 is the budgeted setting MTRouter studies.
+model_cost: {llama-3.2-3b: 3.0, llama-3.1-8b: 8.0, llama-3.1-70b: 70.0}
+mus: [0.0, 0.003, 0.01, 0.03]
+policies: [always_small, always_large, mtrouter_cold, always_translate, random_handoff, ours_base_rate, ours, oracle]
+out: kvroute/data/route

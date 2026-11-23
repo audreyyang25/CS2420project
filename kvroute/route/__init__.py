@@ -1,11 +1,10 @@
 """Owner C. Objective, policies, simulator, live runner.
 
-A policy maps (conversation state, turn) -> (tgt_model, condition). Holds the cost/quality
-objective, the fixed baselines (always-small, always-large, always-cold-escalate, oracle) and the
-quality-aware policy that consults predict/.
+  table.py      every recorded outcome, keyed (benchmark, conv, turn) -> (from, to, handoff)
+  latency.py    TTFT-hat per handoff from history / prefill tokens; prices resume at any gap
+  estimates.py  q-hat (per-turn cold quality per model) and l-hat (handoff loss, from Part B)
+  policies.py   ours, its ablation, and the baselines -- all share one model-choice objective
+  simulate.py   replays test conversations under every policy x lambda x mu (exhibit F4's data)
 
-The simulator replays labelled TurnRecords, so comparing policies costs no GPU time; the live
-runner then confirms the chosen policy end to end, emitting TurnRecords in the same schema.
-
-Not implemented yet.
+The live runner (C3) is not built yet. Simulation assumes path-independence; see table.py.
 """

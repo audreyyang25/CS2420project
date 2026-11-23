@@ -198,6 +198,7 @@ class LabelRunner:
         # passage about ..." for the required literal CANNOTANSWER), F1 0.16 against cold's 0.43.
         self.shared_prefix_resident = shared_prefix_resident
         self._prefix_kv: dict[tuple[int, ...], list] = {}
+        self.last_resident_ms = 0.0  # wall time of the last splice, excluded from TTFT by `_one`
         self.tr = translator
         self.rollout = rollout
         # the role that generates the assistant side of the history
@@ -483,8 +484,17 @@ class LabelRunner:
             )
         cache = self.tr.apply(src_cache, n_tokens=n_translate)
         translate_ms = float(self.tr.last_translate_ms or 0.0)
-        # resident shared prefix: a copy from a cache the target already holds, so not timed
+        # Resident shared prefix: a copy from a cache the target already holds, which a serving
+        # system would not make at all, so it is not part of this handoff's cost. It runs inside
+        # the caller's TTFT clock, so it is timed here and `_one` takes it back out (it was being
+        # charged: ~3 ms per record on the H200, plus the prefix's own prefill on first use).
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
         self.splice_shared_prefix(cache, conv, hist_ids, n_translate)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        self.last_resident_ms = (time.perf_counter() - t0) * 1e3
         tail = hist_ids[n_translate:] + prompt_ids
         logits, cache, prefill_ms = self._prefill(tgt, tail, cache=cache, past_len=n_translate)
         return (logits, cache, n_translate + len(tail), (translate_ms, prefill_ms), summary_tokens, len(tail))
@@ -767,6 +777,7 @@ class LabelRunner:
         for rep in range(self.timing_warmup + self.timing_repeats):
             del logits, cache  # free the previous repeat's cache before building the next
             start = make_start() if make_start is not None else None
+            self.last_resident_ms = 0.0  # set by build_target_cache when it splices a resident prefix
             if self.dev.type == "cuda":
                 torch.cuda.synchronize()
             t_start = time.perf_counter()
@@ -786,7 +797,7 @@ class LabelRunner:
             first = int(logits.argmax())  # the first response token exists here
             if self.dev.type == "cuda":
                 torch.cuda.synchronize()
-            wall_ms = (time.perf_counter() - t_start) * 1e3
+            wall_ms = (time.perf_counter() - t_start) * 1e3 - self.last_resident_ms
             if summary is not None:
                 wall_ms += summary[1]  # the summariser ran before the loop; it is part of TTFT
             if rep >= self.timing_warmup:
@@ -943,6 +954,11 @@ def main(argv=None) -> int:
 
     warmup, repeats = timing_from_config(cfg)
     log.info("[config] timing: %s", timing_note(warmup, repeats))
+    if warmup == 0 and torch.cuda.is_available():
+        # Every turn's handoff has a sequence length the process has never run, and some kernels
+        # pay a one-time cost per new shape (cuDNN SDPA builds an execution plan; ~35 ms on the
+        # H200, more than the whole warm prefill). A serving system does not pay that per request.
+        log.warning("[config] timing.warmup=0: every TTFT will include one-time per-shape costs")
 
     limit = 5 if args.dry_run else args.limit
     i, n = parse_shard(args.shard)

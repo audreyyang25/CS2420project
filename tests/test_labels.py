@@ -1202,6 +1202,35 @@ def test_handoff_is_run_warmup_plus_repeats_times_and_summarised_once(runner_and
     assert recs["text"].ttft_ms >= recs["text"].translate_ms > 0
 
 
+@needs_torch
+def test_resident_prefix_splice_is_not_charged_to_ttft(runner_and_conv, monkeypatch):
+    """The resident shared prefix is a copy a serving system would never make, so it must not
+    reach TTFT -- and excluding it must not change a single quality field."""
+    import time
+
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_shared_prefix()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "the cat"}]
+    conds = ["cold", "translated", "hybrid_4"]
+    plain = {
+        r.condition: r for r in runner.run_turn(conv, 1, history, conds, no_scorer, 0, "abc", set(conds))
+    }
+
+    real_splice = runner.splice_shared_prefix
+    monkeypatch.setattr(
+        runner, "splice_shared_prefix", lambda *a, **k: (time.sleep(0.3), real_splice(*a, **k))[1]
+    )
+    slow = {r.condition: r for r in runner.run_turn(conv, 1, history, conds, no_scorer, 0, "abc", set(conds))}
+    for cond in ("translated", "hybrid_4"):
+        assert slow[cond].ttft_ms < 300, f"{cond}: the splice was charged to TTFT"
+        assert slow[cond].ttft_ms >= slow[cond].prefill_ms + slow[cond].translate_ms
+        for field in QUALITY_FIELDS:
+            assert getattr(slow[cond], field) == getattr(plain[cond], field), (cond, field)
+
+
 def test_timing_from_config():
     from kvroute.labels.run import timing_from_config, timing_note
 

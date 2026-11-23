@@ -3,6 +3,25 @@
 Shared context for Claude Code. Four-person team writing a paper. Read this before touching
 anything under `kvroute/`.
 
+## Status (2026-11-23)
+
+- **Running:** Katherine's Runpod H200 pass. Tonight: the 3B → 8B fit plus labels on 3 test
+  conversations per benchmark, for the status slides. Next: 3B ↔ 8B on train, test and dev, then
+  Part B; then the 8B ↔ 70B pairs. The commands are in *What to run next* below.
+- **Built, waiting on those labels:**
+  - Part B, the safety predictor (`predict/`);
+  - the router and simulator (`route/`);
+  - the F1 handoff figure and the F4 frontier figure (`figures/`).
+
+  All of them are tested on synthetic records. The router needs **both directions** on train and test.
+- **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
+  `always_large` is nearly unbeatable. See *Router and simulator*.
+- **Not started:**
+  - the leak-free probe (target prefilled on the last P tokens);
+  - the live router (`route/live.py`);
+  - the scienceworld / tau2 adapters;
+  - the paper draft.
+
 ## Project
 
 At each turn of a conversation a **router** chooses a **target model** and a **handoff**:

@@ -37,6 +37,15 @@ At each turn of a conversation a **router** chooses a **target model** and a **h
 | `text` | a summary of the history, written by the source model, cold-prefilled |
 | `hybrid_N` | translate the prefix, cold-prefill the last `N` tokens |
 | `resume_N` | switch to a model that served an **earlier** turn: it still holds a valid cache prefix, so only the `N`-token gap since then is prefilled |
+| `nohist` | **the quality floor**, not a handoff: the system message and this turn's user message only, no earlier turns. On CoQA/QuAC the passage is in the system message, so this is "passage + question" |
+
+`nohist` (added 2026-11-27) brackets quality from below, as `cold` does from above, so a handoff is
+reported as the **share of the `nohist` → `cold` gap it closes**, on F1, ΔNLL of the gold and KL.
+It is in `schema.REFERENCE_CONDITIONS`: labelled on the `src` rollout (it ignores the history, so it
+would be identical on `tgt`), never offered to the router (`route/table.py` skips it) and never fitted
+by `predict/`. It is **not** zeroed KV: a zero key still takes softmax mass, so a zeroed cache
+dilutes the real context instead of removing it. Records made before it have no `nohist` row; a
+rerun on an existing file adds it, at the cost of re-rolling each turn and recomputing its `cold`.
 
 The research question is **quality-aware** routing: predicting *per turn*, before committing,
 whether a cheap handoff will hold quality. `cold` and `warm` bracket the problem — `cold` bounds
@@ -201,7 +210,7 @@ validates — do not hand-build these dicts.
 
 Field notes:
 
-- `condition` — `warm` | `cold` | `translated` | `text` | `hybrid_N`. `N` lives in the string
+- `condition` — `warm` | `cold` | `translated` | `text` | `nohist` | `hybrid_N` | `resume_N`. `N` lives in the string
   (`hybrid_64`) and is read back via the `.hybrid_n` property. `.is_translating` is true for
   `translated` and every `hybrid_N`.
 - `src_model` / `tgt_model` — **slugs**, not HF ids; the mapping is `schema.MODEL_SLUGS`. An
@@ -256,7 +265,7 @@ Rules the model enforces (see `tests/test_schema.py`, which is the executable fo
 - unknown fields are rejected — a typo fails loudly instead of vanishing
 - `warm` and every `resume_N` require `src_model == tgt_model` — the target continues from its
   **own** cache (`reuses_own_cache`)
-- `warm`, `resume_N` and `cold` run no translator (`translate_ms == 0`, `translator is None`)
+- `warm`, `resume_N`, `cold` and `nohist` run no translator (`translate_ms == 0`, `translator is None`)
 - translating conditions require both a `src_model` and a `translator`, and `src_model != tgt_model`
   (translating a cache into its own model is the identity — that is `warm`)
 - `cold` is the reference, so its own `kl_cold_vs_cond` must be `0.0` or `None`, and so must its
@@ -351,7 +360,7 @@ variance) with handoff loss (which it can).
 
 | rollout | conditions | why |
 |---|---|---|
-| `src` | cold, translated, text, hybrid_N | the target has nothing cached, so it must be handed the history |
+| `src` | cold, translated, text, hybrid_N, nohist | the target has nothing cached, so it must be handed the history (`nohist`: the floor, which drops it) |
 | `tgt` | cold, **warm**, **resume_N** | the target generated its own history, so it has a cache to reuse; translating from it into itself is the identity |
 
 Run `--rollout src` and `--rollout tgt`; they write separate files

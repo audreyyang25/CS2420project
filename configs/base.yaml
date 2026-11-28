@@ -20,7 +20,7 @@ benchmarks: [scienceworld, coqa, quac, tau2]
 # SOURCE model, so the target never already holds it. labels/run.py drops it and says so.
 # resume_N needs the tgt rollout (the target must hold a cache of its own); hybrid_N needs the
 # src rollout. labels/run.py keeps only what each trajectory defines.
-conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024, nohist]
 
 # Quality label (labels/safety.py). "Safe" means the handoff did not cost us the turn, judged by
 # degradation against the SAME-TURN cold reference -- never by an absolute score, which is not

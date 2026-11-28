@@ -64,12 +64,12 @@ def test_unknown_field_is_rejected():
 # ------------------------------------------------------------------------------------ conditions
 
 
-@pytest.mark.parametrize("cond", ["warm", "cold", "translated", "text", "hybrid_1", "hybrid_64"])
+@pytest.mark.parametrize("cond", ["warm", "cold", "translated", "text", "nohist", "hybrid_1", "hybrid_64"])
 def test_valid_conditions(cond):
     over = {"condition": cond, "translator": "ridge_k8" if "hybrid" in cond else None}
     if cond == "warm":
         over |= {"src_model": "llama-3.1-8b", "prefill_ms": 0.0, "translate_ms": 0.0}
-    if cond == "cold":
+    if cond in ("cold", "nohist"):
         over |= {"kl_cold_vs_cond": 0.0, "translate_ms": 0.0}
     if cond == "translated":
         over |= {"translator": "ridge_k8"}
@@ -98,6 +98,27 @@ def test_translating_condition_needs_a_translator():
 def test_non_translating_condition_rejects_a_translator():
     with pytest.raises(ValidationError, match="only meaningful for a translating condition"):
         rec(condition="text", translator="ridge_k8", translate_ms=12.0)
+
+
+def test_nohist_runs_no_translator():
+    """The floor hands nothing over: no translator, and no translate time."""
+    with pytest.raises(ValidationError, match="runs no translator"):
+        rec(condition="nohist", translator=None, translate_ms=3.0)
+    with pytest.raises(ValidationError, match="only meaningful for a translating condition"):
+        rec(condition="nohist", translator="ridge_k8", translate_ms=0.0)
+
+
+def test_nohist_is_a_reference_not_a_route_option():
+    from kvroute.schema import BASE_CONDITIONS, REFERENCE_CONDITIONS
+
+    assert "nohist" in BASE_CONDITIONS and "nohist" in REFERENCE_CONDITIONS
+    r = rec(condition="nohist", translator=None, translate_ms=0.0)
+    assert r.condition_kind == "nohist" and not r.is_translating and not r.reuses_own_cache
+
+
+def test_nohist_is_not_allowed_at_turn_0():
+    with pytest.raises(ValidationError, match="no history to hand off"):
+        rec(condition="nohist", translator=None, translate_ms=0.0, turn_idx=0, history_tokens=0)
 
 
 def test_warm_requires_same_model_on_both_sides():

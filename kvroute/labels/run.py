@@ -11,6 +11,10 @@ the same user message under each condition:
     hybrid_N    the first H-N positions are translated, the last N tokens of the history are
                 cold-prefilled with the prompt.
     text        the source writes a summary; the target cold-prefills [summary, prompt].
+    nohist      the quality floor: the target cold-prefills the system message and this turn's
+                user message, with none of the earlier turns. Not a handoff the router picks; it
+                says how much the history is worth, so a handoff can be scored as the share of
+                the nohist -> cold gap it closes.
 
 Per record: `ttft_ms` is the wall time from "the user's turn arrives" to "the first response token
 exists", so it includes translation or summarisation, the prefill, and the first decode step.
@@ -98,7 +102,9 @@ ROLLOUT_CONDITIONS = {
     #        summary handoff belongs here; `cold` is kept to measure the same turn on this
     #        trajectory, which is what bounds the simulator's path-dependence.
     #   resume_N lives on the tgt rollout: it needs the target to hold a cache of its own.
-    "src": ("cold", "translated", "text"),  # plus any hybrid_N
+    #   nohist ignores the history, so it is the same on either trajectory; it lives on src, beside
+    #        the handoffs it is the floor for, and is not run twice.
+    "src": ("cold", "translated", "text", "nohist"),  # plus any hybrid_N
     "tgt": ("warm", "cold"),  # plus any resume_N
 }
 
@@ -451,6 +457,13 @@ class LabelRunner:
                 summary_tokens,
                 H + len(prompt_ids),
             )
+
+        if condition == "nohist":
+            # The floor: exactly what turn 0 looks like, but at this turn -- system message plus
+            # this user message, no earlier turns. Cold-prefilled; nothing is handed over.
+            ids = self.chat_ids(conv.prompt_messages(turn_idx, []), add_generation_prompt=True)
+            logits, cache, prefill_ms = self._prefill(tgt, ids)
+            return (logits, cache, len(ids), (translate_ms, prefill_ms), summary_tokens, len(ids))
 
         if condition == "text":
             summary_text, translate_ms = summary if summary is not None else self.timed_summary(conv, history)
@@ -848,13 +861,13 @@ class LabelRunner:
             ttft_ms=ttft_ms,
             prefill_ms=prefill_ms,
             prefill_tokens=prefill_tokens,
-            translate_ms=0.0 if cond in ("cold", "warm") else translate_ms,
+            translate_ms=0.0 if cond in ("cold", "warm", "nohist") else translate_ms,
             output=text,
             task_score=score,
             kl_cold_vs_cond=kl,
             nll_ref=None,
             nll_gold=nll_gold,
-            probe=dict(probe_feats or {}),
+            probe={} if cond == "nohist" else dict(probe_feats or {}),
             features={
                 "history_tokens": float(H),
                 "turn_idx": float(turn_idx),
@@ -907,7 +920,7 @@ def main(argv=None) -> int:
         choices=("src", "tgt"),
         default="src",
         help="which model generates the history. src = escalation trajectory "
-        "(cold/translated/text/hybrid_N). tgt = the target's own trajectory, "
+        "(cold/translated/text/hybrid_N/nohist). tgt = the target's own trajectory, "
         "which is the only place `warm` and the always-large baseline exist. "
         "Run both: the same turn's cold record on each bounds path-dependence.",
     )

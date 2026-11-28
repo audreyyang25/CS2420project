@@ -332,6 +332,28 @@ def test_run_turn_produces_a_valid_record_per_condition(runner_and_conv):
 
 
 @needs_torch
+def test_nohist_is_the_turn_prompt_without_the_history(runner_and_conv):
+    """The floor prefills system + this user turn only, so it cannot depend on the history, and it
+    must be exactly what `cold` would see with an empty history."""
+    runner, conv, scorer = runner_and_conv
+    conds = ["cold", "nohist"]
+    h1 = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    h2 = [conv.user_turns[0], {"role": "assistant", "content": "a much longer, quite different answer"}]
+    a = {r.condition: r for r in runner.run_turn(conv, 1, h1, conds, scorer, 0, "abc", want=set(conds))}
+    b = {r.condition: r for r in runner.run_turn(conv, 1, h2, conds, scorer, 0, "abc", want=set(conds))}
+
+    floor_ids = runner.chat_ids(conv.prompt_messages(1, []), add_generation_prompt=True)
+    for got in (a, b):
+        r = got["nohist"]
+        assert r.prefill_tokens == len(floor_ids), "system + this turn's message, nothing else"
+        assert r.prefill_tokens < got["cold"].prefill_tokens
+        assert r.history_tokens == got["cold"].history_tokens, "history_tokens says what was dropped"
+        assert r.translator is None and r.translate_ms == 0.0 and r.probe == {}
+        assert r.kl_cold_vs_cond is not None and r.kl_cold_vs_cond >= 0
+    assert a["nohist"].output == b["nohist"].output, "the floor must not see the history"
+
+
+@needs_torch
 def test_probes_are_recorded_for_translating_conditions(runner_and_conv):
     runner, conv, scorer = runner_and_conv
     history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
@@ -382,11 +404,11 @@ def test_non_prefix_stable_template_is_rejected(runner_and_conv):
 def test_conditions_for_rollout():
     from kvroute.labels.run import conditions_for_rollout
 
-    asked = ["warm", "cold", "translated", "text", "hybrid_64", "hybrid_256"]
+    asked = ["warm", "cold", "translated", "text", "hybrid_64", "hybrid_256", "nohist"]
     src = conditions_for_rollout(asked, "src")
     assert src[0] == "cold", "cold is always first: it is the reference"
     assert "warm" not in src, "the target never held a source-generated history"
-    assert {"translated", "text", "hybrid_64", "hybrid_256"} <= set(src)
+    assert {"translated", "text", "hybrid_64", "hybrid_256", "nohist"} <= set(src)
 
     tgt = conditions_for_rollout(asked, "tgt")
     assert set(tgt) == {"cold", "warm"}, "translating from the target into itself is the identity"

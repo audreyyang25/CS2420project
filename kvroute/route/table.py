@@ -7,6 +7,9 @@ Records come from both rollouts of every labelled pair:
   src rollout of pair a -> b   (a, b, cold | translated | text | hybrid_N): a held the history, b answers
   tgt rollout of pair a -> b   (b, b, warm | resume_N | cold): b answers from its own trajectory
 
+The `nohist` floor (schema.REFERENCE_CONDITIONS) is skipped: it is a reference for reporting, not
+an option a policy may pick.
+
 so a turn of a conversation labelled in both directions (3b -> 8b and 8b -> 3b) carries every way
 either model can answer it, from either model.
 
@@ -24,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kvroute.provenance import read_jsonl
+from kvroute.schema import REFERENCE_CONDITIONS
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,8 @@ def load_cells(paths: list[str]) -> dict[Key, dict[Option, Outcome]]:
         for r in read_jsonl(p):
             if r.turn_idx == 0 or r.rollout == "live":
                 continue  # live records sit on a routed trajectory, not on a labelled one
+            if r.condition in REFERENCE_CONDITIONS:
+                continue  # the nohist floor is a reference for reporting, not a routing option
             frm = r.tgt_model if r.rollout == "tgt" else r.src_model
             cells[(r.benchmark, r.conv_id, r.turn_idx)][(frm, r.tgt_model, r.condition)] = Outcome(
                 score=r.task_score,

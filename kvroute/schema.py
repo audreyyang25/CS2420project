@@ -25,13 +25,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 # ------------------------------------------------------------------------------------ conditions
 
-CONDITION_RE = re.compile(r"^(?:warm|cold|translated|text|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*))$")
+CONDITION_RE = re.compile(
+    r"^(?:warm|cold|translated|text|nohist|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*))$"
+)
 """Allowed values of `TurnRecord.condition`, the handoff used to give the target model the history.
 
 warm        target already holds the history in its own KV cache (no transfer, no prefill)
 cold        target re-prefills the full history from tokens -- the quality reference
 translated  source KV cache mapped into the target's by the ridge translator
 text        source model summarises the history; target cold-prefills the summary
+nohist      the quality FLOOR: the target gets the system message and this turn's user message
+            only, none of the earlier turns. Not a handoff the router chooses -- it is the
+            reference that says how much the history is worth at this turn, so a handoff's
+            quality can be reported as the share of the nohist -> cold gap it closes. On CoQA /
+            QuAC the passage sits in the system message, so this is "passage + question".
 hybrid_N    translate the prefix, cold-prefill the last N tokens (e.g. "hybrid_64")
 resume_N    switch to a model that served an EARLIER turn, so it still holds a valid cache prefix
             and only the N-token gap since then is cold-prefilled (e.g. "resume_256")
@@ -45,9 +52,12 @@ that cache is still resident, which is a serving-system assumption, not a model 
 `warm` is the N = 0 case of it.
 """
 
-BASE_CONDITIONS = ("warm", "cold", "translated", "text")
+BASE_CONDITIONS = ("warm", "cold", "translated", "text", "nohist")
 TRANSLATING_CONDITIONS = ("translated",)  # plus every hybrid_N; see `TurnRecord.is_translating`
 SAME_MODEL_CONDITIONS = ("warm",)  # plus every resume_N: the target reuses its OWN cache
+REFERENCE_CONDITIONS = ("nohist",)
+"""Labelled for comparison only, never offered to the router: route/table.py skips them, and
+predict/ never fits them (its LOSSY_KINDS do not list them)."""
 
 # ---------------------------------------------------------------------------------------- models
 
@@ -83,7 +93,8 @@ Rollout = Literal["src", "tgt", "live"]
 """Which model generated the assistant turns of the history this record's turn sits on.
 
 src   the source model rolled the conversation forward and the target takes over at this turn.
-      This is the escalation trajectory: cold / translated / text / hybrid_N live here.
+      This is the escalation trajectory: cold / translated / text / hybrid_N live here,
+      and so does the nohist floor.
 tgt   the target generated its own history. The only trajectory on which `warm` can exist, and
       the one the always-large baseline needs. Comparing `cold` at the same turn across the two
       rollouts is how the path-dependence of the simulator gets bounded.
@@ -152,7 +163,7 @@ class TurnRecord(BaseModel):
         description="slug of the model holding the incoming KV cache; None at turn 0 cold start",
     )
     tgt_model: str = Field(description="slug of the model that serves this turn")
-    condition: str = Field(description="warm | cold | translated | text | hybrid_N")
+    condition: str = Field(description="warm | cold | translated | text | nohist | hybrid_N | resume_N")
     translator: str | None = Field(
         default=None,
         description="translator id, e.g. 'ridge_k8'; set iff the condition translates",
@@ -248,7 +259,7 @@ class TurnRecord(BaseModel):
 
     @property
     def condition_kind(self) -> str:
-        """'warm' | 'cold' | 'translated' | 'text' | 'hybrid' | 'resume'."""
+        """'warm' | 'cold' | 'translated' | 'text' | 'nohist' | 'hybrid' | 'resume'."""
         m = CONDITION_RE.match(self.condition)
         return m.group("kind") if m and m.group("kind") else self.condition
 
@@ -299,7 +310,7 @@ class TurnRecord(BaseModel):
     def _check_condition(cls, v: str) -> str:
         if not CONDITION_RE.match(v):
             raise ValueError(
-                f"condition must be one of {BASE_CONDITIONS} or 'hybrid_N' with N >= 1, got {v!r}"
+                f"condition must be one of {BASE_CONDITIONS}, 'hybrid_N' or 'resume_N' with N >= 1, got {v!r}"
             )
         return v
 
@@ -330,7 +341,7 @@ class TurnRecord(BaseModel):
                 f"condition={self.condition!r} translates a cache from {self.src_model!r} into "
                 f"itself, which is the identity: a translating condition needs two different models"
             )
-        if (self.reuses_own_cache or self.condition == "cold") and self.translate_ms != 0.0:
+        if (self.reuses_own_cache or self.condition in ("cold", "nohist")) and self.translate_ms != 0.0:
             raise ValueError(f"condition={self.condition!r} runs no translator: translate_ms must be 0")
         return self
 

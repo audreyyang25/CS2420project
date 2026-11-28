@@ -50,6 +50,7 @@ LABELS = {
     "warm": "warm (same model)",
     "resume_256": "resume, 256-token gap",
     "resume_1024": "resume, 1024-token gap",
+    "nohist": "no history (quality floor)",  # not in ORDER: drawn in gray, as a reference
 }
 TGT_ONLY = {"warm"}
 INK, MUTED, GRID, OTHER = "#0b0b0b", "#52514e", "#e4e3df", "#8a8984"

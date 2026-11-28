@@ -15,7 +15,7 @@ defaults: base
 benchmarks: [coqa, quac]
 pair: primary_down
 translator_ckpt: kvroute/data/translators/primary_down_ridge_k8
-conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024]
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024, nohist]
 kl_tokens: 64
 gold_tokens: 128           # gold answer tokens scored for nll_gold (end-of-turn included)
 shared_prefix_resident: true  # benchmark's shared system-prompt prefix: target's own exact KV, never translated

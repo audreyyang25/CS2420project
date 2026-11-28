@@ -426,3 +426,17 @@ def test_mtrouter_policy_without_a_checkpoint_fails_loudly(cfg):
     cfg["policies"] = [*cfg["policies"], "mtrouter"]
     with pytest.raises(SystemExit, match=r"kvroute\.route\.mtrouter"):
         run(cfg)
+
+
+def test_nohist_floor_is_never_a_routing_option(tmp_path):
+    """The floor is labelled for reporting; a policy must never be offered it."""
+    from kvroute.provenance import JsonlWriter, run_meta
+    from kvroute.route.table import load_cells
+
+    path = tmp_path / "labels_x.src.jsonl"
+    with JsonlWriter(path, run_meta("x.yaml", "0" * 64, 0)) as w:
+        w.write(_rec(0, 1, S, L, "cold", 0.9, 50.0, "src", 300))
+        w.write(_rec(0, 1, S, L, "nohist", 0.95, 10.0, "src", 50))
+    cells = load_cells([str(path)])
+    opts = {o[2] for cell in cells.values() for o in cell}
+    assert opts == {"cold"}, opts

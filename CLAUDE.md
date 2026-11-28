@@ -754,7 +754,17 @@ export HF_HOME=/workspace/hf HF_HUB_OFFLINE=1
 PAIRS=... bash runpod_queue.sh                # inside tmux
 ```
 
-- The queue runs the CPU test suite first: the pod gets transformers 5, the Mac 4.x.
+- The queue runs the CPU test suite first: the pod gets transformers 5, the Mac 4.x. To reproduce a pod
+  failure on the Mac, use a native arm64 Python (`/opt/homebrew/bin/python3.12`): the x86 miniconda tops
+  out at torch 2.2.2, which transformers 5 refuses. transformers 5.2x renamed `run_compressed` to
+  `dequantize` (inverted); `translate.pair.quant_kwargs` passes whichever the installed version takes.
+- **The queue stops its own pod when it exits**, finished or failed (`STOP_POD`, default 1 when
+  `RUNPOD_POD_ID` is set): the GPU is released and `/workspace` is kept, so a rerun resumes. Added
+  2026-11-28, after `cpu_tests` failed 3 minutes in and the pod sat idle at the H200 rate for 8 hours.
+  The in-pod stop has not run on a real pod yet; check the queue log's last line.
+- **The repo is private**, and GitHub takes no account password for git. Without a token on the pod,
+  send the code as a bundle: `git bundle create CS2420project.bundle HEAD main` and
+  `runpodctl send` it, then `runpodctl receive <code>` and `git clone CS2420project.bundle` on the pod.
 - **Terminate** a pod when done, don't just stop it. A stopped pod's disk keeps billing (once $21 of
   idle disk against $11 of real work).
 - **Records already on disk are skipped.** The 3B ↔ 8B records made earlier on a shared GPU (see

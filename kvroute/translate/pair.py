@@ -156,14 +156,30 @@ def quant_kwargs(config) -> dict:
     registers a hook that decompresses every layer to bf16 on the first forward -- ~140 GB, which OOMs
     an H200 (2026-11-23, `rq_secondary_load.log`: `ct_decompress_hook` -> `decompress_model`).
     `run_compressed=True` keeps the weights in FP8. Any other checkpoint gets no extra kwargs.
+
+    Newer transformers (5.2x) deprecate `run_compressed` for `dequantize` and drop the attribute:
+    `run_compressed=True` still maps to `dequantize=False`, but passing the old name warns and a
+    check that reads `.run_compressed` breaks (it failed the pod's CPU suite, 2026-11-28). So pass
+    whichever this version's constructor takes; `is_kept_compressed` reads either back.
     """
     qc = getattr(config, "quantization_config", None)
     method = qc.get("quant_method") if isinstance(qc, Mapping) else getattr(qc, "quant_method", None)
     if method != "compressed-tensors":
         return {}
+    import inspect
+
     from transformers import CompressedTensorsConfig
 
-    return {"quantization_config": CompressedTensorsConfig(run_compressed=True)}
+    params = inspect.signature(CompressedTensorsConfig.__init__).parameters
+    kw = {"dequantize": False} if "dequantize" in params else {"run_compressed": True}
+    return {"quantization_config": CompressedTensorsConfig(**kw)}
+
+
+def is_kept_compressed(qconfig) -> bool:
+    """True when a CompressedTensorsConfig keeps FP8 weights compressed, under either API."""
+    if hasattr(qconfig, "dequantize"):
+        return qconfig.dequantize is False
+    return getattr(qconfig, "run_compressed", None) is True
 
 
 class ModelPair:

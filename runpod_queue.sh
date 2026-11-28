@@ -20,6 +20,10 @@
 #   LIMIT    conversations per benchmark/split   default 20
 #   OFFLOAD  1 = --translator-offload            default 0. Exact, but it adds a host->GPU copy to
 #            translate_ms, so set it ONLY if a pair OOMs, and say so wherever its timings appear.
+#   STOP_POD 1 = stop this pod when the queue exits, finished or failed   default 1 on Runpod.
+#            Stopping releases the GPU and keeps /workspace (records, translators, models), so a
+#            rerun resumes. 2026-11-28: cpu_tests failed 3 minutes in and the pod then sat idle at
+#            the H200 rate for 8 hours, until the prepaid balance ran out. STOP_POD=0 to keep it up.
 #
 # RESUMABLE: a fitted translator is not refitted, and labels skip records already on disk, so
 # rerun the same command after a crash or a pod restart. Records already on disk are SKIPPED, so
@@ -35,6 +39,7 @@ PAIRS="${PAIRS:-secondary secondary_down primary primary_down}"
 SPLITS="${SPLITS:-test dev}"
 LIMIT="${LIMIT:-20}"
 OFFLOAD="${OFFLOAD:-0}"
+STOP_POD="${STOP_POD:-$([[ -n "${RUNPOD_POD_ID:-}" ]] && echo 1 || echo 0)}"
 CALIB=kvroute/data/calib/ultrachat_train_sft_chat.jsonl
 export HF_HUB_OFFLINE=1
 EXTRA=()
@@ -51,6 +56,20 @@ step() {
     return "$rc"
   fi
 }
+
+stop_pod() {  # on any exit: the queue is unattended overnight, and an idle GPU still bills
+  [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" ]] || return 0
+  echo "[rq] $(date '+%F %T')  stopping pod $RUNPOD_POD_ID (STOP_POD=1; /workspace is kept)"
+  sync
+  runpodctl pod stop "$RUNPOD_POD_ID" 2>/dev/null ||        # runpodctl v3
+    runpodctl stop pod "$RUNPOD_POD_ID" 2>/dev/null ||      # runpodctl v1
+    { [[ -n "${RUNPOD_API_KEY:-}" ]] &&
+      curl -fsS -X POST "https://api.runpod.io/v2/pods/$RUNPOD_POD_ID/action" \
+        -H "Authorization: Bearer $RUNPOD_API_KEY" -H 'Content-Type: application/json' \
+        -d '{"action":"stop"}' >/dev/null; } ||
+    echo "[rq] WARNING: could not stop the pod -- it is still billing; stop it from the console"
+}
+trap stop_pod EXIT
 
 labels_config() {  # the primary pair's all-benchmark config waits for adapters; use its convqa twin
   if [[ $1 == primary ]]; then echo labels_primary_convqa; else echo "labels_$1"; fi
@@ -78,7 +97,7 @@ label() {  # pair split rollout
     --limit "$LIMIT" ${EXTRA[@]+"${EXTRA[@]}"}
 }
 
-echo "[rq] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) PAIRS='$PAIRS' SPLITS='$SPLITS' LIMIT=$LIMIT OFFLOAD=$OFFLOAD"
+echo "[rq] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) PAIRS='$PAIRS' SPLITS='$SPLITS' LIMIT=$LIMIT OFFLOAD=$OFFLOAD STOP_POD=$STOP_POD"
 [[ -n "$(git status --porcelain --untracked-files=no)" ]] &&
   echo "[rq] WARNING: working tree is dirty; every record will say git_dirty: true"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader

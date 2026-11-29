@@ -1,14 +1,23 @@
-"""ConvFinQA adapter and scorer, on a tiny fixture in the original release's JSON shape."""
+"""ConvFinQA adapter and scorer, on a tiny fixture in the original release's JSON shape.
+
+The scorer is the part most likely to decide a gap measurement by accident: a 1% relative tolerance
+credited arithmetic slips ("25487" for 25587) and read a 3B -> 8B gap about 3 points too high
+(2026-11-29). The forms a model plausibly writes are pinned here, and so are the near misses that
+must still fail.
+"""
 
 import json
 
 import pytest
 
+from kvroute.bench.base import Conversation
 from kvroute.bench.convfinqa import (
     INSTRUCTION,
     _format_gold,
     answer_correct,
     convfinqa_adapter,
+    convfinqa_scorer,
+    parse_answer,
     parse_numbers,
     render_report,
 )
@@ -102,26 +111,102 @@ def test_parse_numbers_handles_finance_formatting():
     assert parse_numbers("no digits here") == []
 
 
+PCT_Q = "what percentage change does this represent?"
+
+
 @pytest.mark.parametrize(
-    ("output", "gold", "ok"),
+    ("output", "gold", "question", "ok"),
     [
-        ("0.14", 0.14136, True),  # rounded
-        ("14.1%", 0.14136, True),  # percentage written as a percentage
-        ("14.1", 0.14136, True),  # ... or without the sign
-        ("The difference is 25,587.", 25587.0, True),  # the last number in the reply
-        ("In 2009 it was 206588", 206588.0, True),
-        ("(8.94)", -8.94, True),
-        ("No, it did not.", "no", True),
-        ("0.021", 0.0211, True),
-        ("0.025", 0.0211, False),  # 2.5% is not 2.1%: no absolute floor that would accept it
-        ("0.1", 0.14136, False),
-        ("2009", 206588.0, False),
-        ("unknown", 5.0, False),
-        ("yes", "no", False),
+        ("0.14", 0.14136, "", True),  # rounded, to the two decimals it shows
+        ("14.1%", 0.14136, "", True),  # percentage written as a percentage
+        ("14.1", 0.14136, PCT_Q, True),  # ... or without the sign, when a percentage is asked for
+        ("14.1", 0.14136, "what is the ratio?", False),  # ... but not otherwise
+        ("The difference is 25,587.", 25587.0, "", True),  # the last number in the reply
+        ("In 2009 it was 206588", 206588.0, "", True),
+        ("(8.94)", -8.94, "", True),  # accounting negative
+        ("No, it did not.", "no", "", True),
+        ("0.021", 0.0211, "", True),
+        ("0.025", 0.0211, "", False),  # 2.5% is not 2.1%
+        ("0.1", 0.14136, "", False),  # one significant figure is not an answer to that precision
+        ("2009", 206588.0, "", False),
+        ("unknown", 5.0, "", False),
+        ("yes", "no", "", False),
     ],
 )
-def test_answer_correct(output, gold, ok):
-    assert answer_correct(output, gold) is ok
+def test_answer_correct(output, gold, question, ok):
+    assert answer_correct(output, gold, question) is ok
+
+
+def test_an_arithmetic_slip_on_a_large_number_is_wrong():
+    """The 1% tolerance's failure, found on a pod run (2026-11-29): the 3B's 25487 for
+    206588 - 181001 = 25587 scored correct, 0.4% off. Slips are what the benchmark measures."""
+    assert not answer_correct("25487", 25587.0)
+    assert not answer_correct("25600", 25587.0), "an approximation is not the answer"
+    assert answer_correct("25587.00", 25587.0)
+
+
+def test_a_shifted_decimal_is_not_rescued():
+    """x100 / 100 readings apply where a percentage is in play, never to a bare large number."""
+    assert not answer_correct("255.87", 25587.0, "what is the difference?")
+    assert not answer_correct("2558700", 25587.0, "what is the difference?")
+
+
+def test_a_reply_more_precise_than_the_gold_matches_it():
+    """Golds are stored to 5 decimals: 0.14136 for 25587 / 181001 = 0.1413638..."""
+    assert answer_correct("0.1413638", 0.14136)
+    assert answer_correct("14.13638%", 0.14136)
+    assert not answer_correct("0.1414638", 0.14136)
+
+
+def test_digits_inside_words_are_not_numbers():
+    assert parse_numbers("see page_28 and Q4") == []
+    assert parse_answer("2008-2009 rose to 25587").value == 25587.0, "a range is not a minus sign"
+
+
+def test_an_answer_marker_wins_over_the_last_number():
+    assert parse_answer("Answer: 25587 (in thousands of 2009 dollars)").value == 25587.0
+
+
+# Every cold reply of the first pod smoke run (2026-11-29, 3B, number-only prompt), judged by hand.
+SMOKE_REPLIES = [
+    ("181001", 181001.0, "what about in 2008?", True),
+    ("25487", 25587.0, "what is the difference?", False),
+    ("14.1%", 0.14136, PCT_Q, True),
+    ("9244.9", 9244.9, "what was the total in 2008?", True),
+    ("-177.3", 117.3, "what was the change?", False),
+    ("-1.3%", 0.01269, PCT_Q, False),
+    ("-26.1%", -0.2405, "what is this fluctuation as a percentage?", False),
+    ("2.1%", 0.0211, "what percentage does this represent?", True),
+    ("-7.51 / 100 = -0.0751", -0.0894, "how much does this represent in relation to 2004?", False),
+    ("-24.05 / 100 = -24.05%", -0.2405, "what is this fluctuation as a percentage of the price?", True),
+    ("2.11 / 100 = 2.11%", 0.0211, "what percentage does this represent?", True),
+    ("10266501", 8453601.0, "and in 2009?", False),
+    ("(5923147 / 8453591) * 100 = 70.1%", 0.70067, "what percentage does this represent?", True),
+]
+
+
+@pytest.mark.parametrize(("reply", "gold", "question", "ok"), SMOKE_REPLIES)
+def test_smoke_run_replies_score_as_judged_by_hand(reply, gold, question, ok):
+    assert answer_correct(reply, gold, question) is ok
+
+
+def test_scorer_uses_the_turns_question_and_reports_format_failures():
+    c = Conversation(
+        "c", "convfinqa", "t", ["what is the difference?", PCT_Q], meta={"answers": [25587.0, 0.14136]}
+    )
+    assert convfinqa_scorer(c, 1, "14.1") == 1.0, "the turn's question asks for a percentage"
+    assert convfinqa_scorer(c, 0, "25487") == 0.0
+    assert not convfinqa_scorer.found_answer(c, 0, "I cannot tell")
+    assert convfinqa_scorer.found_answer(c, 0, "25487")
+
+
+def test_turn_kinds_come_from_the_gold_program(tmp_path):
+    raw = _raw("Single_K/1", ["a?", "b?"], [1.0, 2.0])
+    raw["annotation"]["turn_program"] = ["206588", "subtract(206588, 181001)"]
+    (tmp_path / "train.json").write_text(json.dumps([raw]))
+    (tmp_path / "dev.json").write_text("[]")
+    c = convfinqa_adapter(root=tmp_path).conversations[0]
+    assert c.meta["turn_kinds"] == ["lookup", "arithmetic"]
 
 
 def test_an_unscored_turn_is_none_not_zero(root):

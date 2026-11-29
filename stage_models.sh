@@ -20,6 +20,7 @@ MODELS=(
   meta-llama/Llama-3.1-8B-Instruct
 )
 # STAGE_70B=0 skips the ~71 GB 70B: for a pod or machine that only runs the 3B/8B pairs.
+# (STAGE_CALIB=0, further down, skips the UltraChat calibration texts the same way.)
 [[ "${STAGE_70B:-1}" == 1 ]] && MODELS+=(RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8)
 for m in "${MODELS[@]}"; do
   echo "[stage] $m"
@@ -76,9 +77,16 @@ fi
 # --texts-jsonl. Chat format matters: the plain-text files this script wrote before 2026-11-17 left
 # the chat template's special tokens out of the fit, and the translator then wrote noise into every
 # one of them (see kvroute/translate/stage_calib.py).
+# STAGE_CALIB=0 skips them: only translator fits read them (a gap probe or a labels run with
+# translators already fitted needs none).
 CALIB=kvroute/data/calib/ultrachat_train_sft_chat.jsonl
 HELDOUT=kvroute/data/calib/ultrachat_test_sft_chat.jsonl
-python -m kvroute.translate.stage_calib
+if [[ "${STAGE_CALIB:-1}" == 1 ]]; then
+  python -m kvroute.translate.stage_calib
+else
+  echo "[stage] STAGE_CALIB=0: calibration texts skipped (only translator fits need them)"
+fi
 
-du -sh "$HF_HOME" "$CALIB" "$HELDOUT" "$BENCH_DIR"
+du -sh "$HF_HOME" "$BENCH_DIR"
+if [[ -f "$CALIB" ]]; then du -sh "$CALIB" "$HELDOUT"; fi
 echo "Staged. Compute nodes can now run with HF_HUB_OFFLINE=1."

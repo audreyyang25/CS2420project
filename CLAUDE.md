@@ -23,11 +23,21 @@ anything under `kvroute/`.
   All of them are tested on synthetic records. The router needs **both directions** on train and test.
 - **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
   `always_large` is nearly unbeatable. See *Router and simulator*.
+- **ConvFinQA, the harder 3B ↔ 8B benchmark (2026-11-29): two gap measurements that disagree.**
+  Audrey's gold-history probe (`gap_probe_convfinqa`, dev, 100 conversations) read **+11.0**,
+  but it was scored with the first scorer, which accepted any number within 1% of the gold and
+  any ×100 / ÷100 reading; that tolerance credited arithmetic slips ("25487" for 25587). Ben's
+  own-history test (8B's history, 60 train conversations, A40, strict scorer) read **+5.3**
+  [−0.6, 11.2] number-only and **+4.6** [−1.8, 10.6] with worked answers; with the old tolerance
+  the same test read +8.6. The scorer is now strict (`bench/convfinqa.py::answer_correct`), and
+  the probe's stored replies can be rescored with no GPU (`gap_probe --rescore`). **That rescoring
+  decides whether the full ConvFinQA labelling is worth running.** RESULTS.md has both.
+- **Planned with the full run: how much of the cache to recompute.** `hybrid_N` (translate the
+  history, recompute its last N tokens) swept over N, from `translated` to `cold`, gives quality
+  (accuracy, KL, ΔNLL of the gold) against TTFT, and needs no capability gap: every handoff is
+  judged against `cold` on its own target. Recomputing a chosen segment (the report's table, say)
+  instead of the tail needs a new condition in `labels/run.py`.
 - **Not started:**
-  - deciding the harder benchmark for 3B <-> 8B: the ConvFinQA adapter is written
-    (`bench/convfinqa.py`, split committed, staged by `stage_models.sh`), and its go/no-go is
-    `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa` (dev, CoQA alongside as the
-    reference). Not run yet. MathChat is the fallback;
   - the scienceworld / tau2 adapters;
   - the paper draft.
 
@@ -604,7 +614,8 @@ kvroute/
   translate/    A: pair.py (loading + compat checks), ridge.py (fit/apply/save/load),
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
-                   validate.py (exhibit T1)
+                   validate.py (exhibit T1), gap_probe.py (capability gap on gold history,
+                   vLLM; --rescore), gap.py (the same on a downgrade's own-history records)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)
@@ -798,6 +809,36 @@ PAIRS=... bash runpod_queue.sh                # inside tmux
   fit writes both models' fp16 K/V to disk (~450 KB per token for 8B + 70B), so 2M would be
   ~900 GB. Say so when comparing pairs.
 - The older `setup_pod.sh` (root, always-online, downloads inline) is legacy.
+
+#### Pods: code and venv on /root
+
+On a 2026-11-29 A40 pod, `/workspace` refused `chmod`: `git clone` there failed with `chmod on
+.git/config.lock failed: Operation not permitted` (Audrey saw a venv hang there the day before).
+So put the code and the venv on the container disk, which a stop wipes (rebuilt in minutes), and
+keep only models and outputs on `/workspace`, through links. Give the container disk ~60 GB for the
+vLLM venv. Open tmux first, so setup survives a closed browser tab.
+
+```sh
+tmux new -s run
+cd /root && git clone -b <branch> /workspace/CS2420project.bundle CS2420project && cd CS2420project
+HF_HOME=/workspace/hf KVROUTE_ENV=/root/venv bash setup_cluster.sh
+source /root/venv/bin/activate
+read -s HF_TOKEN && export HF_TOKEN
+HF_HOME=/workspace/hf STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh   # STAGE_CALIB=1 to fit translators
+mkdir -p /workspace/results/logs /workspace/results/data/gap_probe_convfinqa   # targets first:
+ln -s /workspace/results/logs logs                    # a link to a missing folder breaks mkdir
+ln -s /workspace/results/data/gap_probe_convfinqa kvroute/data/gap_probe_convfinqa   # one per output dir
+export HF_HOME=/workspace/hf
+CONFIG=gap_probe_convfinqa bash runpod_gap_probe.sh  # e.g.: CPU suite, the probe, the table, stop
+```
+
+- **Getting the code there:** a git bundle (`git bundle create CS2420project.bundle <branch>`)
+  uploaded through JupyterLab carries no credential. GitHub instead needs a **classic** token:
+  fine-grained ones cannot reach a repo owned by another personal account, and a classic `repo`
+  token opens every repo you can access, so revoke it after.
+- **`runpod_gap_probe.sh`** stops the pod like the queue, after `HOLD_MIN` (20) minutes to copy
+  results off (`touch logs/KEEP_POD` keeps it up; `HOLD_MIN=0` for an unattended night). The stop
+  itself has still not run on a real pod: check the console says Stopped.
 
 #### Records made before the Runpod pass
 

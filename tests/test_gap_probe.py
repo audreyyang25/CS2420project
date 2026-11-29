@@ -134,3 +134,53 @@ def test_config_trains_on_train_and_reports_test(tmp_path):
     cfg = load_config("gap_probe")
     assert list(cfg["splits"]) == ["train", "dev", "test"]
     assert {"llama-3.2-3b", "llama-3.1-8b"} <= set(cfg["models"])
+
+
+# ------------------------------------------------------------------------------------ rescore
+
+
+def _probe_file(path, slug, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = {META_KEY: {"git_sha": "old", "git_dirty": False, "config_sha256": "x", "created_utc": "t"}}
+    lines = [json.dumps(meta)] + [json.dumps({"model": slug, **r}) for r in rows]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_rescore_reapplies_the_current_scorer_to_stored_replies(tmp_path, monkeypatch):
+    """A scorer fix needs no GPU: the replies are stored. 2026-11-29: the ConvFinQA scorer lost a 1%
+    tolerance that had credited '25487' for 25587 in a probe already run."""
+    import kvroute.labels.gap_probe as gp
+    from kvroute.bench.base import Benchmark
+    from kvroute.bench.convfinqa import convfinqa_scorer
+    from kvroute.config import load_config
+
+    cfg = load_config("gap_probe_convfinqa")
+    small, large = sorted(cfg["models"])[::-1][:2]  # llama-3.2-3b, llama-3.1-8b
+    conv = Conversation("convfinqa_A", "convfinqa", "t", ["q0", "what is the difference?"],
+                        meta={"answers": [206588.0, 25587.0]})  # fmt: skip
+    loads = []
+
+    def fake_load(name, split=None, **_):
+        loads.append((name, split))
+        if name == "coqa":
+            raise FileNotFoundError("coqa is not staged here")
+        return Benchmark(name, [conv], convfinqa_scorer)
+
+    monkeypatch.setattr(gp, "load_benchmark", fake_load)
+    src = tmp_path / "out"
+    row = {"benchmark": "convfinqa", "conv_id": "convfinqa_A", "turn_idx": 1}
+    coqa = {"benchmark": "coqa", "conv_id": "coqa_1", "turn_idx": 1, "output": "x", "task_score": 0.4}
+    _probe_file(gp.out_file(src, "dev", small), small, [{**row, "output": "25487", "task_score": 1.0}, coqa])
+    _probe_file(gp.out_file(src, "dev", large), large, [{**row, "output": "25587", "task_score": 1.0}, coqa])
+
+    report = gp.rescore(cfg, src, "dev", src / "rescored")
+    assert report[small] == {"turns": 2, "1->0": 1, "0->1": 0, "kept": 1, "unmatched": 0}
+    assert report[large]["1->0"] == 0
+    meta, rows = gp.read_rows(gp.out_file(src / "rescored", "dev", small))
+    by = {r["benchmark"]: r for r in rows}
+    assert by["convfinqa"]["task_score"] == 0.0 and by["convfinqa"]["task_score_original"] == 1.0
+    assert by["coqa"]["task_score"] == 0.4, "a benchmark that cannot be loaded keeps its stored score"
+    assert '"git_sha": "old"' in meta["notes"], "the rescored file names its source's provenance"
+    _, original = gp.read_rows(gp.out_file(src, "dev", small))
+    assert original[0]["task_score"] == 1.0, "the originals are never modified"
+    assert ("convfinqa", "dev") in loads

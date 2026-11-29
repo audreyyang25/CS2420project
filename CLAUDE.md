@@ -676,6 +676,7 @@ python -m kvroute.labels.run --config labels_primary_convqa --rollout tgt --shar
 
 # ConvFinQA gap pilot (no translator needed: an A40 holds it; a 24 GB card only if otherwise empty,
 # see *On a 24 GB card*). Train split only. Quality fields only matter here, so a shared card is fine.
+# On a pod, `bash runpod_pilot.sh` runs all of this unattended (see *The ConvFinQA pilot on a pod*).
 # Each style is one pass; raise --limit and rerun to tighten the interval (resumable).
 python -m kvroute.labels.run --config labels_pilot_convfinqa_reasoning --rollout src --split train --limit 60
 python -m kvroute.labels.run --config labels_pilot_convfinqa_direct --rollout src --split train --limit 60
@@ -818,6 +819,39 @@ PAIRS=... bash runpod_queue.sh                # inside tmux
   fit writes both models' fp16 K/V to disk (~450 KB per token for 8B + 70B), so 2M would be
   ~900 GB. Say so when comparing pairs.
 - The older `setup_pod.sh` (root, always-online, downloads inline) is legacy.
+
+#### The ConvFinQA pilot on a pod
+
+`runpod_pilot.sh` (branch `convfinqa-pilot` until it is merged) runs the gap pilot described under
+*Benchmarks*. One 48 GB card (A40, RTX A6000, L40S) holds the 3B + 8B in bf16 with room to spare; a
+24 GB card only if nothing else is on it. Volume ~60 GB: models ~23 GB, venv ~15 GB. No translator,
+no 70B, no calibration texts. Rough time, not yet measured: ~30 min of setup and staging, minutes
+for `direct`, about an hour for `reasoning` at the default `LIMIT=60`.
+
+```sh
+git clone -b convfinqa-pilot https://github.com/audreyyang25/CS2420project.git && cd CS2420project
+HF_HOME=/workspace/hf KVROUTE_ENV=/workspace/venv bash setup_cluster.sh
+source /workspace/venv/bin/activate
+read -s HF_TOKEN && export HF_TOKEN               # meta-llama licenses accepted on that account
+HF_HOME=/workspace/hf STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh
+export HF_HOME=/workspace/hf
+tmux new -s pilot                                 # apt-get install -y tmux if the image lacks it
+bash runpod_pilot.sh
+```
+
+- **Cloning:** git asks for a username and password; the password is a GitHub token (a
+  fine-grained one with read access to this repo is enough). It is not stored unless a credential
+  helper is set. Or use the bundle route above: `git bundle create CS2420project.bundle
+  convfinqa-pilot`, then `git clone -b convfinqa-pilot CS2420project.bundle CS2420project`.
+- **What it runs:** the CPU suite, a 5-conversation smoke test on real ConvFinQA (models load, the
+  shared prefix survives the chat template, the scorer runs), then per style the labels and the
+  gap report. Each style's table and verdict are printed into `logs/runpod_pilot.log`.
+- **It stops the pod**, as the queue does, but after a successful run it first waits `HOLD_MIN`
+  (20) minutes: copy `kvroute/data/pilot/` off in that window (`runpodctl send kvroute/data/pilot`,
+  then `runpodctl receive <code>` on your machine), or `touch logs/KEEP_POD` to keep it up.
+  Then **terminate** it once the results are safe.
+- **Next:** UNCLEAR, rerun with a larger `LIMIT` (it resumes). GO, set the winning style in
+  `labels_primary{,_down}_convfinqa.yaml` and label as for convqa. NO-GO on both styles, try SQA.
 
 #### Records made before the Runpod pass
 

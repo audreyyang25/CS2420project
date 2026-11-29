@@ -36,7 +36,14 @@ uv venv -q --python 3.12 "$KVROUTE_ENV"
 source "$KVROUTE_ENV/bin/activate"
 # compressed-tensors: transformers needs it to load the FP8 70B (vllm pulls it in too; named so it
 # survives a vllm-free install)
-uv pip install -q vllm compressed-tensors hf_transfer datasets pandas matplotlib scipy scikit-learn requests pytest
+# Pinned (pod-constraints.txt) on Linux x86_64, so a pod gets the versions the CPU suite was run
+# against, not whatever PyPI serves that day. NOT quiet: it downloads ~4.3 GB (torch + CUDA
+# libraries), and with -q a slow download and a true hang both look like a blank screen for minutes
+# (2026-11-28: three pods were misjudged that way). Progress bars on a pod are the point.
+CONSTRAINTS=()
+[[ "$(uname -s)-$(uname -m)" == Linux-x86_64 && -f pod-constraints.txt ]] && CONSTRAINTS=(-c pod-constraints.txt)
+echo "[setup] installing ~4.3 GB of packages${CONSTRAINTS:+ (pinned: pod-constraints.txt)} -- progress below"
+uv pip install ${CONSTRAINTS[@]+"${CONSTRAINTS[@]}"} vllm compressed-tensors hf_transfer datasets pandas matplotlib scipy scikit-learn requests pytest
 uv pip install -q -e third_party_kvtransfer
 uv pip install -q -e '.[dev]'
 

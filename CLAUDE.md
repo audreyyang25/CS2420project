@@ -762,6 +762,12 @@ PAIRS=... bash runpod_queue.sh                # inside tmux
   `RUNPOD_POD_ID` is set): the GPU is released and `/workspace` is kept, so a rerun resumes. Added
   2026-11-28, after `cpu_tests` failed 3 minutes in and the pod sat idle at the H200 rate for 8 hours.
   The in-pod stop has not run on a real pod yet; check the queue log's last line.
+- **Setup installs a pinned set** (`pod-constraints.txt`, Linux x86_64 / Python 3.12; the CPU suite passes
+  under it) and is no longer quiet: it downloads ~4.3 GB, so expect progress bars for a few minutes, not a
+  blank screen. Low CPU during setup means downloading, not stuck; judge a hang by whether
+  `du -sh ~/.cache/uv` grows over a minute. On 2026-11-28 one EUR-IS-4 pod made no progress for 22 minutes
+  with the venv on `/workspace` (a network volume; a file lock there is the unconfirmed suspect). If that
+  happens, put the venv on local disk (`KVROUTE_ENV=/root/venv`, rebuilt after a stop) or change data center.
 - **The repo is private**, and GitHub takes no account password for git. Without a token on the pod,
   send the code as a bundle: `git bundle create CS2420project.bundle HEAD main` and
   `runpodctl send` it, then `runpodctl receive <code>` and `git clone CS2420project.bundle` on the pod.

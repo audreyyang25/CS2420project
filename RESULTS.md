@@ -356,6 +356,43 @@ This paper-style view shows all latency settings at μ = 0.01, with a logarithmi
 - **No intervals**, 40 test conversations, and μ = 0.01 uses parameter counts (3 : 8) as the cost ratio, which the team has not settled.
 - Every policy, λ and μ is in `results/route_sim_ckpt20.csv`.
 
+## ConvFinQA: is there a 3B → 8B gap to route on? (2026-11-29)
+
+Not one of the three experiments: a go/no-go check for a new benchmark before labelling it in full. The router simulation above found nothing to gain from switching models, because on CoQA and QuAC the 3B scored at or above the 8B. ConvFinQA was picked as the most promising replacement: among the ten conversational QA sets in ChatRAG-Bench, it is the one where model scale matters most, **+18.6** points from Llama 3 8B to 70B Instruct, against +1.7 on CoQA and +3.4 on QuAC (ChatQA, arXiv 2401.10225, Table 2). That gap is 8B → 70B, so the 3B → 8B gap was measured first. **Result: no usable gap.** The 8B leads by about 5 points with either prompt style, and neither interval excludes zero.
+
+**What was measured.**
+- **The benchmark.** ConvFinQA (Chen et al., EMNLP 2022): short conversations (3.7 questions on average) of numerical questions about one financial report, given as text plus a table. Each turn has a gold number. From its gold program, each turn is either a **lookup**, a number read off the report (35% of turns), or **arithmetic** on earlier answers (65%).
+- **The run.** One pass of the 8B → 3B direction on the 8B's own conversation history. The 8B answers each turn to build the history, and the 3B answers the same turn twice: with the history (`cold`) and without it (`nohist`). Both models are therefore scored on identical inputs at every turn: the 3B's score is `task_score`, and the 8B's is `task_score + score_drop`, since on a downgrade `score_drop` is measured against the 8B.
+- **The sample.** 60 train conversations (152 scored turns, turn 0 excluded), in two prompt styles: the number only (`direct`), and a few lines of working followed by `Answer: <number>` (`reasoning`).
+- **Setup.** Greedy decoding, bf16, one dedicated A40 on Runpod, commit `d3dd29d`, clean tree.
+- **Scoring.** Binary. A reply is correct when it equals the gold rounded to the reply's own precision, with at least two significant figures. A percentage and its fraction count as equal (14.1% for a gold of 0.14136); a sign error counts as wrong.
+
+| | **number only** | **worked answers** |
+|---|---|---|
+| 3B / 8B, all 152 turns | 40.8 / 46.1 | 48.7 / 53.3 |
+| **gap, 8B − 3B** [95% CI] | **+5.3** [−0.6, +11.2] | **+4.6** [−1.8, +10.6] |
+| arithmetic turns (111): 3B / 8B (gap) | 26.1 / 33.3 (+7.2) | 39.6 / 44.1 (+4.5) |
+| lookup turns (41): 3B / 8B (gap) | 80.5 / 80.5 (0.0) | 73.2 / 78.0 (+4.9) |
+| only the 8B right / only the 3B right | 10.5% / 5.3% of turns | 11.8% / 7.2% of turns |
+| the 3B without the history | 20.4 (history adds 20.4) | 31.6 (history adds 17.1) |
+| replies with no answer in them | 3.3% | 2.0% |
+
+Scores are accuracy out of 100. Intervals are a 95% bootstrap over conversations. Both full reports, including per-turn-index rows, are in `results/convfinqa_gap_{direct,reasoning}.{csv,json}`.
+
+- **The gap is small, and a router could not find it turn by turn.** With worked answers the 8B leads by the same amount on lookups and on arithmetic, so the kind of question gives no signal. The two models disagree on about a fifth of turns, but in both directions (11.8% vs 7.2%), which looks more like chance than a capability a router could predict.
+- **Showing the working helped the 3B more than the 8B.** On arithmetic turns, the 3B rose from 26 to 40 and the 8B from 33 to 44.
+- **The benchmark itself works.** Turns depend on their history (17–20 points lost without it), and only 2–3% of replies held no parseable answer. The problem is the model pair, not the data.
+- **Conclusion.** With CoQA and QuAC, that makes three conversational QA sets on which Llama 3.2 3B and Llama 3.1 8B are too close to route between for quality. That fits published single-turn benchmarks, where the two are typically 5–7 points apart (e.g. GSM8K 77.7 vs 84.5). The team's next step is the 8B → 70B gap on ConvFinQA, checked with the vLLM gap probe (`configs/gap_probe_convfinqa.yaml`) before any 70B labelling.
+
+**The first run was scored too leniently.** Its scorer accepted any reply within 1% of the gold, which credited arithmetic slips such as "25487" for 25,587, and it read +8.6 [3.4, 13.9] for the number-only style. Removing the tolerance lowered the 8B more (55.3 → 46.1) than the 3B (46.7 → 40.8): the 8B's near misses had been counted as correct too. The records keep the 8B's score but not its answer text, so they could not be rescored; both styles were rerun with the fixed scorer (`d3dd29d`), and only those numbers appear above.
+
+**Caveats**
+- **60 conversations**, so each interval spans about ±6 points. A true gap of 5 points would need roughly two to three times as many conversations to separate from zero, and would still be small.
+- **Train split only**, with the 8B's own answers as the history rather than the gold answers. The gap probe uses gold history, so its numbers will not match exactly.
+- **Binary scores**: a turn's `score_drop` can only be −1, 0 or 1. The gold answer's NLL is recorded but not analysed here.
+- **Quality only.** The timings in these records were not looked at.
+- **The records are not in the repo**, because `kvroute/data/` is never committed. They are on Ben's laptop (`kvroute/data/pilot_runpod_2026-11-29/`, with the logs and the first run's records) and in a tarball the team can share.
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -374,3 +411,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Safety predictor plot | `python plots/predictor_ckpt20.py results/predictor_ckpt20_summary.csv plots/predictor_ckpt20.png` (laptop; needs pandas, matplotlib) |
 | Heo et al. comparison | `python plots/heo_compare.py RECORDS_DIR plots/heo_compare.png` (laptop, from the repo root; `RECORDS_DIR` holds `labels_primary_convqa.src.jsonl` and `labels_primary_down.src.jsonl`; needs matplotlib) |
 | Figures for slides | `python plots/slide_findings.py` (laptop; reads result CSVs and the A40 summary in this file; needs numpy and matplotlib; writes PNG, SVG, PDF, preview, source manifest and ZIP) |
+| ConvFinQA gap check | `bash runpod_pilot.sh` on a 48 GB pod (steps in CLAUDE.md, *The ConvFinQA pilot on a pod*). By hand, per style: `python -m kvroute.labels.run --config labels_pilot_convfinqa_<style> --rollout src --split train --limit 60`, then `python -m kvroute.labels.gap 'kvroute/data/pilot/labels_pilot_convfinqa_<style>*.jsonl' --out kvroute/data/pilot/gap_<style>` (the report runs on a laptop) |

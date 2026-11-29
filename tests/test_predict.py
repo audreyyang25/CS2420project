@@ -94,7 +94,21 @@ def test_routing_view_holds_no_outcome_field():
     assert set(ROUTING_FIELDS) <= set(TurnRecord.model_fields)
 
 
-@pytest.mark.parametrize("groups", [["cheap"], ["cheap", "text"]])
+def test_tail_probe_group_reads_the_signals_but_not_their_cost():
+    from kvroute.predict.features import build_features
+
+    feats = {
+        "prompt_tokens": 12.0,
+        "tail_rel_l2_64": 0.3,
+        "tail_cos_64": 0.9,
+        "tail_nll_64": 2.0,
+        "probe_cost_ms": 7.0,
+    }
+    got = build_features(routing_view(_rec(1, 3, "translated", True, features=feats)), ["tail_probe"])
+    assert got == {"tail_rel_l2_64": 0.3, "tail_cos_64": 0.9, "tail_nll_64": 2.0}
+
+
+@pytest.mark.parametrize("groups", [["cheap"], ["cheap", "text"], ["cheap", "tail_probe"]])
 def test_features_do_not_move_when_outcomes_do(groups):
     a = _rec(1, 3, "translated", True)
     b = _rec(1, 3, "translated", False, output="totally different", ttft_ms=999.0, prefill_ms=5.0)

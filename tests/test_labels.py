@@ -354,6 +354,71 @@ def test_nohist_is_the_turn_prompt_without_the_history(runner_and_conv):
 
 
 @needs_torch
+def test_tail_probe_is_on_every_record_of_the_turn(runner_and_conv):
+    """Switch-time signals: the same values on every condition, cold included, since a router
+    has them before it picks one."""
+    runner, conv, scorer = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    conds = ["cold", "translated", "text", "hybrid_4"]
+    recs = runner.run_turn(conv, 1, history, conds, scorer, 0, "abc", want=set(conds))
+    tails = [
+        {k: v for k, v in r.features.items() if k.startswith("tail_") or k == "probe_cost_ms"} for r in recs
+    ]
+    assert set(tails[0]) == {"tail_rel_l2_4", "tail_cos_4", "tail_nll_4", "probe_cost_ms"}
+    assert all(t == tails[0] for t in tails), "one probe per turn, shared by every condition"
+    t = tails[0]
+    assert t["tail_rel_l2_4"] > 0 and -1 <= t["tail_cos_4"] <= 1 and t["tail_nll_4"] > 0
+    assert t["probe_cost_ms"] > 0
+
+
+@needs_torch
+def test_tail_probe_never_prefills_the_whole_history(runner_and_conv):
+    """Deployable means the target runs only the last P history tokens -- never the full prefill
+    the leaky probe needs."""
+    from kvroute.translate.pair import crop_cache
+
+    runner, conv, _ = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    hist_ids, _ = runner.split_prompt(conv, 1, history)
+    _, src_cache, _ = runner._prefill(runner.pair.load("src"), hist_ids)
+    src_cache = crop_cache(src_cache, len(hist_ids))
+
+    seen = []
+    hook = runner.pair.tgt.get_input_embeddings().register_forward_hook(
+        lambda _m, inp, _out: seen.append(inp[0].shape[-1])
+    )
+    try:
+        feats = runner.tail_probe(src_cache, conv, hist_ids)
+    finally:
+        hook.remove()
+    assert feats and seen == [runner.probe_positions], f"target ran on {seen} tokens"
+
+
+@needs_torch
+def test_tail_probe_of_a_perfect_translation_is_exact(runner_and_conv, monkeypatch):
+    """Aligned positions: if the 'translation' is the target's own cache, the recomputed tail
+    matches it exactly -- so any mismatch on real runs is the translator's, not the probe's."""
+    from kvroute.translate.pair import crop_cache
+
+    runner, conv, _ = runner_and_conv
+    history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]
+    hist_ids, _ = runner.split_prompt(conv, 1, history)
+    _, true, _ = runner._prefill(runner.pair.load("tgt"), hist_ids)
+    true = crop_cache(true, len(hist_ids))
+    _, src_cache, _ = runner._prefill(runner.pair.load("src"), hist_ids)
+    monkeypatch.setattr(runner.tr, "apply", lambda _src, n_tokens: runner._prefix_copy(true, n_tokens))
+    feats = runner.tail_probe(src_cache, conv, hist_ids)
+    assert feats["tail_rel_l2_4"] == pytest.approx(0.0, abs=1e-4)
+    assert feats["tail_cos_4"] == pytest.approx(1.0, abs=1e-4)
+
+
+@needs_torch
+def test_tail_probe_skips_a_history_too_short_to_leave_a_prefix(runner_and_conv):
+    runner, conv, _ = runner_and_conv
+    assert runner.tail_probe(None, conv, list(range(runner.probe_positions))) == {}
+
+
+@needs_torch
 def test_probes_are_recorded_for_translating_conditions(runner_and_conv):
     runner, conv, scorer = runner_and_conv
     history = [conv.user_turns[0], {"role": "assistant", "content": "an answer from the source"}]

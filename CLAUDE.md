@@ -15,13 +15,17 @@ anything under `kvroute/`.
     `third_party_mtrouter/`): needs the `tgt` rollout of **both** directions, and a GPU pass to
     embed histories;
   - the live router (`route/live.py`): tested on tiny models only, **never run on a GPU**;
-  - the F1 handoff figure and the F4 frontier figure (`figures/`).
+  - the F1 handoff figure and the F4 frontier figure (`figures/`);
+  - the leak-free tail probe (`LabelRunner.tail_probe`, 2026-11-28): written into every new `src`
+    record's `features`, never run on a GPU, so no record has it yet;
+  - the capability-gap probe (`labels/gap_probe.py`): never run on a GPU.
 
   All of them are tested on synthetic records. The router needs **both directions** on train and test.
 - **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
   `always_large` is nearly unbeatable. See *Router and simulator*.
 - **Not started:**
-  - the leak-free probe (target prefilled on the last P tokens);
+  - a harder benchmark for 3B <-> 8B (2026-11-28 plan: candidates ConvFinQA, MathChat; check each
+    with the gap probe first);
   - the scienceworld / tau2 adapters;
   - the paper draft.
 
@@ -489,9 +493,19 @@ replays) and `models.pkl`.
 compare the translated cache with the target's own cache over the last 64 positions. That KV
 depends on the whole history, so producing it costs a full cold prefill, which is exactly what a
 handoff avoids. Feature sets using it (`oracle_probe`) are reported as `LEAKY upper bound` and are
-never the headline model. The deployable probe (prefill the target on the last P tokens only,
-plan item B1) needs a GPU pass that has not run. `tests/test_predict.py` checks that no feature
-moves when an outcome field does, and that text features never read a gold answer.
+never the headline model.
+
+**The deployable probe is `tail_probe`** (plan item B1, added 2026-11-28; Exp 3b's tail probe, AUROC
+0.81 for high-KL transfers on UltraChat). At every `src` turn that translates, `labels/run.py`
+translates the history, lets the target prefill only the last P = `probes.positions` history tokens
+on top of the translated prefix (`hybrid_P`'s own work), and compares the target's KV at those P
+positions with the translated KV: `features.tail_rel_l2_P`, `tail_cos_P`, plus `tail_nll_P`, the
+target's NLL of those tokens. `features.probe_cost_ms` is what it cost, outside every TTFT. The
+values are the same on every condition of the turn, cold included. Feature group `tail_probe`, set
+`cheap_text_tail`. `tests/test_labels.py` checks the target runs exactly P tokens, and that a
+perfect translation scores zero error. Records made before it lack these fields (NaN, imputed).
+`tests/test_predict.py` checks that no feature moves when an outcome field does, and that text
+features never read a gold answer.
 
 ## Router and simulator (`route/`)
 

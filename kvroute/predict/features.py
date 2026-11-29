@@ -18,8 +18,13 @@ Groups:
                 KV at the last 64 positions of a history depends on all of it -- so the reference
                 costs a full cold prefill, exactly what a handoff exists to avoid. It is an upper
                 bound on what a cache-geometry probe could add, reported as such and never used for
-                the headline. The deployable probe (target prefilled on the last P tokens only,
-                plan item B1) needs a GPU pass that has not run.
+                the headline.
+  tail_probe    the DEPLOYABLE probe (plan item B1, Exp 3b's tail probe): `features.tail_*`, from
+                labels/run.py's `tail_probe`. The target prefills only the last P history tokens on
+                top of the translated prefix and its KV there is compared with the translated KV,
+                plus its NLL of those tokens. Costs a P-token prefill at switch time (recorded as
+                `probe_cost_ms`, which is a cost and never an input). Absent from records made
+                before 2026-11-28: NaN there, filled by the model's imputer.
 """
 
 from __future__ import annotations
@@ -44,7 +49,7 @@ ROUTING_FIELDS = (
     "probe",
 )
 
-GROUPS = ("cheap", "text", "oracle_probe")
+GROUPS = ("cheap", "text", "oracle_probe", "tail_probe")
 #: Groups whose inputs a router cannot have at decision time. A feature set using one is an upper
 #: bound, and `train.py` refuses to name it as the headline model.
 LEAKY_GROUPS = frozenset({"oracle_probe"})
@@ -230,6 +235,12 @@ def oracle_probe_features(view: Mapping) -> dict[str, float]:
     return {f"probe.{k}": float(v) for k, v in (view.get("probe") or {}).items()}
 
 
+def tail_probe_features(view: Mapping) -> dict[str, float]:
+    """The deployable tail probe's signals; `probe_cost_ms` is its price, not an input."""
+    extra = view.get("features") or {}
+    return {k: float(v) for k, v in extra.items() if k.startswith("tail_")}
+
+
 def build_features(view: Mapping, groups: Iterable[str], conv=None) -> dict[str, float]:
     """One feature dict for one (turn, condition), from the routing view and, for `text`, the conv."""
     out: dict[str, float] = {}
@@ -245,6 +256,8 @@ def build_features(view: Mapping, groups: Iterable[str], conv=None) -> dict[str,
             out.update(text_features(conv, view["turn_idx"]))
         elif g == "oracle_probe":
             out.update(oracle_probe_features(view))
+        elif g == "tail_probe":
+            out.update(tail_probe_features(view))
         else:
             raise ValueError(f"unknown feature group {g!r}; expected one of {GROUPS}")
     return out

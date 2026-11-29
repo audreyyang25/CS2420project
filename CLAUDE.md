@@ -32,11 +32,17 @@ anything under `kvroute/`.
   the same test read +8.6. The scorer is now strict (`bench/convfinqa.py::answer_correct`), and
   the probe's stored replies can be rescored with no GPU (`gap_probe --rescore`). **That rescoring
   decides whether the full ConvFinQA labelling is worth running.** RESULTS.md has both.
-- **Planned with the full run: how much of the cache to recompute.** `hybrid_N` (translate the
-  history, recompute its last N tokens) swept over N, from `translated` to `cold`, gives quality
-  (accuracy, KL, ΔNLL of the gold) against TTFT, and needs no capability gap: every handoff is
-  judged against `cold` on its own target. Recomputing a chosen segment (the report's table, say)
-  instead of the tail needs a new condition in `labels/run.py`.
+- **Built 2026-11-29, not yet run on a GPU: how much of a translated cache to rebuild, and which
+  part.** `hybrid_N` swept over N = 16 … 1024 (HOW MUCH), and the new `recompute_S` (WHICH PART:
+  `system`, the document; `dialogue`, every earlier turn; ConvFinQA's `pretext` / `table` /
+  `posttext`; and, scattered through the dialogue, `questions`, `answers` and `special`, the chat
+  template's special tokens), each judged against `cold` on its own target, so no capability gap is
+  needed. Compare parts per token rebuilt; the scattered ones take many small forward passes, so
+  their TTFT is an upper bound.
+  Configs `labels_recompute_{convfinqa,convqa}` (3B → 8B, src rollout, dev; outside the router's
+  globs); `python -m kvroute.labels.rebuild` puts every handoff on quality (accuracy, KL, ΔNLL, the
+  share of the nohist → cold gap closed) against cost (share of the history rebuilt, TTFT vs cold).
+  Needs the 3B → 8B translator on the pod.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.
@@ -53,6 +59,7 @@ At each turn of a conversation a **router** chooses a **target model** and a **h
 | `text` | a summary of the history, written by the source model, cold-prefilled |
 | `hybrid_N` | translate the prefix, cold-prefill the last `N` tokens |
 | `resume_N` | switch to a model that served an **earlier** turn: it still holds a valid cache prefix, so only the `N`-token gap since then is prefilled |
+| `recompute_S` | translate the history, but let the target recompute one **part** of it, segment `S` (`system`, `dialogue`, an adapter-declared part such as ConvFinQA's `table`, or the scattered `questions` / `answers` / `special` tokens), in order, keeping the rest translated. `hybrid_N` asks how much to rebuild; this asks which part |
 | `nohist` | **the quality floor**, not a handoff: the system message and this turn's user message only, no earlier turns. On CoQA/QuAC the passage is in the system message, so this is "passage + question" |
 
 `nohist` (added 2026-11-27) brackets quality from below, as `cold` does from above, so a handoff is
@@ -226,9 +233,12 @@ validates — do not hand-build these dicts.
 
 Field notes:
 
-- `condition` — `warm` | `cold` | `translated` | `text` | `nohist` | `hybrid_N` | `resume_N`. `N` lives in the string
-  (`hybrid_64`) and is read back via the `.hybrid_n` property. `.is_translating` is true for
-  `translated` and every `hybrid_N`.
+- `condition` — `warm` | `cold` | `translated` | `text` | `nohist` | `hybrid_N` | `resume_N` | `recompute_S`. `N` lives in the string
+  (`hybrid_64`) and is read back via the `.hybrid_n` property; `S` via `.segment`. `.is_translating` is true for
+  `translated`, every `hybrid_N` and every `recompute_S`. **Ask `schema.is_translating_condition`**, never match
+  prefixes: labels/ and route/ all do, so a new translating condition cannot be missed by one stage.
+  `recompute_S` records are kept out of the router's tables by living in their own files (the
+  `labels_recompute_*` configs); predict/ ignores them (`condition_kind` is `recompute`, not in LOSSY_KINDS).
 - `src_model` / `tgt_model` — **slugs**, not HF ids; the mapping is `schema.MODEL_SLUGS`. An
   unregistered slug is a validation error, so typos cannot reach the data.
 - `translator` — e.g. `ridge_k8`. Set iff the condition translates.
@@ -615,7 +625,8 @@ kvroute/
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
                    validate.py (exhibit T1), gap_probe.py (capability gap on gold history,
-                   vLLM; --rescore), gap.py (the same on a downgrade's own-history records)
+                   vLLM; --rescore), gap.py (the same on a downgrade's own-history records),
+                   rebuild.py (how much / which part of a translated cache to rebuild)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)

@@ -27,6 +27,7 @@ the assistant reply, end-of-turn included, capped at `gold_tokens`), as labels/r
     python -m kvroute.labels.gap_probe --config gap_probe                   # all models, then tables
     python -m kvroute.labels.gap_probe --config gap_probe --model llama-3.1-8b
     python -m kvroute.labels.gap_probe --config gap_probe --analyze-only
+    python -m kvroute.labels.gap_probe --config gap_probe --rescore    # stored replies, current scorer
 
 Outputs: kvroute/data/gap_probe/gap_<split>_<model>.jsonl, and gap_summary_<split>.json.
 
@@ -314,6 +315,94 @@ def analyze(cfg, out_dir: Path, split: str) -> list[dict]:
     return rows
 
 
+# ------------------------------------------------------------------------------------ rescore
+
+
+def read_rows(path: Path) -> tuple[dict | None, list[dict]]:
+    """A probe output file's RunMeta (or None) and its rows."""
+    meta, rows = None, []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        if META_KEY in obj:
+            meta = obj[META_KEY]
+        else:
+            rows.append(obj)
+    return meta, rows
+
+
+def rescore(cfg, src_dir: Path, split: str, dst_dir: Path) -> dict[str, dict]:
+    """Recompute every stored reply's `task_score` with the CURRENT scorer; no GPU, no model.
+
+    Generation is the expensive part and every row keeps its reply, so a scorer fix needs only
+    this (2026-11-29: the ConvFinQA scorer lost its 1% tolerance after a probe had run with it).
+    Rows are copied to `dst_dir` unchanged but for `task_score`, the old value kept beside it as
+    `task_score_original`, under a RunMeta naming the source file and its provenance. A benchmark
+    whose conversations cannot be loaded here keeps its stored scores, with a warning. Returns,
+    per model, how many turns the new scorer flipped each way.
+    """
+    benches: dict[str, object] = {}
+    convs: dict[tuple[str, str], Conversation] = {}
+    report: dict[str, dict] = {}
+    for slug in cfg["models"]:
+        src = out_file(src_dir, split, slug)
+        if not src.exists():
+            continue
+        src_meta, rows = read_rows(src)
+        for name in sorted({r["benchmark"] for r in rows} - set(benches)):
+            try:
+                benches[name] = load_benchmark(name, split=split)
+                convs.update({(name, c.conv_id): c for c in benches[name]})
+            except (FileNotFoundError, NotImplementedError, KeyError) as e:
+                benches[name] = None
+                log.warning("[gap] %s: not rescored, stored scores kept (%s)", name, e)
+        flips = {"1->0": 0, "0->1": 0, "kept": 0, "unmatched": 0}
+        out = []
+        for r in rows:
+            old = r.get("task_score")
+            bench = benches.get(r["benchmark"])
+            conv = convs.get((r["benchmark"], r["conv_id"]))
+            if bench is None:
+                flips["kept"] += 1
+                new = old
+            elif conv is None:
+                flips["unmatched"] += 1  # not in this split's conversations: dropped, said loudly
+                continue
+            else:
+                new = bench.scorer(conv, int(r["turn_idx"]), r["output"])
+                if old is not None and new is not None and old != new:
+                    flips["1->0" if new < old else "0->1"] += 1
+            out.append({**r, "task_score": new, "task_score_original": old})
+        if flips["unmatched"]:
+            log.warning(
+                "[gap] %s / %s: %d rows match no %s conversation -- dropped",
+                slug,
+                split,
+                flips["unmatched"],
+                split,
+            )
+        src_note = {
+            k: (src_meta or {}).get(k)
+            for k in ("git_sha", "git_dirty", "config_sha256", "created_utc", "notes")
+        }
+        meta = run_meta(
+            f"{cfg.name}.yaml",
+            cfg.sha256,
+            int(cfg["seed"]),
+            notes=f"rescored from {src} with this commit's scorers; source: {json.dumps(src_note)}",
+        )
+        dst = out_file(dst_dir, split, slug)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with dst.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps({META_KEY: meta.model_dump()}) + "\n")
+            for r in out:
+                fh.write(json.dumps(r) + "\n")
+        report[slug] = {"turns": len(out), **flips}
+        log.info("[gap] rescored %s / %s: %s -> %s", slug, split, report[slug], dst)
+    return report
+
+
 # ---------------------------------------------------------------------------------------- main
 
 
@@ -323,6 +412,12 @@ def main(argv=None) -> int:
     ap.add_argument("--model", default=None, help="generate for this model only (no analysis)")
     ap.add_argument("--splits", default=None, help="comma-separated; defaults to the config's")
     ap.add_argument("--analyze-only", action="store_true")
+    ap.add_argument(
+        "--rescore",
+        action="store_true",
+        help="no generation: rescore the stored replies with the current scorers into <out>/rescored/, "
+        "then analyse that copy (the originals are untouched)",
+    )
     ap.add_argument("--force", action="store_true", help="regenerate a model whose output exists")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -330,6 +425,11 @@ def main(argv=None) -> int:
     cfg = load_config(args.config)
     out_dir = cfg.out_path()
     splits = args.splits.split(",") if args.splits else list(cfg["splits"])
+    if args.rescore:
+        for sp in splits:
+            rescore(cfg, out_dir, sp, out_dir / "rescored")
+            analyze(cfg, out_dir / "rescored", sp)
+        return 0
     if args.model:
         if args.model not in MODEL_SLUGS:
             raise SystemExit(f"unknown model {args.model!r}; known: {sorted(MODEL_SLUGS)}")

@@ -829,26 +829,31 @@ no 70B, no calibration texts. Rough time, not yet measured: ~30 min of setup and
 for `direct`, about an hour for `reasoning` at the default `LIMIT=60`.
 
 ```sh
-git clone -b convfinqa-pilot https://github.com/audreyyang25/CS2420project.git && cd CS2420project
+cd /workspace                  # ONLY /workspace survives a stop: the container disk is wiped
+tmux new -s pilot              # first, so setup survives a closed tab (apt-get install -y tmux if absent)
+git clone -b convfinqa-pilot CS2420project-convfinqa-pilot.bundle CS2420project && cd CS2420project
 HF_HOME=/workspace/hf KVROUTE_ENV=/workspace/venv bash setup_cluster.sh
 source /workspace/venv/bin/activate
 read -s HF_TOKEN && export HF_TOKEN               # meta-llama licenses accepted on that account
 HF_HOME=/workspace/hf STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh
 export HF_HOME=/workspace/hf
-tmux new -s pilot                                 # apt-get install -y tmux if the image lacks it
 bash runpod_pilot.sh
 ```
 
-- **Cloning:** git asks for a username and password; the password is a GitHub token (a
-  fine-grained one with read access to this repo is enough). It is not stored unless a credential
-  helper is set. Or use the bundle route above: `git bundle create CS2420project.bundle
-  convfinqa-pilot`, then `git clone -b convfinqa-pilot CS2420project.bundle CS2420project`.
+- **Getting the code there: a bundle, no credential on the pod.** On your machine,
+  `git bundle create CS2420project-convfinqa-pilot.bundle convfinqa-pilot`; upload it to
+  `/workspace` (JupyterLab's file browser, or `runpodctl send`). Cloning from GitHub instead needs a
+  **classic** token: fine-grained tokens cannot reach a repo owned by another personal account,
+  which is how collaborators see this one, and a classic `repo` token opens every repo you can
+  access, so revoke it after.
 - **What it runs:** the CPU suite, a 5-conversation smoke test on real ConvFinQA (models load, the
   shared prefix survives the chat template, the scorer runs), then per style the labels and the
   gap report. Each style's table and verdict are printed into `logs/runpod_pilot.log`.
 - **It stops the pod**, as the queue does, but after a successful run it first waits `HOLD_MIN`
-  (20) minutes: copy `kvroute/data/pilot/` off in that window (`runpodctl send kvroute/data/pilot`,
-  then `runpodctl receive <code>` on your machine), or `touch logs/KEEP_POD` to keep it up.
+  (20) minutes: copy the results off in that window (`tar czf /workspace/pilot_results.tgz
+  kvroute/data/pilot logs`, then download it from JupyterLab; or `runpodctl send`), or
+  `touch logs/KEEP_POD` to keep it up. The pod's own stop (`runpodctl pod stop`, preinstalled, with
+  the documented REST call as fallback) has not yet run for real: check the console says Stopped.
   Then **terminate** it once the results are safe.
 - **Next:** UNCLEAR, rerun with a larger `LIMIT` (it resumes). GO, set the winning style in
   `labels_primary{,_down}_convfinqa.yaml` and label as for convqa. NO-GO on both styles, try SQA.

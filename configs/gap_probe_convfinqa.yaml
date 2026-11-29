@@ -1,0 +1,16 @@
+# Experiment: the capability-gap probe on ConvFinQA -- the go/no-go for making it the 3B <-> 8B
+# benchmark. Does the 8B win clearly more turns than on CoQA? CoQA runs alongside as the reference,
+# where the own-trajectory records found 3B ~ 8B. Same probe and settings as gap_probe.yaml.
+#   python -m kvroute.labels.gap_probe --config gap_probe_convfinqa
+defaults: base
+benchmarks: [convfinqa, coqa]
+# On DEV, not test: choosing a benchmark by its test-set result would tune on the test set.
+splits: [dev]
+limit: {dev: 100}           # conversations per benchmark: ~370 ConvFinQA turns, ~1,500 CoQA turns
+models: [llama-3.2-3b, llama-3.1-8b]
+max_new_tokens: 128         # ConvFinQA wants one number; room in case a model shows its working
+gold_tokens: 128
+max_model_len: 8192         # the longest ConvFinQA report is ~2,300 words, ~3.5k tokens
+gpu_memory_utilization: 0.90
+bootstrap: 2000
+out: kvroute/data/gap_probe_convfinqa

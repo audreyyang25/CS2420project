@@ -28,6 +28,7 @@ Rules:
 |---|---|---|---|---|
 | `coqa` | `coqa.json` | 7,080 | 4,248 / 1,421 / 1,411 | 108,508 |
 | `quac` | `quac.json` | 11,567 | 6,940 / 2,314 / 2,313 | 83,568 |
+| `convfinqa` | `convfinqa.json` | 3,452 | 2,071 / 691 / 690 | 12,588 |
 | `scienceworld` | -- | | | adapter not written |
 | `tau2` | -- | | | adapter not written |
 

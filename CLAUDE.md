@@ -24,8 +24,10 @@ anything under `kvroute/`.
 - **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
   `always_large` is nearly unbeatable. See *Router and simulator*.
 - **Not started:**
-  - a harder benchmark for 3B <-> 8B (2026-11-28 plan: candidates ConvFinQA, MathChat; check each
-    with the gap probe first);
+  - deciding the harder benchmark for 3B <-> 8B: the ConvFinQA adapter is written
+    (`bench/convfinqa.py`, split committed, staged by `stage_models.sh`), and its go/no-go is
+    `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa` (dev, CoQA alongside as the
+    reference). Not run yet. MathChat is the fallback;
   - the scienceworld / tau2 adapters;
   - the paper draft.
 

@@ -51,6 +51,26 @@ for spec in "stanfordnlp/coqa:coqa" "allenai/quac:quac"; do
     || { echo "[stage] FAILED: no parquet for $repo under $BENCH_DIR/$name" >&2; exit 1; }
 done
 
+# ConvFinQA (2026-11-28, the harder benchmark for 3B <-> 8B) is not on the Hub in its original form:
+# the release is a zip in its GitHub repo (MIT). Pinned to that repo's commit and checked by hash,
+# so every machine stages byte-identical data; only train.json and dev.json are extracted (the
+# private test file has no answers). Read with Python's zipfile: not every image ships `unzip`.
+CFQ_DIR=$BENCH_DIR/convfinqa/raw
+CFQ_URL=https://github.com/czyssrs/ConvFinQA/raw/cf3eed2d5984960bf06bb8145bcea5e80b0222a6/data.zip
+CFQ_SHA256=d764271fae60d81b62e6d58dfc481807ebc8cfbcd633811241723c4a2101072a
+if [[ -f "$CFQ_DIR/data/train.json" && -f "$CFQ_DIR/data/dev.json" ]]; then
+  echo "[stage] convfinqa already present"
+else
+  echo "[stage] github.com/czyssrs/ConvFinQA -> $CFQ_DIR"
+  mkdir -p "$CFQ_DIR"
+  curl -fsSL -o "$CFQ_DIR/data.zip" "$CFQ_URL"
+  got=$( (sha256sum "$CFQ_DIR/data.zip" 2>/dev/null || shasum -a 256 "$CFQ_DIR/data.zip") | cut -d' ' -f1)
+  [[ "$got" == "$CFQ_SHA256" ]] \
+    || { echo "[stage] FAILED: convfinqa data.zip sha256 $got, expected $CFQ_SHA256" >&2; exit 1; }
+  python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2], ["data/train.json", "data/dev.json"])' \
+    "$CFQ_DIR/data.zip" "$CFQ_DIR"
+fi
+
 # Calibration and held-out texts for the ridge fit, in CHAT format. fit.py would otherwise STREAM
 # UltraChat from the Hub, which cannot work on an offline compute node -- so stage it now and pass
 # --texts-jsonl. Chat format matters: the plain-text files this script wrote before 2026-11-17 left

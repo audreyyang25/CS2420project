@@ -27,9 +27,10 @@ the reply instead, with two allowances, both because the dataset is ambiguous ra
 
   * a percentage and its fraction are the same answer. Golds for "what percentage ..." questions
     are stored as fractions (0.14136), and a model asked for a percentage writes 14.1%; and
-  * rounding. A reply matches when it is within 1% of the gold, or when it is the gold rounded to
-    the decimals the reply itself shows, given at least two significant figures ("14%" for
-    14.136%, but not "0" for 0.4).
+  * rounding. A reply matches when it is the gold rounded to the decimals the reply itself shows,
+    given at least two significant figures ("14%" for 14.136%, but not "0" for 0.4), or the gold
+    to its own stored 5 decimals. There is deliberately NO relative tolerance: it credits
+    arithmetic slips on large numbers (see `numbers_match`), which are what the pilot measures.
 
 Binary scores make `score_drop` three-valued, as on any accuracy benchmark; `delta_nll_gold` is the
 continuous signal. The scorer never credits a sign error: decreases are asked for as negatives.
@@ -52,7 +53,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -183,21 +183,32 @@ def parse_yes_no(output: str) -> str | None:
     return (hits[0] if marked else hits[-1]).lower()
 
 
-def numbers_match(pred: ParsedNumber, gold: float, rescale: bool, rel_tol: float = 0.01) -> bool:
-    """Within `rel_tol` of the gold, or the gold rounded to the reply's own decimals (2+ sig figs).
+#: The release stores golds rounded to 5 decimals (0.14136), so a reply more precise than its gold
+#: can differ from it by up to half a unit in the fifth decimal.
+GOLD_ABS_TOL = 5e-6
 
-    `rescale` also tries the reply as a percent of a fraction gold (x/100) and as a fraction of a
-    percent gold (x*100). Rounding is credited on the first two readings only: on the x*100 one a
-    reply's last digit would stand for hundreds.
+
+def numbers_match(pred: ParsedNumber, gold: float, rescale: bool) -> bool:
+    """The reply IS the gold, to the precision either side states. No relative tolerance.
+
+    Two allowances only: the gold's own rounding (`GOLD_ABS_TOL`), and the reply's -- the gold
+    rounded to the decimals the reply shows, given at least two significant figures ("14%" for
+    14.136%; not "0" for 0.4). A relative tolerance credits arithmetic slips on large numbers: at
+    1%, "25487" for 25587 (0.4% off) scored correct in the first pod smoke run (2026-11-28).
+
+    `rescale` also reads the reply as a percent of a fraction gold (x/100) or a fraction of a
+    percent gold (x*100); the reply's precision moves with it ("14.1%" is 0.141, three decimals).
+    Rounding is credited only where that precision is still at or below the units place.
     """
-    readings = [(1.0, pred.decimals, True)]
+    readings = [(1.0, 0)]
     if rescale:
-        readings += [(0.01, pred.decimals + 2, True), (100.0, 0, False)]
-    for scale, decimals, rounding in readings:
-        c = pred.value * scale
-        if math.isclose(c, gold, rel_tol=rel_tol, abs_tol=1e-9):
+        readings += [(0.01, 2), (100.0, -2)]
+    for scale, shift in readings:
+        diff = abs(pred.value * scale - gold)
+        if diff <= GOLD_ABS_TOL + 1e-12:
             return True
-        if rounding and pred.sig >= 2 and abs(c - gold) <= 0.5 * 10.0**-decimals + 1e-9:
+        decimals = pred.decimals + shift
+        if pred.sig >= 2 and decimals >= 0 and diff <= 0.5 * 10.0**-decimals + 1e-9:
             return True
     return False
 

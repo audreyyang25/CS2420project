@@ -150,8 +150,61 @@ def test_near_misses_on_a_percentage_still_fail(simple, output):
 def test_a_shifted_decimal_is_not_rescued_when_no_percentage_is_involved(simple):
     """x100 rescaling applies to percentages only; otherwise 255.87 for 25587 is just wrong."""
     assert _score(simple, 2, "Answer: 255.87") == 0.0
-    assert _score(simple, 2, "Answer: 25600") == 1.0, "0.05% off: inside the stated 1% tolerance"
-    assert _score(simple, 2, "Answer: 26000") == 0.0, "1.6% off: outside it"
+
+
+def test_an_arithmetic_slip_on_a_large_number_is_wrong(simple):
+    """The bug the first pod smoke run found (2026-11-28): with a 1% tolerance, the 3B's 25487 for
+    206588 - 181001 = 25587 (0.4% off) scored correct. Slips are what the pilot measures."""
+    assert _score(simple, 2, "25487") == 0.0
+    assert _score(simple, 2, "Answer: 25600") == 0.0, "an approximation is not the answer"
+    assert _score(simple, 2, "Answer: 25587.00") == 1.0
+
+
+def test_a_reply_more_precise_than_the_gold_matches_it():
+    """Golds are stored to 5 decimals: 0.14136 for 25587 / 181001 = 0.1413638..."""
+    c = Conversation(
+        "c", "convfinqa", "t", ["what percentage change does this represent?"], meta={"golds": [[0.14136]]}
+    )
+    assert _score(c, 0, "Answer: 14.13638%") == 1.0
+    assert _score(c, 0, "Answer: 0.1413638") == 1.0
+    assert _score(c, 0, "Answer: 0.1414638") == 0.0
+
+
+def test_a_fraction_reply_to_a_percent_valued_gold():
+    """A gold read straight from a table may already be a percent (14.136); the x100 reading."""
+    c = Conversation(
+        "c", "convfinqa", "t", ["what was the percentage of revenue?"], meta={"golds": [[14.136]]}
+    )
+    assert _score(c, 0, "Answer: 0.1414") == 1.0
+    assert _score(c, 0, "Answer: 0.14") == 1.0
+    assert _score(c, 0, "Answer: 0.1") == 0.0
+
+
+# Every cold reply of the first pod smoke run (2026-11-28, 3B, direct style), judged by hand.
+SMOKE_REPLIES = [
+    ("181001", 181001.0, "what about in 2008?", 1.0),
+    ("25487", 25587.0, "what is the difference?", 0.0),
+    ("14.1%", 0.14136, "what percentage change does this represent?", 1.0),
+    ("9244.9", 9244.9, "what was the total in 2008?", 1.0),
+    ("-177.3", 117.3, "what was the change?", 0.0),
+    ("-1.3%", 0.01269, "what percentage change does this represent?", 0.0),
+    ("-26.1%", -0.2405, "what is this fluctuation as a percentage?", 0.0),
+    ("2.1%", 0.0211, "what percentage does this represent?", 1.0),
+    ("32.84%", -0.2616, "what is the difference between the percentages?", 0.0),
+    ("-7.51 / 100 = -0.0751", -0.0894, "how much does this represent in relation to 2004?", 0.0),
+    ("-5.47", -24.05, "what was the fluctuation?", 0.0),
+    ("-24.05 / 100 = -24.05%", -0.2405, "what is this fluctuation as a percentage of the 2004 price?", 1.0),
+    ("2.11 / 100 = 2.11%", 0.0211, "what percentage does this represent?", 1.0),
+    ("-21.94%", -0.2616, "what is the difference between the percentages?", 0.0),
+    ("10266501", 8453601.0, "and in 2009?", 0.0),
+    ("(5923147 / 8453591) * 100 = 70.1%", 0.70067, "what percentage does this represent?", 1.0),
+]
+
+
+@pytest.mark.parametrize(("reply", "gold", "question", "expected"), SMOKE_REPLIES)
+def test_smoke_run_replies_score_as_judged_by_hand(reply, gold, question, expected):
+    c = Conversation("c", "convfinqa", "t", [question], meta={"golds": [[gold]]})
+    assert _score(c, 0, reply) == expected
 
 
 def test_signs_are_not_forgiven(hybrid):

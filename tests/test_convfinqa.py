@@ -212,3 +212,16 @@ def test_turn_kinds_come_from_the_gold_program(tmp_path):
 def test_an_unscored_turn_is_none_not_zero(root):
     c = convfinqa_adapter(root=root).conversations[0]
     assert convfinqa_adapter(root=root).scorer(c, 99, "1") is None
+
+
+def test_report_segments_cut_out_each_part_of_the_report(root):
+    """recompute_pretext / _table / _posttext hand exactly these spans of `system` to the target."""
+    c = convfinqa_adapter(root=root).conversations[0]
+    seg = {k: c.system[a:b] for k, (a, b) in c.meta["segments"].items()}
+    assert seg == {
+        "pretext": "revenue grew . costs fell .",
+        "table": "Table:\n | 2009 | 2008\nnet cash | $ 206588 | $ 181001",
+        "posttext": "see note 4 .",
+    }
+    spans = [c.meta["segments"][k] for k in ("pretext", "table", "posttext")]
+    assert spans == sorted(spans) and spans[-1][1] == len(c.system)

@@ -1335,3 +1335,251 @@ def test_runner_rejects_a_timing_block_that_measures_nothing():
 
     with pytest.raises(ValueError):
         LabelRunner(None, None, timing_repeats=0)
+
+
+# ------------------------------------------------------------------- recompute_S: which part to rebuild
+
+
+def _conv_with_segments():
+    from kvroute.bench.base import Conversation
+
+    shared = "answer briefly"
+    system = shared + "\n\nReport:\nrevenue rose\nTable:\n2009 | 7\nsee note"
+    t0 = system.index("Table:")
+    return Conversation(
+        conv_id="seg1",
+        benchmark="stub",
+        task_type="chat",
+        system=system,
+        user_turns=["what rose?", "by how much?"],
+        meta={"shared_prefix": shared, "segments": {"table": [t0, t0 + len("Table:\n2009 | 7")]}},
+    )
+
+
+def _setup_segments(runner):
+    import torch
+
+    runner.shared_prefix_resident = True
+    conv = _conv_with_segments()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    x = torch.tensor([hist_ids])
+    with torch.no_grad():
+        src_cache = runner.pair.src(input_ids=x, use_cache=True).past_key_values
+        true = runner.pair.tgt(input_ids=x, use_cache=True).past_key_values
+    return conv, history, hist_ids, prompt_ids, src_cache, true
+
+
+def _layers(cache):
+    from kvtransfer.hf import cache_layer, cache_num_layers
+
+    return [cache_layer(cache, li) for li in range(cache_num_layers(cache))]
+
+
+def test_recompute_conditions_are_translating_and_named_by_segment():
+    from kvroute.labels.run import conditions_for_rollout
+    from kvroute.schema import CONDITION_RE, is_translating_condition
+
+    for c in ("recompute_table", "recompute_system", "recompute_dialogue"):
+        assert CONDITION_RE.match(c) and is_translating_condition(c)
+    for bad in ("recompute_", "recompute_Table", "recompute_1"):
+        assert not CONDITION_RE.match(bad)
+    assert not is_translating_condition("cold") and not is_translating_condition("resume_4")
+    assert "recompute_table" in conditions_for_rollout(["cold", "recompute_table"], "src")
+    assert "recompute_table" not in conditions_for_rollout(["cold", "recompute_table"], "tgt")
+    rec = _rec(condition="recompute_table", translator="ridge_k8", translate_ms=1.0)
+    assert (rec.condition_kind, rec.segment, rec.is_translating, rec.hybrid_n) == (
+        "recompute",
+        "table",
+        True,
+        None,
+    )
+    with pytest.raises(ValueError):
+        _rec(condition="recompute_table", translator=None)  # a translating condition names its translator
+
+
+@needs_torch
+def test_segment_spans_follow_the_characters(runner_and_conv):
+    """The stub tokenizer is one token per character, so the spans can be checked exactly."""
+    runner, _, _ = runner_and_conv
+    conv, _, hist_ids, _, _, _ = _setup_segments(runner)
+    head = len(runner.chat_ids([{"role": "system", "content": ""}]))  # BOS + the role tag
+    sys_end = len(runner.chat_ids([{"role": "system", "content": conv.system}]))
+    c0, c1 = conv.meta["segments"]["table"]
+    assert runner.segment_span(conv, hist_ids, "table") == (head + c0, head + c1)
+    assert runner.segment_span(conv, hist_ids, "system") == (head + len("answer briefly"), sys_end)
+    assert runner.segment_span(conv, hist_ids, "dialogue") == (sys_end, len(hist_ids))
+    runner.shared_prefix_resident = False
+    assert runner.segment_span(conv, hist_ids, "system")[0] == head, "no resident prefix: the whole message"
+    with pytest.raises(RuntimeError, match="no segment"):
+        runner.segment_span(conv, hist_ids, "footnotes")
+
+
+@needs_torch
+def test_recompute_dialogue_is_hybrid_of_the_same_length(runner_and_conv):
+    """Two names for one cache: rebuilding every earlier turn = hybrid_N with N = their length."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache, _ = _setup_segments(runner)
+    a, b = runner.segment_span(conv, hist_ids, "dialogue")
+    out_r = runner.build_target_cache("recompute_dialogue", hist_ids, prompt_ids, src_cache, conv, 1, history)
+    out_h = runner.build_target_cache(f"hybrid_{b - a}", hist_ids, prompt_ids, src_cache, conv, 1, history)
+    assert torch.allclose(out_r[0], out_h[0], atol=1e-5), "same first-token logits"
+    assert out_r[2] == out_h[2] and out_r[5] == out_h[5], "same length and prefill tokens"
+    for (kr, vr), (kh, vh) in zip(_layers(out_r[1]), _layers(out_h[1]), strict=True):
+        assert torch.allclose(kr, kh, atol=1e-5) and torch.allclose(vr, vh, atol=1e-5)
+
+
+@needs_torch
+def test_recompute_system_makes_the_document_exact_and_keeps_the_dialogue_translated(runner_and_conv):
+    """The resident prefix is exact and the document is computed on top of it, so everything up to
+    the end of the system message is the target's own KV; the dialogue stays translated."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache, true = _setup_segments(runner)
+    a, b = runner.segment_span(conv, hist_ids, "system")
+    H = len(hist_ids)
+    _, cache, past, _, _, prefill_tokens = runner.build_target_cache(
+        "recompute_system", hist_ids, prompt_ids, src_cache, conv, 1, history
+    )
+    translated = runner.tr.apply(src_cache, n_tokens=H)
+    assert past == H + len(prompt_ids) and prefill_tokens == (b - a) + len(prompt_ids)
+    for (k, v), (kt, vt), (tk, tv) in zip(_layers(cache), _layers(true), _layers(translated), strict=True):
+        assert torch.allclose(k[:, :, :b], kt[:, :, :b], atol=1e-5), "document exact"
+        assert torch.allclose(v[:, :, :b], vt[:, :, :b], atol=1e-5)
+        assert torch.equal(k[:, :, b:H], tk[:, :, b:H]), "dialogue untouched"
+        assert torch.equal(v[:, :, b:H], tv[:, :, b:H])
+
+
+@needs_torch
+def test_recompute_of_an_inner_segment_changes_only_that_segment(runner_and_conv):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache, _ = _setup_segments(runner)
+    a, b = runner.segment_span(conv, hist_ids, "table")
+    H, P = len(hist_ids), len(runner.shared_prefix_ids(conv))
+    out = runner.build_target_cache("recompute_table", hist_ids, prompt_ids, src_cache, conv, 1, history)
+    translated = runner.tr.apply(src_cache, n_tokens=H)
+    for (k, _), (tk, _) in zip(_layers(out[1]), _layers(translated), strict=True):
+        assert torch.equal(k[:, :, P:a], tk[:, :, P:a]), "before the segment: translated (after the prefix)"
+        assert not torch.allclose(k[:, :, a:b], tk[:, :, a:b], atol=1e-5), "the segment: recomputed"
+        assert torch.equal(k[:, :, b:H], tk[:, :, b:H]), "after the segment: translated, untouched"
+
+
+@needs_torch
+def test_run_turn_records_recompute_and_skips_an_unknown_segment(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_segments()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    conds = ["cold", "recompute_table", "recompute_dialogue", "recompute_footnotes"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert set(by) == {"cold", "recompute_table", "recompute_dialogue"}, "an unknown segment is skipped"
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    a, b = runner.segment_span(conv, hist_ids, "table")
+    r = by["recompute_table"]
+    assert r.translator == runner.tr.name and r.translate_ms >= 0
+    assert r.prefill_tokens == (b - a) + len(prompt_ids)
+    assert r.kl_cold_vs_cond is not None and r.kl_cold_vs_cond >= 0
+
+
+# --------------------------------------------- recompute_S, scattered: questions / answers / special
+
+
+def test_runs_and_lcp():
+    from kvroute.labels.run import _lcp, _runs
+
+    assert _runs([3, 4, 5, 9]) == [(3, 6), (9, 10)] and _runs([]) == []
+    assert _lcp([1, 2, 3], [1, 2, 4]) == 2 and _lcp([1, 2], [1, 2, 3]) == 2
+
+
+@needs_torch
+def test_question_and_answer_spans_are_exactly_their_text(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _, _ = _setup_segments(runner)
+    enc = runner.pair.tok.encode
+    (q,) = runner.segment_spans(conv, hist_ids, history, "questions")
+    (a,) = runner.segment_spans(conv, hist_ids, history, "answers")
+    assert hist_ids[q[0] : q[1]] == enc("what rose?")[1:]
+    assert hist_ids[a[0] : a[1]] == enc("revenue")[1:]
+    assert q[1] <= a[0], "the question comes first, and the two never overlap"
+
+
+@needs_torch
+def test_special_spans_are_the_tokenizers_special_tokens(runner_and_conv):
+    """The stub has no special tokens of its own; mark its role-tag brackets special instead."""
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _, _ = _setup_segments(runner)
+    lt, gt = runner.pair.tok.encode("<")[1], runner.pair.tok.encode(">")[1]
+    runner._special = {lt, gt}
+    spans = runner.segment_spans(conv, hist_ids, history, "special")
+    covered = {i for a, b in spans for i in range(a, b)}
+    floor = len(runner.shared_prefix_ids(conv))
+    assert covered == {i for i, t in enumerate(hist_ids) if t in (lt, gt) and i >= floor}
+    with pytest.raises(RuntimeError, match="empty"):
+        runner._special = set()
+        runner._span_memo.clear()
+        runner.segment_spans(conv, hist_ids, history, "special")
+
+
+@needs_torch
+def test_rebuilding_everything_after_the_prefix_reproduces_the_targets_own_cache(runner_and_conv):
+    """Spans are rebuilt in order, each on top of the ones before, so two adjacent spans covering
+    the whole history after the exact prefix must give exactly what the target computes itself."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, _, hist_ids, _, src_cache, true = _setup_segments(runner)
+    P, H = len(runner.shared_prefix_ids(conv)), len(hist_ids)
+    m = (P + H) // 2
+    cache, _, _ = runner.rebuild_spans(src_cache, conv, hist_ids, [(P, m), (m, H)])
+    for (k, v), (kt, vt) in zip(_layers(cache), _layers(true), strict=True):
+        assert k.shape[2] == H
+        assert torch.allclose(k, kt, atol=1e-5) and torch.allclose(v, vt, atol=1e-5)
+
+
+@needs_torch
+def test_a_scattered_rebuild_changes_only_its_spans(runner_and_conv):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache, _ = _setup_segments(runner)
+    P, H = len(runner.shared_prefix_ids(conv)), len(hist_ids)
+    spans = runner.segment_spans(conv, hist_ids, history, "questions") + runner.segment_spans(
+        conv, hist_ids, history, "answers"
+    )
+    cache, _, _ = runner.rebuild_spans(src_cache, conv, hist_ids, spans)
+    translated = runner.tr.apply(src_cache, n_tokens=H)
+    inside = {i for a, b in spans for i in range(a, b)}
+    outside = [i for i in range(P, H) if i not in inside]
+    for (k, _), (tk, _) in zip(_layers(cache), _layers(translated), strict=True):
+        assert torch.equal(k[:, :, outside], tk[:, :, outside]), "outside the spans: translated, untouched"
+        ins = sorted(inside)
+        assert not torch.allclose(k[:, :, ins], tk[:, :, ins], atol=1e-5), "inside: recomputed"
+
+
+@needs_torch
+def test_run_turn_records_questions_and_answers(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_segments()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    conds = ["cold", "recompute_questions", "recompute_answers", "recompute_special"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    # the stub tokenizer has no special tokens, so recompute_special is empty here and skipped
+    assert set(by) == {"cold", "recompute_questions", "recompute_answers"}
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    for name in ("questions", "answers"):
+        spans = runner.segment_spans(conv, hist_ids, history, name)
+        rec = by[f"recompute_{name}"]
+        assert rec.prefill_tokens == sum(b - a for a, b in spans) + len(prompt_ids)
+        assert rec.segment == name and rec.kl_cold_vs_cond is not None

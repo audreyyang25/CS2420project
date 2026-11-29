@@ -60,7 +60,7 @@ from kvroute.bench.base import Conversation, load_benchmark  # noqa: E402
 from kvroute.config import load_config  # noqa: E402
 from kvroute.labels.safety import SafetyThresholds, score_drop  # noqa: E402
 from kvroute.provenance import JsonlWriter, existing_keys, git_sha, run_meta  # noqa: E402
-from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord  # noqa: E402
+from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord, is_translating_condition  # noqa: E402
 from kvroute.translate.pair import ModelPair, chat_token_ids, crop_cache, resolve_pair  # noqa: E402
 from kvroute.translate.ridge import RidgeTranslator  # noqa: E402
 
@@ -105,7 +105,7 @@ ROLLOUT_CONDITIONS = {
     #   resume_N lives on the tgt rollout: it needs the target to hold a cache of its own.
     #   nohist ignores the history, so it is the same on either trajectory; it lives on src, beside
     #        the handoffs it is the floor for, and is not run twice.
-    "src": ("cold", "translated", "text", "nohist"),  # plus any hybrid_N
+    "src": ("cold", "translated", "text", "nohist"),  # plus any hybrid_N and recompute_S
     "tgt": ("warm", "cold"),  # plus any resume_N
 }
 
@@ -116,7 +116,7 @@ def conditions_for_rollout(conditions: list[str], rollout: str) -> list[str]:
         c
         for c in conditions
         if c in allowed
-        or (rollout == "src" and c.startswith("hybrid_"))
+        or (rollout == "src" and is_translating_condition(c))
         or (rollout == "tgt" and c.startswith("resume_"))
     ]
     if "cold" not in keep:
@@ -141,6 +141,30 @@ def _resume_prefix_len(history_tokens: int, gap: int) -> int:
             f"just 'cold'. Skip this condition for short histories."
         )
     return n_warm
+
+
+SCATTERED_SEGMENTS = ("questions", "answers", "special")
+"""`recompute_S` segments spread across the dialogue rather than one stretch of it (see
+`LabelRunner.segment_spans`). Reserved: an adapter's `meta["segments"]` must not use these names,
+nor `system` / `dialogue`."""
+
+
+def _lcp(ids: list[int], ref: list[int]) -> int:
+    """Length of the longest common prefix of two token lists."""
+    return next(
+        (i for i, (x, y) in enumerate(zip(ids, ref, strict=False)) if x != y), min(len(ids), len(ref))
+    )
+
+
+def _runs(positions: list[int]) -> list[tuple[int, int]]:
+    """Sorted positions as maximal [a, b) runs: [3, 4, 5, 9] -> [(3, 6), (9, 10)]."""
+    out: list[tuple[int, int]] = []
+    for p in positions:
+        if out and out[-1][1] == p:
+            out[-1] = (out[-1][0], p + 1)
+        else:
+            out.append((p, p + 1))
+    return out
 
 
 def _clamp_kl(kl: float, condition: str, conv_id: str, turn_idx: int) -> float:
@@ -253,6 +277,170 @@ class LabelRunner:
         b = self.chat_ids([{"role": "system", "content": shared}])
         n = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
         return a[:n]
+
+    def segment_span(self, conv: Conversation, hist_ids: list[int], name: str) -> tuple[int, int]:
+        """[a, b): the history positions that `recompute_<name>` hands back to the target.
+
+        `system`    the system message after its shared prefix when that is resident (else after
+                    the template header), through its end-of-turn token: the conversation's own
+                    document -- CoQA's passage, ConvFinQA's report.
+        `dialogue`  every earlier turn: from the end of the system message to the end of the history.
+        other       a segment the adapter declares as character offsets into the system message,
+                    `conv.meta["segments"][name] = [c0, c1]` (ConvFinQA: pretext, table, posttext).
+
+        Character offsets become token positions the way `shared_prefix_ids` finds its boundary: the
+        longest common token prefix of the history and the system message cut at that character, so
+        a BPE merge across a boundary moves it by a token rather than misaligning it. Raises
+        RuntimeError for an unknown or empty segment, which `run_turn` logs and skips.
+        """
+        if not conv.system:
+            raise RuntimeError(f"{conv.conv_id}: no system message, so no segment {name!r}")
+
+        def lcp(ids: list[int]) -> int:
+            return next(
+                (i for i, (x, y) in enumerate(zip(ids, hist_ids, strict=False)) if x != y),
+                min(len(ids), len(hist_ids)),
+            )
+
+        def at(c: int) -> int:  # the token boundary at character c of the system message
+            return lcp(self.chat_ids([{"role": "system", "content": conv.system[:c]}]))
+
+        sys_end = lcp(self.chat_ids([{"role": "system", "content": conv.system}]))
+        segments = conv.meta.get("segments") or {}
+        if name == "dialogue":
+            a, b = sys_end, len(hist_ids)
+        elif name == "system":
+            shared = conv.meta.get("shared_prefix") or ""
+            resident = self.shared_prefix_resident and shared and conv.system.startswith(shared)
+            a, b = at(len(shared) if resident else 0), sys_end
+        elif name in segments:
+            c0, c1 = segments[name]
+            a, b = at(int(c0)), at(int(c1))
+        else:
+            raise RuntimeError(
+                f"{conv.conv_id}: no segment {name!r}; known: system, dialogue, {', '.join(sorted(segments))}"
+            )
+        if not 0 < a < b <= len(hist_ids):
+            raise RuntimeError(
+                f"{conv.conv_id}: segment {name!r} is empty here ([{a}, {b}) of {len(hist_ids)})"
+            )
+        return a, b
+
+    def segment_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], name: str
+    ) -> list[tuple[int, int]]:
+        """Every [a, b) that `recompute_<name>` hands back to the target, sorted and disjoint.
+
+        One span for the segments `segment_span` knows. Many for the parts scattered through the
+        dialogue (`SCATTERED_SEGMENTS`):
+          `questions`  the text of every earlier user message;
+          `answers`    the text of every earlier assistant message;
+          `special`    every special token of the chat template (<|start_header_id|>,
+                       <|end_header_id|>, <|eot_id|>, ...): the translator's known weak spot.
+        A message's role header and end-of-turn token are template, not text, so `questions`,
+        `answers` and `special` never overlap. Positions inside the resident shared prefix (exact
+        already) and position 0 (the target's own BOS) are never handed back.
+
+        Remembered per turn: finding the boundaries re-renders the chat template, which must not be
+        charged to TTFT. The first (warm-up) repeat computes them; the timed repeats reuse them.
+        """
+        memo = self.__dict__.setdefault("_span_memo", {})
+        key = (conv.conv_id, len(hist_ids), name, self.shared_prefix_resident)
+        if key in memo:
+            return memo[key]
+        if name in ("questions", "answers"):
+            role = "user" if name == "questions" else "assistant"
+            spans = [(a, b) for r, a, b in self._message_spans(conv, hist_ids, history) if r == role]
+        elif name == "special":
+            special = self._special_ids()
+            spans = _runs([i for i, t in enumerate(hist_ids) if t in special])
+        else:
+            spans = [self.segment_span(conv, hist_ids, name)]
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        spans = [(max(a, floor), b) for a, b in spans if b > max(a, floor)]
+        if not spans:
+            raise RuntimeError(f"{conv.conv_id}: segment {name!r} is empty here")
+        memo[key] = spans
+        return spans
+
+    def _message_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict]
+    ) -> list[tuple[str, int, int]]:
+        """(role, text_start, text_end) of every earlier message, in history positions. The text
+        starts where the same message with empty content stops matching the history, and ends
+        before any special tokens that close the message (Llama 3: <|eot_id|>)."""
+        head = [{"role": "system", "content": conv.system}] if conv.system else []
+        special = self._special_ids()
+        out = []
+        for k, msg in enumerate(history):
+            prefix = head + list(history[:k])
+            c0 = _lcp(self.chat_ids([*prefix, {"role": msg["role"], "content": ""}]), hist_ids)
+            c1 = _lcp(self.chat_ids([*prefix, msg]), hist_ids)
+            while c1 > c0 and hist_ids[c1 - 1] in special:
+                c1 -= 1
+            if c1 > c0:
+                out.append((msg["role"], c0, c1))
+        return out
+
+    def _special_ids(self) -> set[int]:
+        """The tokenizer's special tokens: its added tokens marked special (Llama 3's chat-template
+        tokens are among them) and its named ones (BOS, EOS, ...)."""
+        if getattr(self, "_special", None) is None:
+            tok = self.pair.tok
+            added = getattr(tok, "added_tokens_decoder", None) or {}
+            ids = {int(i) for i, t in added.items() if getattr(t, "special", False)}
+            self._special = ids | set(getattr(tok, "all_special_ids", None) or [])
+        return self._special
+
+    @torch.no_grad()
+    def rebuild_spans(self, src_cache, conv: Conversation, hist_ids: list[int], spans: list[tuple[int, int]]):
+        """The translated history with `spans` recomputed by the target. Returns
+        (cache over the H history positions, translate_ms, rebuild_ms).
+
+        In order: each span is computed on top of everything before it -- translated KV, the
+        resident prefix, and the spans already rebuilt -- so rebuilding every position after the
+        resident prefix reproduces the target's own cache. Between spans, the translated KV is
+        re-attached; HF caches grow by concatenation, so each re-attach is a copy, timed inside TTFT
+        like every other append here. Many small spans therefore mean many small forward passes:
+        a serving system that batched them would be faster, so TTFT is an upper bound for the
+        scattered segments, and the share of tokens rebuilt is the fairer cost.
+        """
+        H = len(hist_ids)
+        tgt = self.pair.load("tgt")
+        full = self.tr.apply(src_cache, n_tokens=H)
+        translate_ms = float(self.tr.last_translate_ms or 0.0)
+        kvs = cache_to_list(full, clone=False)
+        a0 = spans[0][0]
+        # Views, not copies: the first update concatenates into new tensors, and the only in-place
+        # write (the resident prefix) lands in [0, P) with P <= a0.
+        cache = list_to_cache([(k[:, :, :a0], v[:, :, :a0]) for k, v in kvs], tgt)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        self.splice_shared_prefix(cache, conv, hist_ids, a0)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        self.last_resident_ms = (time.perf_counter() - t0) * 1e3
+        rebuild_ms, pos = 0.0, a0
+        for a, b in spans:
+            if a > pos:
+                cache = self._append_kv(cache, kvs, pos, a)
+            _, cache, ms = self._prefill(tgt, hist_ids[a:b], cache=cache, past_len=a)
+            rebuild_ms += ms
+            pos = b
+        if pos < H:
+            cache = self._append_kv(cache, kvs, pos, H)
+        return cache, translate_ms, rebuild_ms
+
+    def _append_kv(self, cache, kvs, lo: int, hi: int):
+        """`cache` with positions [lo, hi) of the per-layer (K, V) list `kvs` appended."""
+        return list_to_cache(
+            [
+                (torch.cat([k, tk[:, :, lo:hi]], dim=2), torch.cat([v, tv[:, :, lo:hi]], dim=2))
+                for (k, v), (tk, tv) in zip(cache_to_list(cache, clone=False), kvs, strict=True)
+            ],
+            self.pair.load("tgt"),
+        )
 
     @torch.no_grad()
     def splice_shared_prefix(self, cache, conv: Conversation, hist_ids: list[int], n_positions: int) -> int:
@@ -485,6 +673,22 @@ class LabelRunner:
         if self.tr is None:
             raise RuntimeError(f"condition {condition!r} needs a translator; pass --translator")
 
+        if m and m.group("seg"):
+            # recompute_S: WHICH part to rebuild, where hybrid_N asks how much. Translate the whole
+            # history and give the target back the spans of segment S to compute itself, in order;
+            # everything else keeps the translated KV from the source's own pass.
+            spans = self.segment_spans(conv, hist_ids, history, m.group("seg"))
+            cache, translate_ms, rebuild_ms = self.rebuild_spans(src_cache, conv, hist_ids, spans)
+            logits, cache, prompt_ms = self._prefill(tgt, prompt_ids, cache=cache, past_len=H)
+            return (
+                logits,
+                cache,
+                H + len(prompt_ids),
+                (translate_ms, rebuild_ms + prompt_ms),
+                summary_tokens,
+                sum(b - a for a, b in spans) + len(prompt_ids),
+            )
+
         n_cold = int(m.group("n")) if m and m.group("n") else 0
         n_translate = max(H - n_cold, 0)
         if n_translate == 0:
@@ -656,7 +860,7 @@ class LabelRunner:
         # baseline that was fixed before any of them ran. None on an escalation, where cold is it.
         ref_score = self._reference_score(conv, turn_idx, history, scorer, rollout_answer)
 
-        needs_translation = any(c == "translated" or c.startswith("hybrid_") for c in conditions)
+        needs_translation = any(is_translating_condition(c) for c in conditions)
         needs_tgt_cache = "warm" in conditions or (with_probe and needs_translation)
 
         # the source's cache for exactly this history: re-prefilled rather than carried forward, so
@@ -932,7 +1136,7 @@ class LabelRunner:
             src_model=self.history_model_slug,
             tgt_model=self.pair.tgt_slug,
             condition=cond,
-            translator=(self.tr.name if (cond == "translated" or cond.startswith("hybrid_")) else None),
+            translator=(self.tr.name if is_translating_condition(cond) else None),
             ttft_ms=ttft_ms,
             prefill_ms=prefill_ms,
             prefill_tokens=prefill_tokens,
@@ -1082,7 +1286,7 @@ def main(argv=None) -> int:
     pair = ModelPair(src_slug, tgt_slug)
     tr = None
     tr_path = args.translator or cfg.get("translator_ckpt")
-    if any(c == "translated" or c.startswith("hybrid_") for c in conditions):
+    if any(is_translating_condition(c) for c in conditions):
         if not tr_path or not Path(tr_path).exists():
             raise SystemExit(f"conditions {conditions} need a fitted translator; {tr_path!r} not found")
         tr = RidgeTranslator.load(tr_path, device=pair.device, offload=args.translator_offload).bind(pair)

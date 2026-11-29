@@ -241,6 +241,30 @@ def render_report(pre_text: list[str], table: list[list[str]], post_text: list[s
     ).strip()
 
 
+def report_segments(
+    pre_text: list[str], table: list[list[str]], post_text: list[str]
+) -> dict[str, list[int]]:
+    """Character spans [c0, c1) of the report's parts in `render_report`'s output: `pretext` (the
+    text before the table), `table` ("Table:" and its rows) and `posttext`. A part that is empty in
+    this report is left out. labels/run.py's `recompute_<part>` hands exactly that span back to the
+    target to recompute (see `LabelRunner.segment_span`)."""
+    report = render_report(pre_text, table, post_text)
+    pre = " ".join(s.strip() for s in pre_text if s.strip())
+    rows = "\n".join(" | ".join(str(c).strip() for c in row) for row in table)
+    post = " ".join(s.strip() for s in post_text if s.strip())
+    out: dict[str, list[int]] = {}
+    if pre:
+        out["pretext"] = [0, len(pre)]
+    if rows.strip():
+        block = f"Table:\n{rows}".strip()
+        t0 = report.find(block, len(pre))
+        if t0 >= 0:
+            out["table"] = [t0, t0 + len(block)]
+    if post:
+        out["posttext"] = [len(report) - len(post), len(report)]
+    return out
+
+
 def _conversation(raw: dict, source_split: str) -> Conversation | None:
     ann = raw.get("annotation") or {}
     questions = [str(q).strip() for q in ann.get("dialogue_break") or []]
@@ -251,14 +275,18 @@ def _conversation(raw: dict, source_split: str) -> Conversation | None:
     questions, answers = questions[:n], answers[:n]
     kind = "double" if str(raw["id"]).startswith("Double") else "single"
     golds = [_format_gold(a) for a in answers]
+    head = f"{INSTRUCTION}\n\nReport:\n"
+    parts = report_segments(raw["pre_text"], raw["table"], raw["post_text"])
     return Conversation(
         conv_id=f"convfinqa_{raw['id']}",
         benchmark="convfinqa",
         task_type=f"convfinqa_{kind}",
         user_turns=questions,
         reference=golds,
-        system=f"{INSTRUCTION}\n\nReport:\n{render_report(raw['pre_text'], raw['table'], raw['post_text'])}",
+        system=head + render_report(raw["pre_text"], raw["table"], raw["post_text"]),
         meta={
+            # character spans in `system`, for recompute_pretext / _table / _posttext
+            "segments": {k: [len(head) + c0, len(head) + c1] for k, (c0, c1) in parts.items()},
             "answers": [a.strip().lower() if isinstance(a, str) else float(a) for a in answers],
             "golds": [[g] for g in golds],
             "programs": list(ann.get("turn_program") or [])[:n],

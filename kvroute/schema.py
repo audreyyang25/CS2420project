@@ -26,7 +26,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 # ------------------------------------------------------------------------------------ conditions
 
 CONDITION_RE = re.compile(
-    r"^(?:warm|cold|translated|text|nohist|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*))$"
+    r"^(?:warm|cold|translated|text|nohist"
+    r"|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*)"
+    r"|recompute_(?P<seg>[a-z]+))$"
 )
 """Allowed values of `TurnRecord.condition`, the handoff used to give the target model the history.
 
@@ -42,8 +44,17 @@ nohist      the quality FLOOR: the target gets the system message and this turn'
 hybrid_N    translate the prefix, cold-prefill the last N tokens (e.g. "hybrid_64")
 resume_N    switch to a model that served an EARLIER turn, so it still holds a valid cache prefix
             and only the N-token gap since then is cold-prefilled (e.g. "resume_256")
+recompute_S translate the history, but let the target recompute segment S of it, keeping the
+            translated cache after S (added 2026-11-29). `hybrid_N` asks HOW MUCH to rebuild;
+            this asks WHICH PART. S is `system` (the conversation-specific system message: CoQA's
+            passage, ConvFinQA's report), `dialogue` (every earlier turn), a segment the adapter
+            declares in `conv.meta["segments"]` (ConvFinQA: pretext, table, posttext), or one of
+            the parts scattered through the dialogue: `questions` (the text of every user turn),
+            `answers` (of every assistant turn), `special` (the chat template's special tokens).
+            labels/run.py's `segment_spans` turns S into history positions.
 
-`N` is carried in the string, as in the turn-record schema, and read back via `.gap_n`.
+`N` is carried in the string, as in the turn-record schema, and read back via `.gap_n`; `S` via
+`.segment`.
 
 `resume_N` is lossless. A prefix cache is exactly correct in a causal model -- a token's KV depends
 only on tokens before it -- so resuming gives the same distribution as `cold` at a fraction of the
@@ -53,11 +64,22 @@ that cache is still resident, which is a serving-system assumption, not a model 
 """
 
 BASE_CONDITIONS = ("warm", "cold", "translated", "text", "nohist")
-TRANSLATING_CONDITIONS = ("translated",)  # plus every hybrid_N; see `TurnRecord.is_translating`
+TRANSLATING_CONDITIONS = ("translated",)  # plus every hybrid_N and recompute_S: is_translating_condition
 SAME_MODEL_CONDITIONS = ("warm",)  # plus every resume_N: the target reuses its OWN cache
 REFERENCE_CONDITIONS = ("nohist",)
 """Labelled for comparison only, never offered to the router: route/table.py skips them, and
 predict/ never fits them (its LOSSY_KINDS do not list them)."""
+
+
+def is_translating_condition(condition: str) -> bool:
+    """True for the conditions that hand over a translated cache: `translated`, every `hybrid_N` and
+    every `recompute_S`. The one place that says so -- labels/ and route/ ask here rather than
+    matching prefixes themselves, so a new translating condition cannot be missed by one stage."""
+    m = CONDITION_RE.match(condition)
+    if condition in TRANSLATING_CONDITIONS:
+        return True
+    return bool(m and (m.group("kind") == "hybrid" or m.group("seg")))
+
 
 # ---------------------------------------------------------------------------------------- models
 
@@ -259,9 +281,17 @@ class TurnRecord(BaseModel):
 
     @property
     def condition_kind(self) -> str:
-        """'warm' | 'cold' | 'translated' | 'text' | 'nohist' | 'hybrid' | 'resume'."""
+        """'warm' | 'cold' | 'translated' | 'text' | 'nohist' | 'hybrid' | 'resume' | 'recompute'."""
         m = CONDITION_RE.match(self.condition)
-        return m.group("kind") if m and m.group("kind") else self.condition
+        if m and m.group("kind"):
+            return m.group("kind")
+        return "recompute" if m and m.group("seg") else self.condition
+
+    @property
+    def segment(self) -> str | None:
+        """The S of a recompute_S condition (`system`, `dialogue`, `table`, ...); None otherwise."""
+        m = CONDITION_RE.match(self.condition)
+        return m.group("seg") if m else None
 
     @property
     def gap_n(self) -> int | None:
@@ -295,8 +325,8 @@ class TurnRecord(BaseModel):
 
     @property
     def is_translating(self) -> bool:
-        """True for `translated` and every `hybrid_N`: the conditions that use a translator."""
-        return self.condition in TRANSLATING_CONDITIONS or self.condition.startswith("hybrid_")
+        """True for `translated`, every `hybrid_N` and every `recompute_S`: they use a translator."""
+        return is_translating_condition(self.condition)
 
     @property
     def key(self) -> tuple[str, str, int, str, str]:
@@ -310,7 +340,8 @@ class TurnRecord(BaseModel):
     def _check_condition(cls, v: str) -> str:
         if not CONDITION_RE.match(v):
             raise ValueError(
-                f"condition must be one of {BASE_CONDITIONS}, 'hybrid_N' or 'resume_N' with N >= 1, got {v!r}"
+                f"condition must be one of {BASE_CONDITIONS}, 'hybrid_N' or 'resume_N' with N >= 1, "
+                f"or 'recompute_S' with S lower-case letters, got {v!r}"
             )
         return v
 

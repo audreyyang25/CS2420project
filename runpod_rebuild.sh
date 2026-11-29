@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# The KV rebuild study on one pod, unattended: how much of a translated cache the target should
+# recompute (hybrid_N) and which part (recompute_S), 3B -> 8B, on ConvFinQA and on CoQA / QuAC.
+# Configs: labels_recompute_{convfinqa,convqa}. Pod setup: CLAUDE.md > "Pods: code and venv on /root".
+#
+#   tmux new -s rebuild
+#   bash runpod_rebuild.sh          # resumable: rerun the same command; records on disk are skipped
+#
+# Steps (each one's full output in logs/rb_<step>.log; progress in logs/runpod_rebuild.log):
+#   preflight   the translator and the data are there, and runpodctl can see this pod (it must, to
+#               stop it). A missing input stops the run here, in seconds.
+#   cpu_tests   the CPU suite on this environment
+#   smoke       5 ConvFinQA dev conversations, short decodes, every condition: the real tokenizer's
+#               segment boundaries, the translator, the scorer. Records per condition go to the log.
+#   convfinqa   labels_recompute_convfinqa, src rollout, dev, LIMIT_CFQ conversations
+#   convqa      labels_recompute_convqa, src rollout, dev, LIMIT_CQA conversations per benchmark
+#   report      python -m kvroute.labels.rebuild over both -> kvroute/data/recompute/rebuild.{csv,json}
+# A failed study does not stop the other one or the report.
+#
+# Knobs (environment):
+#   LIMIT_CFQ  ConvFinQA dev conversations              default 60
+#   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
+#   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
+#              GPU and keeps /workspace, so a rerun resumes.
+#   HOLD_MIN   after a successful run, minutes before the stop, to copy results off   default 20
+#   MAX_HOURS  stop the pod after this many hours whatever happens (a hang, a stuck step), so an
+#              unattended pod cannot bill all night   default 8; 0 = off
+#   `touch logs/KEEP_POD` keeps the pod up past either stop (it then bills until you stop it).
+#
+# Outputs go to kvroute/data/recompute/; the pod steps link it into /workspace so it survives the
+# stop. stop_pod is runpod_gap_probe.sh's (and runpod_queue.sh's): keep them in step.
+set -uo pipefail
+cd "$(dirname "$0")"
+mkdir -p logs
+exec > >(tee -a logs/runpod_rebuild.log) 2>&1
+
+LIMIT_CFQ="${LIMIT_CFQ:-60}"
+LIMIT_CQA="${LIMIT_CQA:-30}"
+HOLD_MIN="${HOLD_MIN:-20}"
+MAX_HOURS="${MAX_HOURS:-8}"
+STOP_POD="${STOP_POD:-$([[ -n "${RUNPOD_POD_ID:-}" ]] && echo 1 || echo 0)}"
+OUT=kvroute/data/recompute
+TRANSLATOR=kvroute/data/translators/primary_ridge_k8
+export HF_HUB_OFFLINE=1
+
+step() {
+  local name=$1; shift
+  echo "[rb] $(date '+%F %T')  start  $name"
+  if "$@" >"logs/rb_$name.log" 2>&1; then
+    echo "[rb] $(date '+%F %T')  done   $name"
+  else
+    local rc=$?
+    echo "[rb] $(date '+%F %T')  FAILED $name (exit $rc) -- see logs/rb_$name.log"
+    return "$rc"
+  fi
+}
+
+stop_pod() {
+  [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" ]] || return 0
+  if [[ -e logs/KEEP_POD ]]; then
+    echo "[rb] $(date '+%F %T')  logs/KEEP_POD exists: NOT stopping. The pod bills until you stop it."
+    return 0
+  fi
+  echo "[rb] $(date '+%F %T')  stopping pod $RUNPOD_POD_ID (STOP_POD=1; /workspace is kept)"
+  sync
+  runpodctl pod stop "$RUNPOD_POD_ID" 2>/dev/null ||        # runpodctl v3
+    runpodctl stop pod "$RUNPOD_POD_ID" 2>/dev/null ||      # runpodctl v1
+    { [[ -n "${RUNPOD_API_KEY:-}" ]] &&
+      curl -fsS -X POST "https://api.runpod.io/v2/pods/$RUNPOD_POD_ID/action" \
+        -H "Authorization: Bearer $RUNPOD_API_KEY" -H 'Content-Type: application/json' \
+        -d '{"action":"stop"}' >/dev/null; } ||
+    echo "[rb] WARNING: could not stop the pod -- it is still billing; stop it from the console"
+}
+trap stop_pod EXIT
+
+if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
+  # The backstop: whatever the steps do, the pod stops after MAX_HOURS. Dies with the pod otherwise.
+  ( sleep $((MAX_HOURS * 3600)); echo "[rb] $(date '+%F %T')  MAX_HOURS=$MAX_HOURS reached"; stop_pod ) &
+fi
+
+preflight() {
+  local ok=1
+  [[ -f "$TRANSLATOR/ridge.json" ]] ||
+    { echo "[rb] missing the 3B -> 8B translator: $TRANSLATOR/ridge.json"; ok=0; }
+  [[ -f kvroute/data/bench/convfinqa/raw/data/train.json ]] ||
+    { echo "[rb] ConvFinQA is not staged: STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh"; ok=0; }
+  for b in coqa quac; do
+    [[ -n "$(find "kvroute/data/bench/$b" -name '*.parquet' -print -quit 2>/dev/null)" ]] ||
+      { echo "[rb] $b is not staged: STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh"; ok=0; }
+  done
+  mkdir -p "$OUT"
+  if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
+    if runpodctl pod get "$RUNPOD_POD_ID" >/dev/null 2>&1 || runpodctl get pod "$RUNPOD_POD_ID" >/dev/null 2>&1; then
+      echo "[rb] runpodctl can see this pod, so the stop at the end should work"
+    else
+      echo "[rb] WARNING: runpodctl cannot see this pod; the automatic stop may FAIL -- check the console later"
+    fi
+  fi
+  [[ "$ok" == 1 ]]
+}
+
+echo "[rb] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) LIMIT_CFQ=$LIMIT_CFQ LIMIT_CQA=$LIMIT_CQA STOP_POD=$STOP_POD HOLD_MIN=$HOLD_MIN MAX_HOURS=$MAX_HOURS"
+[[ -n "$(git status --porcelain --untracked-files=no)" ]] &&
+  echo "[rb] WARNING: working tree is dirty; every record will say git_dirty: true"
+nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
+preflight || { echo "[rb] preflight failed -- nothing was run"; exit 1; }
+
+step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || {
+  echo "[rb] CPU tests fail on this environment -- fix that first; nothing else was run"
+  exit 1
+}
+
+smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that the report skips
+  python -m kvroute.labels.run --config labels_recompute_convfinqa --rollout src --split dev --dry-run
+}
+step smoke smoke || { echo "[rb] the smoke run failed -- see logs/rb_smoke.log; nothing else was run"; exit 1; }
+python - <<'PY'
+import collections, glob, json
+from kvroute.config import load_config
+seen = collections.Counter()
+for p in glob.glob("kvroute/data/recompute/labels_recompute_convfinqa.src*.dryrun.jsonl"):
+    for line in open(p, encoding="utf-8"):
+        o = json.loads(line)
+        if "_meta" not in o:
+            seen[o["condition"]] += 1
+print("[rb] smoke records per condition:", dict(sorted(seen.items())))
+missing = [c for c in load_config("labels_recompute_convfinqa")["conditions"] if c not in seen]
+if missing:
+    print("[rb] not recorded in the smoke run (skipped on every turn; hybrid_N longer than the histories is"
+          " expected, anything else is worth a look in logs/rb_smoke.log):", missing)
+PY
+
+label() { python -m kvroute.labels.run --config "$1" --rollout src --split dev --limit "$2"; }
+ok=1
+step convfinqa label labels_recompute_convfinqa "$LIMIT_CFQ" || ok=0
+step convqa label labels_recompute_convqa "$LIMIT_CQA" || ok=0
+# quoted: the report globs itself, and skips the smoke run's .dryrun file
+step report python -m kvroute.labels.rebuild "$OUT/labels_recompute_*.src*.jsonl" --out "$OUT/rebuild" || ok=0
+echo "[rb] ---------------- the rebuild report (also in $OUT/rebuild.{csv,json}) ----------------"
+cat logs/rb_report.log
+
+echo "[rb] $(date '+%F %T')  end  (all steps ok: $ok)"
+if [[ "$ok" == 1 && "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 ]]; then
+  echo "[rb] The pod stops in $HOLD_MIN min. Copy the results off now, e.g.:"
+  echo "[rb]     tar czf /workspace/rebuild_results.tgz -C /workspace/results .   (then download it)"
+  echo "[rb]   or keep it up:  touch logs/KEEP_POD   (it then bills until you stop it)"
+  sleep $((HOLD_MIN * 60))
+fi
+[[ "$ok" == 1 ]]

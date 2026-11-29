@@ -42,7 +42,11 @@ anything under `kvroute/`.
   Configs `labels_recompute_{convfinqa,convqa}` (3B → 8B, src rollout, dev; outside the router's
   globs); `python -m kvroute.labels.rebuild` puts every handoff on quality (accuracy, KL, ΔNLL, the
   share of the nohist → cold gap closed) against cost (share of the history rebuilt, TTFT vs cold).
-  Needs the 3B → 8B translator on the pod.
+  Needs the 3B → 8B translator on the pod. **Unattended: `bash runpod_rebuild.sh`** on a 48 GB pod
+  (steps in *Pods: code and venv on /root*; link `kvroute/data/recompute` and the translators into
+  `/workspace`): a preflight (translator, data, runpodctl can see the pod), the CPU suite, a smoke
+  run, both studies, the report, then the stop after `HOLD_MIN`, with `MAX_HOURS` (8) as a backstop.
+  Estimated ~1–1.5 h ConvFinQA + 3–4 h CoQA/QuAC on an A40; not yet run.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

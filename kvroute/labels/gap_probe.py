@@ -1,6 +1,10 @@
 """The capability-gap probe: does a larger model answer the same turns better?
 
-Every model answers every turn of the configured test conversations from the benchmark's GOLD
+This is the router's question A -- WHEN to switch model -- measured without any handoff. (Question
+B, HOW to switch, is the handoff-safety predictor in predict/, fed by the cache probe in labels/.)
+On train/dev it is training data for the router's quality estimate q-hat; on test, a report.
+
+Every model answers every turn of the configured conversations from the benchmark's GOLD
 history -- the reference answers to the earlier turns, not anything a model generated -- so all
 models see byte-identical inputs and the per-turn score difference is capability alone. No KV
 cache, no handoff, no rollout: this is the go/no-go before labelling a model pair, because routing
@@ -14,10 +18,17 @@ Reported per benchmark and model pair (smaller, larger by `schema.MODEL_RANK`):
   win / tie / loss         share of turns where the larger model scored higher / equal / lower
   oracle, headroom         mean of the per-turn best of the two, and its gain over the larger model
                            alone: what a perfect per-turn router could add on top of "always large"
+  nll_gap, nll_gap_ci95    mean nll_gold(small) - nll_gold(large): positive when the larger model
+                           finds the gold answer likelier. Continuous, so it ranks the turns F1 ties
 
-    python -m kvroute.labels.gap_probe --config gap_probe                   # all models, then table
-    python -m kvroute.labels.gap_probe --config gap_probe --model llama-3.1-70b
+Each row also carries `nll_gold`: the model's mean per-token NLL of the gold answer (its tokens as
+the assistant reply, end-of-turn included, capped at `gold_tokens`), as labels/run.py defines it.
+
+    python -m kvroute.labels.gap_probe --config gap_probe                   # all models, then tables
+    python -m kvroute.labels.gap_probe --config gap_probe --model llama-3.1-8b
     python -m kvroute.labels.gap_probe --config gap_probe --analyze-only
+
+Outputs: kvroute/data/gap_probe/gap_<split>_<model>.jsonl, and gap_summary_<split>.json.
 
 Generation uses vLLM (greedy, one model per process so each frees its GPU memory). The analysis
 needs only numpy, so it runs and is tested on a laptop.
@@ -66,24 +77,49 @@ def gold_prompts(conv: Conversation) -> list[tuple[int, list[dict]]]:
     return out
 
 
-def out_file(out_dir: Path, slug: str) -> Path:
-    return out_dir / f"gap_{slug}.jsonl"
+def out_file(out_dir: Path, split: str, slug: str) -> Path:
+    return out_dir / f"gap_{split}_{slug}.jsonl"
+
+
+def split_limit(cfg, split: str) -> int | None:
+    """`limit` is either one number for every split or a {split: n} map."""
+    lim = cfg.get("limit")
+    return lim.get(split) if isinstance(lim, dict) else lim
+
+
+def gold_span(prefix_ids: list[int], full_ids: list[int], cap: int) -> tuple[int, int] | None:
+    """[start, end) of the gold answer's tokens in `full_ids` = prompt + gold reply, or None.
+
+    The prompt must be a token prefix of the full sequence (labels/run.py asserts the same of the
+    chat template); the span is capped at `cap` tokens, end-of-turn included when it fits.
+    """
+    if len(full_ids) <= len(prefix_ids) or full_ids[: len(prefix_ids)] != prefix_ids:
+        return None
+    return len(prefix_ids), min(len(full_ids), len(prefix_ids) + cap)
+
+
+def mean_nll(prompt_logprobs, ids: list[int], span: tuple[int, int]) -> float:
+    """Mean -log p of ids[start:end] from vLLM's prompt_logprobs (one {token_id: Logprob} per
+    position, None at position 0)."""
+    start, end = span
+    vals = []
+    for i in range(start, end):
+        lp = prompt_logprobs[i][ids[i]]
+        vals.append(-float(getattr(lp, "logprob", lp)))
+    return float(np.mean(vals))
 
 
 # ---------------------------------------------------------------------------------- generation
 
 
-def generate(cfg, slug: str, out_dir: Path) -> Path:
-    """One model answers every gold-history turn; one JSON row per turn, RunMeta first."""
+def generate(cfg, slug: str, out_dir: Path, splits: list[str]) -> None:
+    """One model answers every gold-history turn of every split, and scores the gold answer's NLL.
+
+    One model load serves all splits. Rows: one JSON object per turn, RunMeta first.
+    """
     from vllm import LLM, SamplingParams  # GPU host only; the analysis must not need it
 
-    convs, scorers = [], {}
-    for name in cfg["benchmarks"]:
-        bench = load_benchmark(name, split=cfg.get("split"), limit=cfg.get("limit"))
-        scorers[name] = bench.scorer
-        convs.extend(bench)
-    items = [(c, t, msgs) for c in convs for t, msgs in gold_prompts(c)]
-    log.info("[gap] %s: %d conversations, %d turns", slug, len(convs), len(items))
+    from kvroute.translate.pair import chat_token_ids
 
     llm = LLM(
         model=MODEL_SLUGS[slug],
@@ -91,39 +127,75 @@ def generate(cfg, slug: str, out_dir: Path) -> Path:
         gpu_memory_utilization=float(cfg.get("gpu_memory_utilization", 0.90)),
         seed=int(cfg["seed"]),
     )
-    params = SamplingParams(temperature=0.0, max_tokens=int(cfg.get("max_new_tokens", 128)))
-    t0 = time.perf_counter()
-    outs = llm.chat([m for _, _, m in items], params, use_tqdm=True)
-    gen_s = time.perf_counter() - t0
+    tok = llm.get_tokenizer()
+    gen = SamplingParams(temperature=0.0, max_tokens=int(cfg.get("max_new_tokens", 128)))
+    score_only = SamplingParams(temperature=0.0, max_tokens=1, prompt_logprobs=0)
+    cap = int(cfg.get("gold_tokens", 128))
 
-    path = out_file(out_dir, slug)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    note = f"model={slug}; gold history; greedy; {len(items)} turns in {gen_s:.0f}s"
-    if slug == "llama-3.1-70b":
-        note += "; FP8 weights (RedHatAI compressed-tensors)"
-    meta = run_meta(f"{cfg.name}.yaml", cfg.sha256, int(cfg["seed"]), notes=note)
-    with path.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps({META_KEY: meta.model_dump()}) + "\n")
-        for (conv, t, _), o in zip(items, outs, strict=True):
-            text = o.outputs[0].text
-            row = {
-                "benchmark": conv.benchmark,
-                "conv_id": conv.conv_id,
-                "turn_idx": t,
-                "model": slug,
-                "output": text,
-                "task_score": scorers[conv.benchmark](conv, t, text),
-            }
-            fh.write(json.dumps(row) + "\n")
-    log.info("[gap] %s -> %s (%.0f s of generation)", slug, path, gen_s)
-    return path
+    for split in splits:
+        convs, scorers = [], {}
+        for name in cfg["benchmarks"]:
+            bench = load_benchmark(name, split=split, limit=split_limit(cfg, split))
+            scorers[name] = bench.scorer
+            convs.extend(bench)
+        items = [(c, t, msgs) for c in convs for t, msgs in gold_prompts(c)]
+        log.info("[gap] %s / %s: %d conversations, %d turns", slug, split, len(convs), len(items))
+
+        t0 = time.perf_counter()
+        outs = llm.chat([m for _, _, m in items], gen, use_tqdm=True)
+        gen_s = time.perf_counter() - t0
+
+        # Gold NLL: one teacher-forced pass over prompt + gold reply per turn.
+        spans, seqs = [], []
+        for conv, t, msgs in items:
+            ref = conv.reference[t] if t < len(conv.reference) else None
+            gold = ref.get("content") if isinstance(ref, dict) else ref
+            if not gold:
+                spans.append(None)
+                continue
+            prefix = chat_token_ids(tok, msgs, True)
+            full = chat_token_ids(tok, [*msgs, {"role": "assistant", "content": gold}], False)
+            span = gold_span(prefix, full, cap)
+            spans.append(span)
+            if span is not None:
+                seqs.append(full[: span[1]])
+        scored = iter(llm.generate([{"prompt_token_ids": ids} for ids in seqs], score_only, use_tqdm=True))
+        nlls = []
+        for span in spans:
+            if span is None:
+                nlls.append(None)
+                continue
+            o = next(scored)
+            nlls.append(mean_nll(o.prompt_logprobs, list(o.prompt_token_ids), span))
+
+        path = out_file(out_dir, split, slug)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        note = f"model={slug}; split={split}; gold history; greedy; {len(items)} turns in {gen_s:.0f}s"
+        if slug == "llama-3.1-70b":
+            note += "; FP8 weights (RedHatAI compressed-tensors)"
+        meta = run_meta(f"{cfg.name}.yaml", cfg.sha256, int(cfg["seed"]), notes=note)
+        with path.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps({META_KEY: meta.model_dump()}) + "\n")
+            for (conv, t, _), o, nll in zip(items, outs, nlls, strict=True):
+                text = o.outputs[0].text
+                row = {
+                    "benchmark": conv.benchmark,
+                    "conv_id": conv.conv_id,
+                    "turn_idx": t,
+                    "model": slug,
+                    "output": text,
+                    "task_score": scorers[conv.benchmark](conv, t, text),
+                    "nll_gold": nll,
+                }
+                fh.write(json.dumps(row) + "\n")
+        log.info("[gap] %s / %s -> %s (%.0f s of generation)", slug, split, path, gen_s)
 
 
 # ------------------------------------------------------------------------------------ analysis
 
 
-def load_scores(paths) -> dict[tuple[str, str, int], dict[str, float]]:
-    """(benchmark, conv_id, turn_idx) -> {model: task_score}, unscored turns dropped."""
+def load_scores(paths, field: str = "task_score") -> dict[tuple[str, str, int], dict[str, float]]:
+    """(benchmark, conv_id, turn_idx) -> {model: field}, turns without that field dropped."""
     cells: dict[tuple[str, str, int], dict[str, float]] = defaultdict(dict)
     for p in paths:
         with Path(p).open(encoding="utf-8") as fh:
@@ -131,16 +203,32 @@ def load_scores(paths) -> dict[tuple[str, str, int], dict[str, float]]:
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                if META_KEY in row or row.get("task_score") is None:
+                if META_KEY in row or row.get(field) is None:
                     continue
                 cells[(row["benchmark"], row["conv_id"], int(row["turn_idx"]))][row["model"]] = float(
-                    row["task_score"]
+                    row[field]
                 )
     return dict(cells)
 
 
-def compare(cells, small: str, large: str, benchmark: str | None, n_boot: int = 2000, seed: int = 0) -> dict:
-    """The gap between two models on the turns both answered (one benchmark, or all if None)."""
+def _conv_bootstrap(d: np.ndarray, groups: list[np.ndarray], n_boot: int, seed: int) -> tuple[float, float]:
+    """95% interval of mean(d), resampling whole conversations so a passage's turns move together."""
+    rng = np.random.default_rng(seed)
+    boot = np.empty(n_boot)
+    for b in range(n_boot):
+        idx = np.concatenate([groups[i] for i in rng.integers(0, len(groups), len(groups))])
+        boot[b] = d[idx].mean()
+    lo, hi = np.quantile(boot, [0.025, 0.975])
+    return float(lo), float(hi)
+
+
+def compare(
+    cells, small: str, large: str, benchmark: str | None, n_boot: int = 2000, seed: int = 0, nll=None
+) -> dict:
+    """The gap between two models on the turns both answered (one benchmark, or all if None).
+
+    `nll`, when given, holds the same keys' `nll_gold` per model; its gap is reported alongside.
+    """
     keys = sorted(
         k for k, v in cells.items() if small in v and large in v and (benchmark is None or k[0] == benchmark)
     )
@@ -152,17 +240,10 @@ def compare(cells, small: str, large: str, benchmark: str | None, n_boot: int = 
     conv = np.array([f"{k[0]}/{k[1]}" for k in keys])
     groups = [np.flatnonzero(conv == c) for c in np.unique(conv)]
 
-    # Conversation bootstrap: resample whole conversations, so a passage's correlated turns move
-    # together. The interval is on the mean per-turn difference, matching `diff`.
-    rng = np.random.default_rng(seed)
-    boot = np.empty(n_boot)
-    for b in range(n_boot):
-        idx = np.concatenate([groups[i] for i in rng.integers(0, len(groups), len(groups))])
-        boot[b] = d[idx].mean()
-    lo, hi = np.quantile(boot, [0.025, 0.975])
+    lo, hi = _conv_bootstrap(d, groups, n_boot, seed)
     tie = np.isclose(d, 0.0)
     oracle = np.maximum(s, g)
-    return {
+    out = {
         "benchmark": benchmark or "all",
         "small": small,
         "large": large,
@@ -179,28 +260,41 @@ def compare(cells, small: str, large: str, benchmark: str | None, n_boot: int = 
         "oracle": float(oracle.mean()),
         "headroom_over_large": float(oracle.mean() - g.mean()),
     }
+    nk = [k for k in keys if nll and small in nll.get(k, {}) and large in nll.get(k, {})]
+    if nk:
+        nd = np.array([nll[k][small] - nll[k][large] for k in nk])
+        nconv = np.array([f"{k[0]}/{k[1]}" for k in nk])
+        ngroups = [np.flatnonzero(nconv == c) for c in np.unique(nconv)]
+        nlo, nhi = _conv_bootstrap(nd, ngroups, n_boot, seed)
+        out |= {
+            "nll_gap": float(nd.mean()),
+            "nll_gap_ci95": [nlo, nhi],
+            "nll_larger_better": float((nd > 0).mean()),
+        }
+    return out
 
 
-def analyze(cfg, out_dir: Path) -> list[dict]:
-    present = [m for m in cfg["models"] if out_file(out_dir, m).exists()]
+def analyze(cfg, out_dir: Path, split: str) -> list[dict]:
+    present = [m for m in cfg["models"] if out_file(out_dir, split, m).exists()]
     missing = [m for m in cfg["models"] if m not in present]
     if missing:
-        log.warning("[gap] no output yet for %s -- comparing the rest", missing)
-    cells = load_scores([out_file(out_dir, m) for m in present])
+        log.warning("[gap] %s: no output yet for %s -- comparing the rest", split, missing)
+    paths = [out_file(out_dir, split, m) for m in present]
+    cells, nll = load_scores(paths), load_scores(paths, "nll_gold")
     ordered = sorted(present, key=lambda m: MODEL_RANK.get(m, 0))
     n_boot, seed = int(cfg.get("bootstrap", 2000)), int(cfg["seed"])
     rows = [
-        compare(cells, a, b, bench, n_boot, seed)
+        {**compare(cells, a, b, bench, n_boot, seed, nll), "split": split}
         for a, b in combinations(ordered, 2)
         for bench in [*cfg["benchmarks"], None]
     ]
 
-    out = out_dir / "gap_summary.json"
-    meta = run_meta(f"{cfg.name}.yaml", cfg.sha256, seed, notes=f"models compared: {ordered}")
+    out = out_dir / f"gap_summary_{split}.json"
+    meta = run_meta(f"{cfg.name}.yaml", cfg.sha256, seed, notes=f"split={split}; models compared: {ordered}")
     out.write_text(json.dumps({"meta": meta.model_dump(), "rows": rows}, indent=1))
     print(
-        f"\n{'pair':<28} {'bench':<6} {'n_conv':>6} {'small':>6} {'large':>6} {'diff [95% CI]':>22} "
-        f"{'win/tie/loss':>15} {'headroom':>8}"
+        f"\n[{split}] {'pair':<20} {'bench':<6} {'n_conv':>6} {'small':>6} {'large':>6} "
+        f"{'F1 diff [95% CI]':>22} {'win/tie/loss':>15} {'headroom':>8} {'NLL gap':>8}"
     )
     for r in rows:
         if not r["n_turns"]:
@@ -210,9 +304,10 @@ def analyze(cfg, out_dir: Path) -> list[dict]:
         ci = f"{r['diff']:+.3f} [{lo:+.3f},{hi:+.3f}]" + ("*" if r["significant"] else " ")
         wtl = f"{r['win']:.0%}/{r['tie']:.0%}/{r['loss']:.0%}"
         means = f"{r['mean_small']:>6.3f} {r['mean_large']:>6.3f}"
+        ng = f"{r['nll_gap']:+.3f}" if "nll_gap" in r else "--"
         print(
-            f"{pair:<28} {r['benchmark']:<6} {r['n_conv']:>6} {means} "
-            f"{ci:>22} {wtl:>15} {r['headroom_over_large']:>+8.3f}"
+            f"{'':<{len(split) + 3}}{pair:<20} {r['benchmark']:<6} {r['n_conv']:>6} {means} "
+            f"{ci:>22} {wtl:>15} {r['headroom_over_large']:>+8.3f} {ng:>8}"
         )
     print("* the 95% conversation-bootstrap interval excludes 0. 'all' pools benchmarks: read per benchmark.")
     print(f"-> {out}")
@@ -226,6 +321,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default="gap_probe")
     ap.add_argument("--model", default=None, help="generate for this model only (no analysis)")
+    ap.add_argument("--splits", default=None, help="comma-separated; defaults to the config's")
     ap.add_argument("--analyze-only", action="store_true")
     ap.add_argument("--force", action="store_true", help="regenerate a model whose output exists")
     args = ap.parse_args(argv)
@@ -233,21 +329,26 @@ def main(argv=None) -> int:
 
     cfg = load_config(args.config)
     out_dir = cfg.out_path()
+    splits = args.splits.split(",") if args.splits else list(cfg["splits"])
     if args.model:
         if args.model not in MODEL_SLUGS:
             raise SystemExit(f"unknown model {args.model!r}; known: {sorted(MODEL_SLUGS)}")
-        generate(cfg, args.model, out_dir)
+        todo = [sp for sp in splits if args.force or not out_file(out_dir, sp, args.model).exists()]
+        if todo:
+            generate(cfg, args.model, out_dir, todo)
         return 0
     if not args.analyze_only:
         for slug in cfg["models"]:
-            if out_file(out_dir, slug).exists() and not args.force:
-                log.info("[gap] %s already done -- skipping (--force to redo)", slug)
+            if all(out_file(out_dir, sp, slug).exists() for sp in splits) and not args.force:
+                log.info("[gap] %s already done for %s -- skipping (--force to redo)", slug, splits)
                 continue
             # A fresh process per model: vLLM does not hand its GPU memory back within a process.
             cmd = [sys.executable, "-m", "kvroute.labels.gap_probe", "--config", args.config, "--model", slug]
+            cmd += ["--splits", ",".join(splits)] + (["--force"] if args.force else [])
             if subprocess.run(cmd).returncode != 0:
                 log.error("[gap] %s failed -- analysing what exists", slug)
-    analyze(cfg, out_dir)
+    for sp in splits:
+        analyze(cfg, out_dir, sp)
     return 0
 
 

@@ -87,3 +87,50 @@ def test_only_turns_both_models_answered_are_compared(tmp_path):
     p.write_text("\n".join([json.dumps({META_KEY: {}}), *map(json.dumps, rows)]))
     r = compare(load_scores([p]), S, L, None, n_boot=50)
     assert r["n_turns"] == 1 and r["diff"] == pytest.approx(0.4)
+
+
+# ------------------------------------------------------------------- gold NLL and splits
+
+
+def test_gold_span_is_the_reply_after_the_prompt_capped():
+    from kvroute.labels.gap_probe import gold_span
+
+    assert gold_span([1, 2, 3], [1, 2, 3, 7, 8, 9], cap=10) == (3, 6)
+    assert gold_span([1, 2, 3], [1, 2, 3, 7, 8, 9], cap=2) == (3, 5)
+    assert gold_span([1, 2, 3], [1, 2, 4, 7], cap=10) is None, "the prompt must be a token prefix"
+    assert gold_span([1, 2, 3], [1, 2, 3], cap=10) is None, "no reply, nothing to score"
+
+
+def test_mean_nll_reads_vllm_prompt_logprobs():
+    from types import SimpleNamespace
+
+    from kvroute.labels.gap_probe import mean_nll
+
+    ids = [5, 6, 7, 8]
+    plp = [None, {6: SimpleNamespace(logprob=-0.1)}, {7: SimpleNamespace(logprob=-1.0)}, {8: -3.0}]
+    assert mean_nll(plp, ids, (2, 4)) == pytest.approx(2.0)
+
+
+def test_nll_gap_is_positive_when_the_larger_model_finds_gold_likelier():
+    cells = _cells([[(0.5, 0.5), (0.5, 0.5)] for _ in range(8)])  # F1 ties everywhere
+    nll = {k: {S: 2.0, L: 1.5 if k[2] == 0 else 2.0} for k in cells}
+    r = compare(cells, S, L, "coqa", n_boot=200, nll=nll)
+    assert r["tie"] == 1, "F1 calls every turn a tie"
+    assert r["nll_gap"] == pytest.approx(0.25) and r["nll_larger_better"] == 0.5
+    assert r["nll_gap_ci95"][0] > 0, "NLL still separates the models where F1 cannot"
+
+
+def test_split_limit_takes_a_number_or_a_map():
+    from kvroute.labels.gap_probe import split_limit
+
+    assert split_limit({"limit": 20}, "train") == 20
+    assert split_limit({"limit": {"train": 200, "test": 20}}, "test") == 20
+    assert split_limit({"limit": {"train": 200}}, "dev") is None
+
+
+def test_config_trains_on_train_and_reports_test(tmp_path):
+    from kvroute.config import load_config
+
+    cfg = load_config("gap_probe")
+    assert list(cfg["splits"]) == ["train", "dev", "test"]
+    assert {"llama-3.2-3b", "llama-3.1-8b"} <= set(cfg["models"])

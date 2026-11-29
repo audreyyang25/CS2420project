@@ -20,6 +20,10 @@ anything under `kvroute/`.
   All of them are tested on synthetic records. The router needs **both directions** on train and test.
 - **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
   `always_large` is nearly unbeatable. See *Router and simulator*.
+- **New benchmark, ConvFinQA (2026-11-28), waiting on a GPU pilot.** On CoQA/QuAC the 3B matched
+  the 8B, so no policy beat `always_small` (RESULTS.md). ConvFinQA is built, split and tested
+  (`bench/convfinqa.py`, `splits/convfinqa.json`); whether the 3B → 8B gap is real is decided by a
+  short pilot, before any full labelling. See *Benchmarks* and the commands under *Running things*.
 - **Not started:**
   - the leak-free probe (target prefilled on the last P tokens);
   - the scienceworld / tau2 adapters;
@@ -145,6 +149,34 @@ collided.
 one real task per conversation (the rest is haystack), so it carries no per-turn routing signal;
 it is useful only as a translation-fidelity probe, and KV-Lingo already reports that long-context
 retrieval (RULER) is where translation breaks.
+
+**`convfinqa` (added 2026-11-28) exists because CoQA/QuAC have no capability gap.** On the A40
+checkpoint the 3B scored at or above the 8B on both, so routing could only lose. Among ChatRAG-Bench's
+ten conversational QA sets, ConvFinQA is where scale shows most: +18.6 points from Llama 3 8B to 70B
+Instruct, against +1.7 on CoQA and +3.4 on QuAC (ChatQA, arXiv 2401.10225, Table 2; SQA is next at
++9.9, the fallback). That is **8B → 70B, not our 3B → 8B**: the gap on our pair is measured by the
+pilot, not assumed. Same shape as CoQA (a financial report's text and table in `system`, fixed
+questions, a gold per turn), plus a per-turn difficulty label: each turn's gold program is a
+**lookup** (35%) or **arithmetic** (65%), so the gap should sit on turns the router can recognise.
+`meta["turn_kinds"]` comes from the gold program, so it is for analysis only, never a feature.
+Scoring is binary, with percent/fraction equivalence and rounding to the reply's own precision; the
+adapter's docstring states the rule and `tests/test_convfinqa.py` pins it. Conversations are short
+(3.7 turns), so it takes ~4× CoQA's conversations for the same number of routable turns. Data:
+`data.zip` from the original repo, pinned by commit and sha256 in `stage_models.sh`.
+
+**`prompt_style`** (`reasoning`: brief working, then `Answer: <number>`; `direct`: the number only)
+is set per config through the optional **`bench_kwargs`** key (`{convfinqa: {prompt_style: ...}}`),
+which `labels/run.py` and `route/live.py` hand to the adapter. It changes only the instruction and the
+reference's form, never ids, golds or the document. Records of the two styles are different
+experiments: never put them in one file.
+
+**The pilot** (`labels_pilot_convfinqa_{reasoning,direct}.yaml`) is one pass of the **down** pair on
+the 8B's own trajectory with `cold,nohist`: each cold record scores both models on the same history
+(`task_score` is the 3B; `task_score + score_drop` the 8B, since `score_drop` references the 8B on a
+downgrade). `python -m kvroute.labels.gap` turns that into the gap, its conversation-bootstrap CI,
+the share of turns only the 8B gets right, the history gain over `nohist`, the format-failure rate,
+and per-kind rows, ending in a GO / UNCLEAR / NO-GO line (GO: gap ≥ 10 points with the interval
+above 0). Pilot outputs go to `kvroute/data/pilot/`, outside the `labels_primary*` globs.
 
 **User turns must be static.** Every condition at turn *t* must see an identical history, or
 `kl_cold_vs_cond` compares two different conversations. A live user simulator (τ²) makes `cold`
@@ -588,12 +620,13 @@ kvroute/
   translate/    A: pair.py (loading + compat checks), ridge.py (fit/apply/save/load),
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
-                   validate.py (exhibit T1)
+                   validate.py (exhibit T1), gap.py (is there a model gap to route on?)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
-                   convqa.py (coqa + quac, token F1), splits.py (the splitter);
+                   convqa.py (coqa + quac, token F1), convfinqa.py (numeric accuracy),
+                   splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
   figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline)
   data/         gitignored: turn records, shards, fitted translators
@@ -640,6 +673,15 @@ python -m kvroute.labels.run --config labels_primary_convqa --split train --limi
 python -m kvroute.labels.run --config labels_primary_convqa --rollout src --shard 0/4
 python -m kvroute.labels.run --config labels_primary_convqa --rollout tgt --shard 0/4   # warm/resume
 # labels_primary (all four benchmarks) runs once the scienceworld and tau2 adapters exist
+
+# ConvFinQA gap pilot (no translator needed: an A40 holds it; a 24 GB card only if otherwise empty,
+# see *On a 24 GB card*). Train split only. Quality fields only matter here, so a shared card is fine.
+# Each style is one pass; raise --limit and rerun to tighten the interval (resumable).
+python -m kvroute.labels.run --config labels_pilot_convfinqa_reasoning --rollout src --split train --limit 60
+python -m kvroute.labels.run --config labels_pilot_convfinqa_direct --rollout src --split train --limit 60
+python -m kvroute.labels.gap 'kvroute/data/pilot/labels_pilot_convfinqa_reasoning*.jsonl' --out kvroute/data/pilot/gap_reasoning
+python -m kvroute.labels.gap 'kvroute/data/pilot/labels_pilot_convfinqa_direct*.jsonl' --out kvroute/data/pilot/gap_direct
+# on GO: set the winning prompt_style in labels_primary{,_down}_convfinqa.yaml, then label as for convqa
 
 # switching down: its own translator, and score_drop referenced to the stronger model
 python -m kvroute.translate.fit --config translate_fit_primary_down

@@ -28,11 +28,12 @@ Rules:
 |---|---|---|---|---|
 | `coqa` | `coqa.json` | 7,080 | 4,248 / 1,421 / 1,411 | 108,508 |
 | `quac` | `quac.json` | 11,567 | 6,940 / 2,314 / 2,313 | 83,568 |
+| `convfinqa` | `convfinqa.json` | 3,031 | 1,819 / 608 / 604 | 11,098 |
 | `scienceworld` | -- | | | adapter not written |
 | `tau2` | -- | | | adapter not written |
 
-Both files are drawn from each dataset's own `train` portion; its `validation` portion is left
-untouched as an extra held-out set.
+All three files are drawn from each dataset's own `train` portion; its `validation` (ConvFinQA:
+`dev.json`) portion is left untouched as an extra held-out set.
 
 ## History
 
@@ -51,3 +52,10 @@ untouched as an extra held-out set.
   ships its own `dialogue_id`.
 - Adding a file for a benchmark that has none (scienceworld, tau2) is not a change to the
   existing lists and needs no special commit.
+- **ConvFinQA added 2026-11-28**, from the release's `train.json` (data.zip at commit `bd38f28`,
+  sha256 pinned in `stage_models.sh`). 3,037 conversations, 6 single-turn ones dropped by the
+  adapter (`min_turns=2`); ids are the release's own, made path-safe. Stratified by
+  simple/hybrid x depth (2-3 / 4-7 / 8-15 turns). The file's `git_sha` (`1cce0bc`) is the commit
+  the adapter was written **on top of**, before it was committed; the adapter and this file were
+  committed together. The lists depend only on the ids and the seed, so rerunning
+  `python -m kvroute.bench.splits --benchmarks convfinqa` reproduces them.

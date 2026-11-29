@@ -897,15 +897,29 @@ def timing_note(warmup: int, repeats: int) -> str:
     return f"median of {repeats} after {warmup} warmup"
 
 
-def iter_conversations(benchmarks, split, limit, jsonl_path=None):
+def iter_conversations(benchmarks, split, limit, jsonl_path=None, bench_kwargs=None):
     """Conversations from each configured benchmark, or from one local JSONL file.
 
     Split filtering happens centrally in `bench.base.load_benchmark`, from the committed
     `splits/<benchmark>.json`. A None split means every conversation, test included, and a
     benchmark with no split file is unfiltered -- pass `--split` for anything that tunes on its
     output.
+
+    `bench_kwargs` is a config's optional `{benchmark: {option: value}}`, handed to that
+    benchmark's adapter (e.g. `{convfinqa: {prompt_style: direct}}`). It lives in the config, so it
+    is part of `config_sha256`; naming a benchmark the config does not run is an error, not a no-op.
     """
-    sources = [("jsonl", {"path": jsonl_path})] if jsonl_path else [(n, {}) for n in benchmarks]
+    bench_kwargs = dict(bench_kwargs or {})
+    stray = sorted(set(bench_kwargs) - set(benchmarks))
+    if stray and not jsonl_path:
+        raise ValueError(
+            f"bench_kwargs names {stray}, which this config's benchmarks {list(benchmarks)} omit"
+        )
+    sources = (
+        [("jsonl", {"path": jsonl_path})]
+        if jsonl_path
+        else [(n, dict(bench_kwargs.get(n) or {})) for n in benchmarks]
+    )
     for name, kw in sources:
         bench = load_benchmark(name, split=split, limit=limit, **kw)
         for conv in bench:
@@ -1030,7 +1044,9 @@ def main(argv=None) -> int:
 
     n_conv = n_rec = 0
     with JsonlWriter(out_path, meta) as w:
-        for conv, scorer in iter_conversations(cfg["benchmarks"], args.split, limit, args.jsonl):
+        for conv, scorer in iter_conversations(
+            cfg["benchmarks"], args.split, limit, args.jsonl, cfg.get("bench_kwargs")
+        ):
             if shard_of(conv.conv_id, n) != i:
                 continue
             n_conv += 1

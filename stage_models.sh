@@ -51,6 +51,27 @@ for spec in "stanfordnlp/coqa:coqa" "allenai/quac:quac"; do
     || { echo "[stage] FAILED: no parquet for $repo under $BENCH_DIR/$name" >&2; exit 1; }
 done
 
+# ConvFinQA (added 2026-11-28) is a zip in its GitHub repo, not a Hub dataset. Pinned: the last commit
+# that touched data.zip, and the zip's checksum. The adapter reads data/train.json; dev.json is kept
+# as an extra held-out set. bench/convfinqa.py says why this benchmark is in the suite.
+CONVFINQA_URL=https://raw.githubusercontent.com/czyssrs/ConvFinQA/bd38f287c9cfbd79b4acebd7e2d1d527c64a7952/data.zip
+CONVFINQA_SHA256=d764271fae60d81b62e6d58dfc481807ebc8cfbcd633811241723c4a2101072a
+if [[ -f "$BENCH_DIR/convfinqa/data/train.json" ]]; then
+  echo "[stage] convfinqa already present"
+else
+  echo "[stage] convfinqa <- $CONVFINQA_URL"
+  mkdir -p "$BENCH_DIR/convfinqa"
+  curl -fsSL -o "$BENCH_DIR/convfinqa/data.zip" "$CONVFINQA_URL"
+  echo "$CONVFINQA_SHA256  $BENCH_DIR/convfinqa/data.zip" | sha256sum -c - >/dev/null \
+    || { echo "[stage] FAILED: convfinqa data.zip checksum mismatch" >&2; exit 1; }
+  python -I -c 'import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+for n in ("data/train.json", "data/dev.json"):
+    z.extract(n, sys.argv[2])' "$BENCH_DIR/convfinqa/data.zip" "$BENCH_DIR/convfinqa"
+  [[ -f "$BENCH_DIR/convfinqa/data/train.json" ]] \
+    || { echo "[stage] FAILED: no train.json under $BENCH_DIR/convfinqa" >&2; exit 1; }
+fi
+
 # Calibration and held-out texts for the ridge fit, in CHAT format. fit.py would otherwise STREAM
 # UltraChat from the Hub, which cannot work on an offline compute node -- so stage it now and pass
 # --texts-jsonl. Chat format matters: the plain-text files this script wrote before 2026-11-17 left

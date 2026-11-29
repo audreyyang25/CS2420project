@@ -499,7 +499,7 @@ def main(argv=None) -> int:
     limit = args.limit or cfg.get("max_conversations_per_benchmark")
     with JsonlWriter(out, meta) as w:
         for conv, scorer in iter_conversations(
-            cfg["benchmarks"], cfg.get("split", "test"), limit, args.jsonl
+            cfg["benchmarks"], cfg.get("split", "test"), limit, args.jsonl, cfg.get("bench_kwargs")
         ):
             if (conv.benchmark, conv.conv_id) in done:
                 continue

@@ -1,0 +1,29 @@
+# Pilot: does ConvFinQA have a 3B -> 8B capability gap worth routing on? (2026-11-28)
+#
+# One pass of the DOWN pair on the 8B's own trajectory scores both models on identical histories:
+# each cold record's task_score is the 3B, and task_score + score_drop is the 8B (score_drop is
+# referenced to the 8B's answer on a downgrade). nohist is the 3B with the document but no
+# conversation, which shows how much the turns depend on their history. No translator is used.
+#
+#   python -m kvroute.labels.run --config labels_pilot_convfinqa_reasoning --rollout src --split train --limit 60
+#   python -m kvroute.labels.gap 'kvroute/data/pilot/labels_pilot_convfinqa_reasoning*.jsonl' --out kvroute/data/pilot/gap_reasoning
+#
+# Resumable: raise --limit to tighten the interval. Train split only -- never test.
+# Writes under kvroute/data/pilot/, OUTSIDE the `labels_primary*.jsonl` globs, so predict/ and
+# route/ never read pilot records. labels_pilot_convfinqa_direct.yaml is the same with the other
+# prompt style; the two are different experiments and must not share a file.
+defaults: base
+benchmarks: [convfinqa]
+bench_kwargs: {convfinqa: {prompt_style: reasoning}}
+pair: primary_down
+translator_ckpt: kvroute/data/translators/primary_down_ridge_k8   # not loaded: no condition translates
+conditions: [cold, nohist]
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [train]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/pilot/labels_pilot_convfinqa_reasoning.jsonl

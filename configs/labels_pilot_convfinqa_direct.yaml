@@ -1,0 +1,20 @@
+# Pilot, other prompt style: identical to labels_pilot_convfinqa_reasoning.yaml except that the models reply
+# with the number only, no working shown. See that file for what the pilot measures and how to read it.
+#
+#   python -m kvroute.labels.run --config labels_pilot_convfinqa_direct --rollout src --split train --limit 60
+#   python -m kvroute.labels.gap 'kvroute/data/pilot/labels_pilot_convfinqa_direct*.jsonl' --out kvroute/data/pilot/gap_direct
+defaults: base
+benchmarks: [convfinqa]
+bench_kwargs: {convfinqa: {prompt_style: direct}}
+pair: primary_down
+translator_ckpt: kvroute/data/translators/primary_down_ridge_k8   # not loaded: no condition translates
+conditions: [cold, nohist]
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [train]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/pilot/labels_pilot_convfinqa_direct.jsonl

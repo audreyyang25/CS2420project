@@ -1,0 +1,22 @@
+# Experiment: ground truth for the primary pair (llama-3.2-3b -> llama-3.1-8b) on ConvFinQA.
+# Added 2026-11-28: CoQA/QuAC carry no 3B -> 8B gap, so routing there cannot beat always_small.
+# Run the gap pilot (labels_pilot_convfinqa_{reasoning,direct}.yaml, then `python -m kvroute.labels.gap`) BEFORE this:
+# it says whether ConvFinQA has a gap worth labelling, and which prompt style to keep.
+# Keep every other key identical to labels_primary_convqa.yaml. Writes next to it, so the
+# `labels_primary*.jsonl` globs in validate/predict/route pick it up.
+#   python -m kvroute.labels.run --config labels_primary_convfinqa --rollout src --split train --limit 40
+defaults: base
+benchmarks: [convfinqa]
+bench_kwargs: {convfinqa: {prompt_style: reasoning}}   # see bench/convfinqa.py; the pilot decides
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024, nohist]
+kl_tokens: 64              # first N tokens of the cold response, teacher-forced
+gold_tokens: 128           # gold answer tokens scored for nll_gold (end-of-turn included)
+shared_prefix_resident: true  # benchmark's shared system-prompt prefix: target's own exact KV, never translated
+max_history_tokens: 32768  # skip turns longer than this rather than OOM mid-run
+splits: [train, dev, test]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}        # rel_l2_64, cos_64
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_primary_convfinqa.jsonl

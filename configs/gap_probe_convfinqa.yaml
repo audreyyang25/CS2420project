@@ -1,0 +1,21 @@
+# Experiment: the capability-gap probe (labels/gap_probe.py) on ConvFinQA, 3B / 8B / 70B. Added 2026-11-29.
+# The 3B <-> 8B labelling pilot found only a ~5-point gap on ConvFinQA (NO-GO, see CLAUDE.md), and
+# ConvFinQA is where Llama 3 8B -> 70B gains most among conversational QA sets (+18.6; ChatQA,
+# arXiv 2401.10225). So this checks the 8B -> 70B gap, on gold history and cheaply with vLLM,
+# BEFORE any 8B <-> 70B labelling. The 3B rides along: minutes of work, and a cross-check of the
+# pilot on gold history rather than a model's own.
+#   python -m kvroute.labels.gap_probe --config gap_probe_convfinqa
+#   CONFIG=gap_probe_convfinqa bash runpod_gap_probe.sh     # on a pod, unattended, stops the pod
+# The 70B is FP8 (RedHatAI): Hopper/Ada only, and an H200 for comfort (one model at a time).
+# Prompt style: the adapter's default, `reasoning` -- gap_probe passes no bench_kwargs.
+defaults: base
+benchmarks: [convfinqa]
+splits: [train, dev, test]
+limit: {train: 200, dev: 60, test: 60}   # conversations; ConvFinQA has ~2.7 scored turns each
+models: [llama-3.2-3b, llama-3.1-8b, llama-3.1-70b]
+max_new_tokens: 512         # reasoning style: a few lines of working, then "Answer: <number>"
+gold_tokens: 128
+max_model_len: 8192         # report (~1k tokens) + gold history: well under
+gpu_memory_utilization: 0.90
+bootstrap: 2000
+out: kvroute/data/gap_probe_convfinqa

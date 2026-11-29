@@ -23,13 +23,17 @@ anything under `kvroute/`.
   All of them are tested on synthetic records. The router needs **both directions** on train and test.
 - **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
   `always_large` is nearly unbeatable. See *Router and simulator*.
-- **New benchmark, ConvFinQA (2026-11-28), waiting on a GPU pilot.** On CoQA/QuAC the 3B matched
-  the 8B, so no policy beat `always_small` (RESULTS.md). ConvFinQA is built, split and tested
-  (`bench/convfinqa.py`, `splits/convfinqa.json`); whether the 3B → 8B gap is real is decided by a
-  short pilot, before any full labelling. See *Benchmarks* and the commands under *Running things*.
+- **ConvFinQA (built 2026-11-28): NO-GO for 3B ↔ 8B.** On CoQA/QuAC the 3B matched the 8B, so
+  no policy beat `always_small`. The ConvFinQA pilot (A40, 60 train conversations, 152 turns,
+  commit `d3dd29d`) found the 8B ahead by only **+5.3 [−0.6, 11.2]** points with number-only answers
+  and **+4.6 [−1.8, 10.6]** with worked answers, both intervals including 0, the disagreement
+  near-symmetric (only-8B-right 11.8% vs only-3B-right 7.2% of turns). Three conversational QA
+  sets, one conclusion: **this pair is too close to route on for quality**; another dataset will
+  not fix that. Records: Ben's laptop, `kvroute/data/pilot_runpod_2026-11-29/`.
+- **Next (team decision 2026-11-29): the 8B ↔ 70B gap on ConvFinQA**, with Audrey's gap probe
+  (`configs/gap_probe_convfinqa.yaml`, all three models, vLLM) before any 70B labelling. See
+  *The 8B ↔ 70B gap probe on a pod*.
 - **Not started:**
-  - a harder benchmark for 3B <-> 8B (2026-11-28 plan: candidates ConvFinQA, MathChat; check each
-    with the gap probe first);
   - the scienceworld / tau2 adapters;
   - the paper draft.
 
@@ -849,16 +853,23 @@ no 70B, no calibration texts. Rough time, not yet measured: ~30 min of setup and
 for `direct`, about an hour for `reasoning` at the default `LIMIT=60`.
 
 ```sh
-cd /workspace                  # ONLY /workspace survives a stop: the container disk is wiped
 tmux new -s pilot              # first, so setup survives a closed tab (apt-get install -y tmux if absent)
-git clone -b convfinqa-pilot CS2420project-convfinqa-pilot.bundle CS2420project && cd CS2420project
-HF_HOME=/workspace/hf KVROUTE_ENV=/workspace/venv bash setup_cluster.sh
-source /workspace/venv/bin/activate
+cd /root                       # code + venv on local disk: see the /workspace note below
+git clone -b convfinqa-pilot /workspace/CS2420project-convfinqa-pilot.bundle CS2420project && cd CS2420project
+HF_HOME=/workspace/hf KVROUTE_ENV=/root/venv bash setup_cluster.sh
+source /root/venv/bin/activate
 read -s HF_TOKEN && export HF_TOKEN               # meta-llama licenses accepted on that account
 HF_HOME=/workspace/hf STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh
+mkdir -p /workspace/results/pilot /workspace/results/logs     # outputs survive a stop
+ln -s /workspace/results/pilot kvroute/data/pilot && ln -s /workspace/results/logs logs
 export HF_HOME=/workspace/hf
 bash runpod_pilot.sh
 ```
+
+- **`/workspace` may not allow `chmod`** (2026-11-29, an A40 pod: `git clone` there failed with
+  `chmod on .git/config.lock failed: Operation not permitted`; Audrey saw a venv hang there the day
+  before). So code and venv go on the container disk (`/root`, wiped on stop, rebuilt in minutes),
+  and only models and outputs on `/workspace`, through the two links above.
 
 - **Getting the code there: a bundle, no credential on the pod.** On your machine,
   `git bundle create CS2420project-convfinqa-pilot.bundle convfinqa-pilot`; upload it to
@@ -875,8 +886,36 @@ bash runpod_pilot.sh
   `touch logs/KEEP_POD` to keep it up. The pod's own stop (`runpodctl pod stop`, preinstalled, with
   the documented REST call as fallback) has not yet run for real: check the console says Stopped.
   Then **terminate** it once the results are safe.
-- **Next:** UNCLEAR, rerun with a larger `LIMIT` (it resumes). GO, set the winning style in
-  `labels_primary{,_down}_convfinqa.yaml` and label as for convqa. NO-GO on both styles, try SQA.
+- **Result (2026-11-29): NO-GO on both styles** (see *Status*). The run itself worked end to end;
+  the first attempt scored with a 1% relative tolerance, which credited arithmetic slips
+  ("25487" for 25587), and was rerun after `d3dd29d` removed it.
+
+#### The 8B ↔ 70B gap probe on a pod
+
+`runpod_gap_probe.sh` runs `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa`: the
+CPU suite, then the 3B, 8B and 70B (FP8) in turn under vLLM on ConvFinQA's gold history, then the
+gap table (8B → 70B is the row that decides), and stops the pod. One model at a time, but the 70B
+alone is ~70 GB, so an **H200** (an 80 GB H100 leaves vLLM almost no KV cache). Volume **150 GB**
+(models ~93 GB), container disk **60 GB** (the vLLM venv, ~15 GB, plus caches). Not yet measured;
+the generation itself should be minutes, so staging the 70B and loading it dominate.
+
+```sh
+tmux new -s probe
+cd /root
+git clone -b convfinqa-pilot /workspace/CS2420project-convfinqa-pilot.bundle CS2420project && cd CS2420project
+HF_HOME=/workspace/hf KVROUTE_ENV=/root/venv bash setup_cluster.sh       # installs vLLM, pinned
+source /root/venv/bin/activate
+read -s HF_TOKEN && export HF_TOKEN
+HF_HOME=/workspace/hf STAGE_CALIB=0 bash stage_models.sh                 # 70B included: ~93 GB
+mkdir -p /workspace/results/gap_probe_convfinqa /workspace/results/logs
+ln -s /workspace/results/gap_probe_convfinqa kvroute/data/gap_probe_convfinqa && ln -s /workspace/results/logs logs
+export HF_HOME=/workspace/hf
+HOLD_MIN=0 CONFIG=gap_probe_convfinqa bash runpod_gap_probe.sh           # HOLD_MIN=0: nobody is watching
+```
+
+Its table, each split's JSON summary and the per-model rows land in `/workspace/results/`; the
+table is also in `logs/runpod_gap_probe.log`. Read the `3.1-8b -> 3.1-70b` row: a gap well above
+the 3B → 8B one, its interval clear of 0, and a large win share, is the case for labelling the pair.
 
 #### Records made before the Runpod pass
 

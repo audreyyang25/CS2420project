@@ -1,0 +1,18 @@
+# Experiment: the capability-gap probe. Does a larger model answer the SAME turns better? Each model
+# answers every turn of the test conversations with the benchmark's GOLD history (no rollout, no
+# handoff), so every model sees identical inputs and the per-turn F1 difference is capability alone.
+# A go/no-go for labelling a model pair: routing can only help where models win different turns.
+#   python -m kvroute.labels.gap_probe --config gap_probe              # every model, then the table
+#   python -m kvroute.labels.gap_probe --config gap_probe --analyze-only
+# vLLM, one model per process. The 70B is FP8 (RedHatAI) -- flag that wherever its numbers appear.
+defaults: base
+benchmarks: [coqa, quac]
+split: test                 # the conversations the router is scored on; nothing here is tuned
+limit: 20                   # conversations per benchmark, the same first 20 the labels use
+# The 3B is the control: the own-trajectory records found 3B ~ 8B, and this probe should agree.
+models: [llama-3.2-3b, llama-3.1-8b, llama-3.1-70b]
+max_new_tokens: 128         # CoQA answers are a phrase, QuAC a passage span (often a sentence)
+max_model_len: 8192         # a full CoQA/QuAC history is ~1-2k tokens
+gpu_memory_utilization: 0.90
+bootstrap: 2000             # conversation-level resamples for the 95% interval
+out: kvroute/data/gap_probe

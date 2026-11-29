@@ -1,0 +1,26 @@
+# Experiment: ground truth for switching DOWN, llama-3.1-8b -> llama-3.2-3b, on ConvFinQA. The router
+# needs both directions: up, for the chained-arithmetic turns where the 8B wins, and back down
+# wherever the 3B is enough (about three turns in four on the dev gap probe).
+#
+# As in labels_primary_down.yaml, labels/run.py reads the direction from MODEL_RANK:
+# kl_cold_vs_cond references the 3B's own cold answer (handoff fidelity), score_drop references the
+# 8B's answer (score_reference = llama-3.1-8b), so cold's score_drop on this pass is the pure
+# capability cost of being on the smaller model.
+#
+# Every key matches labels_primary_down.yaml except the benchmark, the output file and the decode
+# cap (one number per answer; 128 tokens, as in the gap probe).
+#   python -m kvroute.labels.run --config labels_primary_down_convfinqa --rollout src --split train --limit 40
+defaults: base
+benchmarks: [convfinqa]
+pair: primary_down
+translator_ckpt: kvroute/data/translators/primary_down_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024, nohist]
+kl_tokens: 64
+gold_tokens: 128           # gold answer tokens scored for nll_gold (end-of-turn included)
+shared_prefix_resident: true  # benchmark's shared system-prompt prefix: target's own exact KV, never translated
+max_history_tokens: 32768
+splits: [train, dev, test]
+decode: {max_new_tokens: 128, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_primary_down_convfinqa.jsonl

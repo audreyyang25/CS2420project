@@ -1,0 +1,27 @@
+# Experiment: ground truth for the primary pair (llama-3.2-3b -> llama-3.1-8b) on ConvFinQA, the
+# harder benchmark chosen 2026-11-29: on the dev gap probe the 8B beat the 3B by +0.110 accuracy
+# (CoQA +0.029), and the gap is zero on the first turn and largest on later, chained-arithmetic
+# turns -- exactly where a switch has to carry the history.
+#
+# Every key matches labels_primary_convqa.yaml except the benchmark, the output file and the decode
+# cap: ConvFinQA's answer is one number, and the gap probe used 128 tokens, so the two agree.
+# Writes beside the other primary records; the `labels_primary*.jsonl` globs in validate/predict/
+# route pick it up, keyed by benchmark.
+#
+#   python -m kvroute.labels.run --config labels_primary_convfinqa --rollout src --split train --limit 40
+#   python -m kvroute.labels.run --config labels_primary_convfinqa --rollout tgt --split train --limit 40
+#   BENCH=convfinqa PAIRS="primary primary_down" SPLITS="train test dev" bash runpod_queue.sh
+defaults: base
+benchmarks: [convfinqa]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [warm, cold, translated, text, hybrid_64, hybrid_256, resume_256, resume_1024, nohist]
+kl_tokens: 64              # first N tokens of the cold response, teacher-forced
+gold_tokens: 128           # gold answer tokens scored for nll_gold (end-of-turn included)
+shared_prefix_resident: true  # benchmark's shared system-prompt prefix: target's own exact KV, never translated
+max_history_tokens: 32768  # skip turns longer than this rather than OOM mid-run
+splits: [train, dev, test]
+decode: {max_new_tokens: 128, temperature: 0.0}
+probes: {positions: 64}        # leaky rel_l2_64 / cos_64, and the deployable tail_*_64
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/records/labels_primary_convfinqa.jsonl

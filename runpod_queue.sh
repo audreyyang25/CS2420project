@@ -20,6 +20,9 @@
 #   LIMIT    conversations per benchmark/split   default 20
 #   OFFLOAD  1 = --translator-offload            default 0. Exact, but it adds a host->GPU copy to
 #            translate_ms, so set it ONLY if a pair OOMs, and say so wherever its timings appear.
+#   BENCH    label one benchmark's configs, labels_<pair>_<BENCH>.yaml       default: none, which
+#            keeps the CoQA/QuAC configs (labels_primary_convqa, labels_<pair>). For ConvFinQA:
+#              BENCH=convfinqa PAIRS="primary primary_down" SPLITS="train test dev" bash runpod_queue.sh
 #   STOP_POD 1 = stop this pod when the queue exits, finished or failed   default 1 on Runpod.
 #            Stopping releases the GPU and keeps /workspace (records, translators, models), so a
 #            rerun resumes. 2026-11-28: cpu_tests failed 3 minutes in and the pod then sat idle at
@@ -39,6 +42,7 @@ PAIRS="${PAIRS:-secondary secondary_down primary primary_down}"
 SPLITS="${SPLITS:-test dev}"
 LIMIT="${LIMIT:-20}"
 OFFLOAD="${OFFLOAD:-0}"
+BENCH="${BENCH:-}"
 STOP_POD="${STOP_POD:-$([[ -n "${RUNPOD_POD_ID:-}" ]] && echo 1 || echo 0)}"
 CALIB=kvroute/data/calib/ultrachat_train_sft_chat.jsonl
 export HF_HUB_OFFLINE=1
@@ -72,6 +76,7 @@ stop_pod() {  # on any exit: the queue is unattended overnight, and an idle GPU 
 trap stop_pod EXIT
 
 labels_config() {  # the primary pair's all-benchmark config waits for adapters; use its convqa twin
+  if [[ -n "$BENCH" ]]; then echo "labels_$1_$BENCH"; return; fi
   if [[ $1 == primary ]]; then echo labels_primary_convqa; else echo "labels_$1"; fi
 }
 
@@ -97,7 +102,7 @@ label() {  # pair split rollout
     --limit "$LIMIT" ${EXTRA[@]+"${EXTRA[@]}"}
 }
 
-echo "[rq] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) PAIRS='$PAIRS' SPLITS='$SPLITS' LIMIT=$LIMIT OFFLOAD=$OFFLOAD STOP_POD=$STOP_POD"
+echo "[rq] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) PAIRS='$PAIRS' SPLITS='$SPLITS' LIMIT=$LIMIT OFFLOAD=$OFFLOAD STOP_POD=$STOP_POD BENCH=${BENCH:-convqa}"
 [[ -n "$(git status --porcelain --untracked-files=no)" ]] &&
   echo "[rq] WARNING: working tree is dirty; every record will say git_dirty: true"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader

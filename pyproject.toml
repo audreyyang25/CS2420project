@@ -15,8 +15,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Local dev (Apple Silicon, no GPU): tests, lint, figures.
-dev = ["pytest>=8.0", "ruff>=0.6", "matplotlib>=3.8", "scikit-learn>=1.5", "scipy>=1.13"]
+# Local dev (no GPU): tests, lint, figures. The CPU tests also need torch and transformers, installed
+# by hand. pyarrow writes the CoQA/QuAC parquet fixtures, and compressed-tensors is what
+# tests/test_quant_kwargs.py checks; the pod gets both through datasets / vllm, a laptop does not.
+dev = ["pytest>=8.0", "ruff>=0.6", "matplotlib>=3.8", "scikit-learn>=1.5", "scipy>=1.13",
+       "pyarrow>=15", "compressed-tensors>=0.15"]
 # The pod only. torch/vllm are installed there by setup_pod.sh, not pinned here.
 gpu = ["torch", "transformers", "vllm", "compressed-tensors", "datasets", "hf_transfer"]
 

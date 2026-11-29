@@ -14,7 +14,8 @@ conditions: [translated, text, hybrid_64, hybrid_256]
 feature_sets:
   cheap: [cheap]                         # T2: no text features
   text: [text]                           # T2: no cheap features
-  cheap_text: [cheap, text]              # the deployable predictor
+  cheap_text: [cheap, text]              # the deployable predictor, no GPU at switch time
+  cheap_text_tail: [cheap, text, tail_probe]   # + the deployable tail probe (a P-token prefill)
   oracle_probe: [cheap, text, oracle_probe]
 baseline: {feature_set: cheap, kind: logistic}   # F3's "logreg" line
 models:

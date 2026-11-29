@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import statistics
 import sys
 import time
@@ -561,6 +562,69 @@ class LabelRunner:
             f"cos_{self.probe_positions}": float(sum(cos) / len(cos)),
         }
 
+    @torch.no_grad()
+    def tail_probe(self, src_cache, conv: Conversation, hist_ids: list[int]) -> dict[str, float]:
+        """DEPLOYABLE cache probe (plan item B1; Exp 3b's tail probe), for `features`.
+
+        `probe()` above compares the translated cache with the target's own cache, which costs a
+        full cold prefill -- the thing a handoff exists to avoid -- so it is only an upper bound.
+        This one uses nothing a router lacks at switch time: translate the history (as
+        `translated` does), keep the first H - P positions, let the target prefill the last P
+        history tokens on top of them (exactly `hybrid_P`'s work, reusable if the router then picks
+        hybrid_P), and compare the target's own KV at those P positions with the translated KV
+        there. A large mismatch says the translation is off on THIS history.
+
+        Returns, with P = `probe_positions`:
+          tail_rel_l2_P  mean per-token, per-head relative L2 of translated vs recomputed K and V
+          tail_cos_P     mean per-token, per-head cosine, same pairs
+          tail_nll_P     the target's mean NLL of tail tokens 2..P given the translated prefix
+          probe_cost_ms  wall time of the whole probe (translate + P-token prefill): the price a
+                         router pays for these signals, kept out of every handoff's TTFT
+        Both caches get the resident shared prefix spliced in, as the translating handoffs do. Keys
+        are compared after RoPE at the same positions, where the rotation is the same orthogonal
+        map on both sides, so norms and cosines equal their RoPE-stripped values. Empty when there
+        is no translator or the history is too short to leave a prefix.
+        """
+        H, n = len(hist_ids), self.probe_positions
+        if self.tr is None or H - n < 1:
+            return {}
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        translated = self.tr.apply(src_cache, n_tokens=H)
+        self.splice_shared_prefix(translated, conv, hist_ids, H)
+        prefix = self._prefix_copy(translated, H - n)
+        out = forward_with_cache(
+            self.pair.tgt, prefix, torch.tensor([hist_ids[H - n :]], device=self.dev), past_len=H - n
+        )
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        cost_ms = (time.perf_counter() - t0) * 1e3
+
+        rel, cos = [], []
+        for li in range(cache_num_layers(translated)):
+            for a, b in zip(cache_layer(translated, li), cache_layer(out.past_key_values, li), strict=True):
+                a, b = a[:, :, H - n : H].float(), b[:, :, H - n : H].float()
+                rel.append(
+                    (
+                        torch.linalg.vector_norm(a - b, dim=-1)
+                        / torch.linalg.vector_norm(b, dim=-1).clamp_min(1e-9)
+                    )
+                    .mean()
+                    .item()
+                )
+                cos.append(F.cosine_similarity(a, b, dim=-1).mean().item())
+        logp = F.log_softmax(out.logits[0, :-1].float(), -1)
+        tail = torch.tensor(hist_ids[H - n + 1 :], device=logp.device)
+        nll = float(-logp.gather(-1, tail[:, None]).mean()) if len(tail) else math.nan
+        del translated, prefix, out
+        return {
+            f"tail_rel_l2_{n}": float(sum(rel) / len(rel)),
+            f"tail_cos_{n}": float(sum(cos) / len(cos)),
+            f"tail_nll_{n}": nll,
+            "probe_cost_ms": cost_ms,
+        }
+
     # ---- one turn, all conditions ----------------------------------------------------------
 
     @torch.no_grad()
@@ -627,6 +691,15 @@ class LabelRunner:
             None,
             gold_ids=gold_ids,
         )
+
+        # Deployable switch-time signals, the same for every condition at this turn: a router has
+        # them before it picks one. Computed after cold, so cold's TTFT never includes them.
+        tail_feats = (
+            self.tail_probe(src_cache, conv, hist_ids)
+            if with_probe and needs_translation and self.tr is not None
+            else {}
+        )
+        cold_rec = TurnRecord(**{**cold_rec.model_dump(), "features": {**cold_rec.features, **tail_feats}})
         recs = [cold_rec]
 
         probe_feats = {}
@@ -666,6 +739,7 @@ class LabelRunner:
                     probe_feats,
                     make_start=make_start,
                     gold_ids=gold_ids,
+                    extra_features=tail_feats,
                 )
             except RuntimeError as e:
                 log.warning("[skip] %s turn %d %s: %s", conv.conv_id, turn_idx, cond, e)
@@ -770,6 +844,7 @@ class LabelRunner:
         probe_feats=None,
         make_start=None,
         gold_ids=None,
+        extra_features=None,
     ):
         """One condition at one turn: time the handoff, then decode and score it once.
 
@@ -872,6 +947,7 @@ class LabelRunner:
                 "history_tokens": float(H),
                 "turn_idx": float(turn_idx),
                 "prompt_tokens": float(len(prompt_ids)),
+                **(extra_features or {}),
             },
             seed=seed,
             git_sha=sha,

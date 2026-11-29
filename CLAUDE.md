@@ -15,7 +15,10 @@ anything under `kvroute/`.
     `third_party_mtrouter/`): needs the `tgt` rollout of **both** directions, and a GPU pass to
     embed histories;
   - the live router (`route/live.py`): tested on tiny models only, **never run on a GPU**;
-  - the F1 handoff figure and the F4 frontier figure (`figures/`).
+  - the F1 handoff figure and the F4 frontier figure (`figures/`);
+  - the leak-free tail probe (`LabelRunner.tail_probe`, 2026-11-28): written into every new `src`
+    record's `features`, never run on a GPU, so no record has it yet;
+  - the capability-gap probe (`labels/gap_probe.py`): never run on a GPU.
 
   All of them are tested on synthetic records. The router needs **both directions** on train and test.
 - **Open team decision:** frame F4 at a compute budget (μ > 0). Without a per-model cost,
@@ -25,7 +28,8 @@ anything under `kvroute/`.
   (`bench/convfinqa.py`, `splits/convfinqa.json`); whether the 3B → 8B gap is real is decided by a
   short pilot, before any full labelling. See *Benchmarks* and the commands under *Running things*.
 - **Not started:**
-  - the leak-free probe (target prefilled on the last P tokens);
+  - a harder benchmark for 3B <-> 8B (2026-11-28 plan: candidates ConvFinQA, MathChat; check each
+    with the gap probe first);
   - the scienceworld / tau2 adapters;
   - the paper draft.
 
@@ -521,9 +525,19 @@ replays) and `models.pkl`.
 compare the translated cache with the target's own cache over the last 64 positions. That KV
 depends on the whole history, so producing it costs a full cold prefill, which is exactly what a
 handoff avoids. Feature sets using it (`oracle_probe`) are reported as `LEAKY upper bound` and are
-never the headline model. The deployable probe (prefill the target on the last P tokens only,
-plan item B1) needs a GPU pass that has not run. `tests/test_predict.py` checks that no feature
-moves when an outcome field does, and that text features never read a gold answer.
+never the headline model.
+
+**The deployable probe is `tail_probe`** (plan item B1, added 2026-11-28; Exp 3b's tail probe, AUROC
+0.81 for high-KL transfers on UltraChat). At every `src` turn that translates, `labels/run.py`
+translates the history, lets the target prefill only the last P = `probes.positions` history tokens
+on top of the translated prefix (`hybrid_P`'s own work), and compares the target's KV at those P
+positions with the translated KV: `features.tail_rel_l2_P`, `tail_cos_P`, plus `tail_nll_P`, the
+target's NLL of those tokens. `features.probe_cost_ms` is what it cost, outside every TTFT. The
+values are the same on every condition of the turn, cold included. Feature group `tail_probe`, set
+`cheap_text_tail`. `tests/test_labels.py` checks the target runs exactly P tokens, and that a
+perfect translation scores zero error. Records made before it lack these fields (NaN, imputed).
+`tests/test_predict.py` checks that no feature moves when an outcome field does, and that text
+features never read a gold answer.
 
 ## Router and simulator (`route/`)
 
@@ -805,6 +819,12 @@ PAIRS=... bash runpod_queue.sh                # inside tmux
   `RUNPOD_POD_ID` is set): the GPU is released and `/workspace` is kept, so a rerun resumes. Added
   2026-11-28, after `cpu_tests` failed 3 minutes in and the pod sat idle at the H200 rate for 8 hours.
   The in-pod stop has not run on a real pod yet; check the queue log's last line.
+- **Setup installs a pinned set** (`pod-constraints.txt`, Linux x86_64 / Python 3.12; the CPU suite passes
+  under it) and is no longer quiet: it downloads ~4.3 GB, so expect progress bars for a few minutes, not a
+  blank screen. Low CPU during setup means downloading, not stuck; judge a hang by whether
+  `du -sh ~/.cache/uv` grows over a minute. On 2026-11-28 one EUR-IS-4 pod made no progress for 22 minutes
+  with the venv on `/workspace` (a network volume; a file lock there is the unconfirmed suspect). If that
+  happens, put the venv on local disk (`KVROUTE_ENV=/root/venv`, rebuilt after a stop) or change data center.
 - **The repo is private**, and GitHub takes no account password for git. Without a token on the pod,
   send the code as a bundle: `git bundle create CS2420project.bundle HEAD main` and
   `runpodctl send` it, then `runpodctl receive <code>` and `git clone CS2420project.bundle` on the pod.

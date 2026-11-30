@@ -32,21 +32,29 @@ anything under `kvroute/`.
   the same test read +8.6. The scorer is now strict (`bench/convfinqa.py::answer_correct`), and
   the probe's stored replies can be rescored with no GPU (`gap_probe --rescore`). **That rescoring
   decides whether the full ConvFinQA labelling is worth running.** RESULTS.md has both.
-- **Built 2026-11-29, not yet run on a GPU: how much of a translated cache to rebuild, and which
-  part.** `hybrid_N` swept over N = 16 … 1024 (HOW MUCH), and the new `recompute_S` (WHICH PART:
+- **Done 2026-11-30 (A40, dev, 3B → 8B; RESULTS.md, figure F5): how much of a translated cache to
+  rebuild, and which part.** Recomputing the last 64–128 tokens costs ~3 ms over `translated` and
+  recovers most of what translation loses (ConvFinQA: a 12.3-point loss falls to 0.6 at
+  `hybrid_128`); per token, the dialogue is worth far more than the document, and the chat template's
+  special tokens alone recover 6 points on ConvFinQA. So the cheap lossy handoff should be
+  `hybrid_64`/`hybrid_128`, not `translated`. What was run: `hybrid_N` swept over N = 16 … 1024 (HOW MUCH), and the new `recompute_S` (WHICH PART:
   `system`, the document; `dialogue`, every earlier turn; ConvFinQA's `pretext` / `table` /
   `posttext`; and, scattered through the dialogue, `questions`, `answers` and `special`, the chat
   template's special tokens), each judged against `cold` on its own target, so no capability gap is
-  needed. Compare parts per token rebuilt; the scattered ones take many small forward passes, so
-  their TTFT is an upper bound.
+  needed. Compare parts per token rebuilt: every rebuilt span, and then the prompt, is its own
+  forward pass (`hybrid_N` runs tail + prompt in one, and each pass of the 8B costs ~20 ms on an A40
+  just to read the weights), so `recompute_S`'s TTFT is an upper bound. Even `recompute_dialogue`
+  reads 0.82× cold where `hybrid_64`, nearly the same tokens, reads 0.61×.
   Configs `labels_recompute_{convfinqa,convqa}` (3B → 8B, src rollout, dev; outside the router's
   globs); `python -m kvroute.labels.rebuild` puts every handoff on quality (accuracy, KL, ΔNLL, the
   share of the nohist → cold gap closed) against cost (share of the history rebuilt, TTFT vs cold).
   Needs the 3B → 8B translator on the pod. **Unattended: `bash runpod_rebuild.sh`** on a 48 GB pod
   (steps in *Pods: code and venv on /root*; link `kvroute/data/recompute` and the translators into
-  `/workspace`): a preflight (translator, data, runpodctl can see the pod), the CPU suite, a smoke
-  run, both studies, the report, then the stop after `HOLD_MIN`, with `MAX_HOURS` (8) as a backstop.
-  Estimated ~1–1.5 h ConvFinQA + 3–4 h CoQA/QuAC on an A40; not yet run.
+  `/workspace`): a preflight (translator, data, every model file readable, runpodctl can see the
+  pod), the CPU suite, a smoke run, both studies, the report, then the stop after `HOLD_MIN`, with
+  `MAX_HOURS` (8) as a backstop. It took 1.5 h for ConvFinQA (60 conversations) and 4.7 h for
+  CoQA/QuAC (30 each) on an A40. The records are on Ben's laptop
+  (`kvroute/data/rebuild_runpod_2026-11-30/`); the report with intervals is `results/rebuild_2026-11-30.*`.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.
@@ -625,6 +633,7 @@ kvroute/
   schema.py     TurnRecord + RunMeta
   config.py     `defaults: base` merge, {interpolation}, config_sha256
   provenance.py git sha / RunMeta / the JSONL reader+writer every stage uses
+  check_staged.py  reads every file of a staged checkpoint back (empty / truncated downloads)
   translate/    A: pair.py (loading + compat checks), ridge.py (fit/apply/save/load),
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
@@ -637,7 +646,8 @@ kvroute/
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
-  figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline)
+  figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline),
+                   f5_rebuild.py (how much / which part of a translated cache to rebuild)
   data/         gitignored: turn records, shards, fitted translators
 configs/        one YAML per experiment, all inheriting base.yaml
 splits/         committed conv_id lists, one file per benchmark
@@ -852,8 +862,25 @@ CONFIG=gap_probe_convfinqa bash runpod_gap_probe.sh  # e.g.: CPU suite, the prob
   fine-grained ones cannot reach a repo owned by another personal account, and a classic `repo`
   token opens every repo you can access, so revoke it after.
 - **`runpod_gap_probe.sh`** stops the pod like the queue, after `HOLD_MIN` (20) minutes to copy
-  results off (`touch logs/KEEP_POD` keeps it up; `HOLD_MIN=0` for an unattended night). The stop
-  itself has still not run on a real pod: check the console says Stopped.
+  results off (`touch logs/KEEP_POD` keeps it up; `HOLD_MIN=0` for an unattended night). Both it and
+  `runpod_rebuild.sh` **delete a `logs/KEEP_POD` left by an earlier run** at start: `logs/` lives on
+  `/workspace`, and on 2026-11-30 the pilot's KEEP_POD was still there and would have kept the pod
+  up all night.
+- **The in-pod stop, 2026-11-30:** `runpodctl` on the pod (1.14) answered `Unauthorized` / 401 to
+  `get pod`, with the pod's own key and with an account key, so the preflight warned; yet the run's
+  log ends at `stopping pod` with no failure after it, which is what a successful stop looks like
+  (the process dies with the pod). Not yet confirmed from the console. Whether the account key was
+  set to Restricted or All when it got the 401 is not known; `runpodctl` uses the GraphQL API, which
+  a Restricted key may not cover, so create one with **All** and delete it, and the `RunPod-Key-Go`
+  SSH key that `runpodctl config` registers, after the run.
+- **Three things `/workspace` broke on 2026-11-30, now handled:** uv's cache had defaulted to
+  `/workspace/.cache/uv`, where unpacking a wheel failed on `chmod` (`setup_cluster.sh` now puts it
+  beside the venv); `hf download` onto `/workspace` left **every file of the 3B and the 8B empty**
+  without failing, so the labels run died on "config.json is not a valid JSON file"
+  (`stage_models.sh` now downloads with Xet off, which fixed it, and reads every file back with
+  `python -m kvroute.check_staged`, which the rebuild preflight also runs); and the stale KEEP_POD
+  above. In the web terminal, paste with Ctrl+Shift+V: Ctrl+V can paste nothing, which `read -s`
+  hides.
 
 #### Records made before the Runpod pass
 

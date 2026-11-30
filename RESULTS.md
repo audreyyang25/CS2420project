@@ -404,6 +404,71 @@ Scores are accuracy out of 100. Intervals are a 95% bootstrap over conversations
 - **Quality only.** The timings in these records were not looked at.
 - **The records are not in the repo**, because `kvroute/data/` is never committed. They are on Ben's laptop (`kvroute/data/pilot_runpod_2026-11-29/`, with the logs and the first run's records) and in a tarball the team can share.
 
+## Rebuilding part of a translated cache: how much, and which part? (2026-11-30)
+
+A translated cache costs some quality. The target can buy it back by recomputing part of the history itself, at some cost in time. This study measures both sides of two choices: **how much** to recompute (`hybrid_N`: the last N tokens, N = 16 to 1,024), and **which part** (`recompute_S`: the document; the dialogue, meaning every earlier turn; ConvFinQA's text before the table, the table, and the text after it; and, scattered through the dialogue, the earlier questions, the earlier answers, or the chat template's special tokens). Each handoff is compared with `cold` on the same turn, so the study needs no capability gap between the models.
+
+**Setup.**
+- **The pair:** 3B → 8B with the chat-calibrated ridge translator (`primary_ridge_k8`, fitted on an H200 on 2026-11-23). The history is the 3B's own (`src` rollout), and the shared system-prompt prefix is resident on the target, as in every labels run.
+- **The sample:** dev split. 60 ConvFinQA conversations (163 scored turns), 30 CoQA (387) and 30 QuAC (196). Median histories: 1,040, 560 and 910 tokens.
+- **The run:** greedy decoding, bf16, one dedicated A40, commit `81f2281`, clean tree. Timings are the median of 5 repeats after 2 warmups.
+- **The measures:** ConvFinQA accuracy and CoQA/QuAC F1, out of 100. "Loss" is `cold`'s score minus the handoff's on the same turns. KL is to `cold`, over the first 64 tokens of `cold`'s reply. Intervals are 95%, resampling whole conversations; "A gains over B" is tested on the turns both ran.
+
+![Loss against cold and KL to cold, against the share of the history recomputed, for ConvFinQA, CoQA and QuAC](plots/f5_rebuild.png)
+
+*Loss against `cold` (top) and KL to `cold` (bottom), against the share of the history the target recomputed. Blue: the last N tokens. Orange: one part. Dashed: translating everything. Bars: 95% intervals. Hollow: run on fewer than 90% of turns, because an N longer than the history is skipped.*
+
+**How much: recomputing the last 64–128 tokens recovers most of the loss, at almost no extra cost.**
+
+| loss against `cold` [95% CI] | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| no history (`nohist`) | 31.9 [22.9, 40.9] | 13.2 [8.1, 18.0] | 7.2 [2.5, 11.8] |
+| translated | 12.3 [4.9, 19.4] | 5.6 [1.8, 9.5] | 5.6 [2.0, 8.8] |
+| last 16 tokens | 7.4 [1.9, 12.5] | 4.0 [0.6, 7.4] | 6.9 [3.7, 9.8] |
+| last 64 tokens | 2.5 [−2.0, 7.1] | 2.6 [0.1, 5.2] | 4.7 [1.2, 7.8] |
+| last 128 tokens | 0.6 [−3.6, 5.3] | 3.0 [0.9, 5.3] | 5.2 [1.5, 8.9] |
+| TTFT ÷ `cold`: translated / last 64 / last 128 | 0.59 / 0.61 / 0.63 | 0.71 / 0.74 / 0.76 | 0.60 / 0.62 / 0.64 |
+
+- **ConvFinQA:** recomputing the last 128 tokens gains **11.7 points [3.1, 19.3]** over translating everything, and is indistinguishable from `cold`. The last 64 gain 9.8 [1.4, 17.4].
+- **CoQA and QuAC:** KL falls significantly (last 64 vs translated: −0.102 [−0.140, −0.064] and −0.044 [−0.061, −0.031]), but the F1 gains are not significant: +3.0 [−0.1, 6.1] and +1.0 [−1.9, 3.9]. On QuAC, translating loses only 5.6 points to begin with, and dropping the history entirely loses only 7.2.
+- **It is nearly free.** Median TTFT on ConvFinQA: `cold` 200 ms, translated 119 ms, last 64 tokens 122 ms. The recomputed tail goes through the target in the same forward pass as the prompt, so a few dozen extra tokens add a few milliseconds.
+- **Beyond ~128 tokens, more buys little.** KL keeps falling (bottom row), but on ConvFinQA the loss is already within noise of zero, and recomputing half the history or more is no faster than `cold` (TTFT ÷ `cold` 0.87–1.15 at 512 tokens).
+
+**Which part: per token recomputed, the dialogue is worth more than the document.**
+- **ConvFinQA: the document barely matters.**
+  - Recomputing all of it leaves a loss of 7.4 [1.1, 14.0]. That's 82% of the history, at 1.5× `cold`'s TTFT, and no better on score than the last 16 tokens (difference 0.0 [−7.0, 6.9]). The last 16 tokens are better on KL (−0.147 [−0.290, −0.042]).
+  - Recomputing the dialogue (7% of the history) leaves 3.1 [−0.7, 7.7].
+  - The document's parts on their own do nothing measurable. The losses are 15.3 for the text before the table, 8.0 for the table and 12.3 for the text after it, against 12.3 for translating everything. The smoke run's hint that recomputing the text before the table *hurts* did not hold up: −3.1 [−8.7, 2.6].
+- **CoQA and QuAC: the passage matters, roughly in proportion to its size.**
+  - Recomputing the passage (61% and 72% of the history) gives the lowest KL of any single part, 0.102 and 0.056. On QuAC it beats the last 16 tokens by 4.1 points [0.2, 8.2].
+  - The dialogue, with fewer than half as many tokens (27% and 19% of the history), comes close. Its KL is 0.120 against 0.102 on CoQA (+0.018 [−0.019, 0.058]), and 0.079 against 0.056 on QuAC (+0.023 [0.000, 0.049]).
+- **What this design cannot separate.** The dialogue is always the end of the history, so this design cannot tell "the dialogue matters" from "the most recent tokens matter". One hint that recency is not the whole story: on ConvFinQA, the text just before the dialogue (after the table) helps no more than the text at the start.
+
+**The scattered parts.**
+- **Special tokens** are the chat template's role and end-of-turn markers, 1.5–8% of the history.
+  - Recomputing only these lowers KL on all three benchmarks: −0.128 [−0.222, −0.067] on ConvFinQA, −0.072 [−0.104, −0.043] on CoQA and −0.050 [−0.064, −0.036] on QuAC.
+  - On ConvFinQA it also gains 6.1 points [0.0, 11.4].
+  - This fits the warning that even a chat-calibrated fit may underfit these tokens, which the first fit translated no better than zeros.
+- **Earlier answers vs. earlier questions:**
+  - On ConvFinQA, recomputing the answers lowers KL much more than recomputing the questions (−0.181 [−0.261, −0.115]), with fewer tokens (1.7% vs 3.0% of the history).
+  - On QuAC the answers are slightly better (−0.023 [−0.033, −0.013]); on CoQA there is no difference.
+  - No score difference is significant.
+
+**Costs.**
+- **Translation itself is not cheap at these lengths.** It took a median 78, 45 and 70 ms, against `cold` TTFTs of 200, 120 and 190 ms, so translating everything brings TTFT down only to 0.59–0.71 of `cold`. Exp 3a measured the advantage growing with history (1.4× at 512 tokens, 6.8× at 8k). The translator runs in fp32, the obvious place to make it faster.
+- **The `recompute_*` timings are an upper bound.**
+  - Each recomputed stretch, and then the prompt, is its own forward pass, and one pass of the 8B costs about 20 ms on an A40 just to read its weights.
+  - So `recompute_dialogue` reads 0.82× `cold` on ConvFinQA, while the last 64 tokens, nearly the same tokens, read 0.61×. The scattered parts read 1.4–9.4× `cold`.
+  - A serving system would batch the stretches into one pass. Compare parts by the share of tokens recomputed, as the figure does.
+
+**What it means for the router.** The cheap handoff to offer is `hybrid_64` or `hybrid_128`, not `translated`: almost the same TTFT, and on ConvFinQA the difference between a large loss and none.
+
+**Caveats**
+- **Dev split, one pair (3B → 8B), 30–60 conversations per benchmark.** Nothing was tuned on these turns, but a hybrid size chosen from them should be confirmed on test.
+- **The gold-answer NLL is in the report (`dNLL`), but not its "share of the gap closed".** That share is undefined on CoQA, where dropping the history gave the gold answers a *lower* NLL than `cold`, and noisy on ConvFinQA and QuAC, where the gap is small.
+- **The longest tails describe longer conversations only.** `hybrid_512` and `hybrid_1024` skip turns whose history is shorter than N (hollow in the figure).
+- **The records are not in the repo.** They are on Ben's laptop (`kvroute/data/rebuild_runpod_2026-11-30/`). The report, with intervals and the comparisons above, is `results/rebuild_2026-11-30.{csv,json}`.
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -424,3 +489,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Figures for slides | `python plots/slide_findings.py` (laptop; reads result CSVs and the A40 summary in this file; needs numpy and matplotlib; writes PNG, SVG, PDF, preview, source manifest and ZIP) |
 | ConvFinQA own-history gap | Ran from branch `convfinqa-pilot` (`bash runpod_pilot.sh` there). On `main`: `python -m kvroute.labels.run --config labels_primary_down_convfinqa --rollout src --split train --limit 60 --conditions cold,nohist`, then `python -m kvroute.labels.gap 'kvroute/data/records/labels_primary_down_convfinqa.src*.jsonl' --out kvroute/data/gap/convfinqa_down` (the report runs on a laptop) |
 | ConvFinQA gold-history gap, rescored | `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa --rescore` (laptop; needs the probe's `gap_dev_*.jsonl` and the staged ConvFinQA data; writes `rescored/` beside them) |
+| KV rebuild study | On a 48 GB pod: `bash runpod_rebuild.sh` (steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/rebuild_runpod_2026-11-30/recompute`: `python -m kvroute.labels.rebuild "$R/labels_recompute_*.src.jsonl" --out results/rebuild_2026-11-30 --compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers --compare recompute_system:recompute_dialogue --compare translated:recompute_pretext`, and `python -m kvroute.figures.f5_rebuild "$R/labels_recompute_*.src.jsonl" --out plots/f5_rebuild` (needs matplotlib) |

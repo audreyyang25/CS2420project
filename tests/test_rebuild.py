@@ -81,3 +81,53 @@ def test_main_writes_csv_and_json_and_skips_dry_runs(tmp_path):
     cold = next(r for r in out["summary"] if r["condition"] == "cold")
     assert cold["acc"] == 1.0, "the dry run's cold record was not read"
     assert (tmp_path / "rb.csv").read_text(encoding="utf-8").startswith("benchmark,condition")
+
+
+def test_intervals_resample_whole_conversations():
+    from kvroute.labels.rebuild import conv_bootstrap_ci
+
+    assert conv_bootstrap_ci([("a", 1.0), ("b", 0.0)]) == (None, None), "fewer than 3 conversations"
+    lo, hi = conv_bootstrap_ci([(c, v) for c in "abcd" for v in (0.0, 1.0)])
+    assert lo == pytest.approx(0.5) and hi == pytest.approx(0.5), "identical conversations: no spread"
+    # 10 conversations of 20 identical turns each: the spread is that of 10 draws, not 200
+    pairs = [(f"c{i}", float(i % 2)) for i in range(10) for _ in range(20)]
+    lo, hi = conv_bootstrap_ci(pairs)
+    assert lo < 0.35 and hi > 0.65
+
+
+def test_summary_carries_intervals_and_one_conversation_gets_none(tmp_path):
+    from kvroute.labels.rebuild import collect, summarise
+
+    by = {r["condition"]: r for r in summarise(collect([_write(tmp_path / "a.src.jsonl", _turns())]))}
+    assert {"drop_lo", "drop_hi", "kl_lo", "kl_hi"} <= set(by["translated"])
+    assert by["translated"]["drop_lo"] is None, "one conversation is no basis for an interval"
+
+
+def test_gap_closed_is_undefined_unless_the_floor_is_below_cold():
+    from kvroute.labels.rebuild import _closed
+
+    assert _closed(0.5, 1.0, 0.0) == pytest.approx(0.5)
+    assert _closed(0.5, 1.0, 1.0) is None and _closed(0.5, 1.0, 2.0) is None
+
+
+def test_compare_pairs_turns_and_signs_the_gain(tmp_path):
+    from kvroute.labels.rebuild import collect, compare
+
+    turns = collect([_write(tmp_path / "a.src.jsonl", _turns())])
+    (row,) = compare(turns, "translated", "hybrid_16")
+    assert row["n_turns"] == 2 and row["n_conv"] == 1
+    assert row["gain"] == pytest.approx(0.5), "hybrid_16 scores 1, 1; translated 1, 0"
+    assert row["dkl"] == pytest.approx(0.0) and row["gain_lo"] is None, "one conversation: no interval"
+    assert compare(turns, "translated", "recompute_nope") == []
+
+
+def test_main_compare_flag_writes_comparisons(tmp_path):
+    from kvroute.labels.rebuild import main
+
+    _write(tmp_path / "x.src.jsonl", _turns())
+    out = tmp_path / "rb"
+    assert main([str(tmp_path / "x*.jsonl"), "--out", str(out), "--compare", "translated:hybrid_16"]) == 0
+    comps = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))["comparisons"]
+    assert [(c["a"], c["b"]) for c in comps] == [("translated", "hybrid_16")]
+    with pytest.raises(SystemExit):
+        main([str(tmp_path / "x*.jsonl"), "--compare", "translated"])

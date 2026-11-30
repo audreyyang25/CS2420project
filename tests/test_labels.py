@@ -6,6 +6,7 @@ the teacher-forced KL and the record validation are all exercised without a GPU.
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import numpy as np
@@ -1583,3 +1584,104 @@ def test_run_turn_records_questions_and_answers(runner_and_conv):
         rec = by[f"recompute_{name}"]
         assert rec.prefill_tokens == sum(b - a for a, b in spans) + len(prompt_ids)
         assert rec.segment == name and rec.kl_cold_vs_cond is not None
+
+
+# ------------------------------------- recompute_S from human annotations: evidence / decoy / recent
+
+
+def _conv_with_evidence():
+    from kvroute.bench.base import Conversation
+
+    shared = "answer briefly"
+    doc = "revenue rose sharply this year\nTable:\n2009 | 7\n2010 | 9\nsee note four for the details"
+    system = shared + "\n\nReport:\n" + doc
+    ev = system.index("2010 | 9")
+    return Conversation(
+        conv_id="ev1",
+        benchmark="stub",
+        task_type="chat",
+        system=system,
+        user_turns=["what rose?", "by how much in 2010?"],
+        meta={"shared_prefix": shared, "evidence": [[], [[ev, ev + len("2010 | 9")]]]},
+    )
+
+
+def _setup_evidence(runner):
+    import torch
+
+    runner.shared_prefix_resident = True
+    conv = _conv_with_evidence()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    with torch.no_grad():
+        src_cache = runner.pair.src(input_ids=torch.tensor([hist_ids]), use_cache=True).past_key_values
+    return conv, history, hist_ids, prompt_ids, src_cache
+
+
+def test_union_and_evidence_conditions_are_valid_recompute_conditions():
+    from kvroute.schema import is_translating_condition
+
+    for c in ("recompute_evidence", "recompute_decoy", "recompute_recent", "recompute_evidence_dialogue"):
+        rec = _rec(condition=c, translator="ridge_k8", translate_ms=1.0)
+        assert rec.condition_kind == "recompute" and is_translating_condition(c)
+        assert rec.segment == c[len("recompute_") :]
+    for bad in ("recompute_evidence_", "recompute__dialogue", "recompute_evidence_64"):
+        with pytest.raises(ValueError):
+            _rec(condition=bad, translator="ridge_k8", translate_ms=1.0)
+
+
+@needs_torch
+def test_evidence_spans_are_the_annotated_text(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    (ev,) = runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1)
+    assert hist_ids[ev[0] : ev[1]] == runner.pair.tok.encode("2010 | 9")[1:]
+
+
+@needs_torch
+def test_decoy_and_recent_match_evidence_in_size_and_decoy_avoids_it(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    size = lambda sp: sum(b - a for a, b in sp)  # noqa: E731
+    ev = runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1)
+    decoy = runner.segment_spans(conv, hist_ids, history, "decoy", turn_idx=1)
+    recent = runner.segment_spans(conv, hist_ids, history, "recent", turn_idx=1)
+    assert size(ev) == size(decoy) == size(recent)
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    evset = {i for a, b in ev for i in range(a, b)}
+    for a, b in decoy:
+        assert doc_a <= a < b <= doc_b, "decoys stay in the document"
+        assert not evset & set(range(a, b)), "decoys never sit on the evidence"
+    assert recent == [(len(hist_ids) - size(ev), len(hist_ids))]
+    runner._span_memo.clear()
+    assert runner.segment_spans(conv, hist_ids, history, "decoy", turn_idx=1) == decoy, "seeded"
+
+
+@needs_torch
+def test_union_is_the_merged_runs_of_its_parts(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    ev = runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1)
+    dlg = runner.segment_spans(conv, hist_ids, history, "dialogue", turn_idx=1)
+    both = runner.segment_spans(conv, hist_ids, history, "evidence_dialogue", turn_idx=1)
+    assert {i for a, b in both for i in range(a, b)} == {i for a, b in ev + dlg for i in range(a, b)}
+    assert all(b0 < a1 for (_, b0), (a1, _) in itertools.pairwise(both)), "disjoint and sorted"
+
+
+@needs_torch
+def test_run_turn_records_evidence_and_skips_a_turn_without_any(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, _ = _setup_evidence(runner)
+    conds = ["cold", "recompute_evidence", "recompute_decoy", "recompute_recent"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert set(by) == set(conds)
+    n = sum(b - a for a, b in runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1))
+    for c in conds[1:]:
+        assert by[c].prefill_tokens == n + len(prompt_ids), f"{c}: same budget as evidence"
+    conv.meta["evidence"] = [[], []]  # no annotation on this turn: all three are skipped
+    runner._span_memo.clear()
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == {"cold"}

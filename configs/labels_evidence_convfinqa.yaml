@@ -1,0 +1,37 @@
+# Experiment: does recomputing the part of a translated cache that the HUMAN ANNOTATIONS say a
+# turn's answer depends on beat recomputing the same number of tokens chosen by recency, or at
+# random? ConvFinQA, 3B -> 8B, src rollout, dev (2026-11-30). Follows labels_recompute_convfinqa
+# (Ben's rebuild study, RESULTS.md 2026-11-30), on the same dev conversations, so its numbers line up.
+#
+#   recompute_evidence   FinQA's gold sentences and table rows for the question this turn
+#                        decomposes (conv.meta["evidence"]). On its own an upper bound: a deployed
+#                        system would have to predict them from the question.
+#   recompute_decoy      as many spans of the same lengths at random elsewhere in the report: the floor
+#   recompute_recent     the same number of tokens at the end of the history: the recency rival
+#   *_dialogue           each of the above plus every earlier turn, Ben's best single part
+# The first three rebuild exactly the same number of tokens on every turn, so their losses compare
+# directly. translated / hybrid_64 / hybrid_128 / recompute_dialogue repeat Ben's as in-run anchors.
+#
+#   python -m kvroute.labels.run --config labels_evidence_convfinqa --rollout src --split dev --limit 60
+#   python -m kvroute.labels.rebuild 'kvroute/data/recompute/labels_evidence_*.src*.jsonl' \
+#       --out kvroute/data/recompute/evidence
+#   (unattended on a pod: STUDY=evidence bash runpod_rebuild.sh)
+#
+# Scattered spans are separate forward passes, so their TTFT is an upper bound (as for
+# recompute_special): compare by tokens rebuilt. Outside the router's `labels_primary*` globs.
+defaults: base
+benchmarks: [convfinqa]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, hybrid_64, hybrid_128, recompute_dialogue,
+             recompute_evidence, recompute_decoy, recompute_recent,
+             recompute_evidence_dialogue, recompute_decoy_dialogue, nohist]
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 128, temperature: 0.0}   # as labels_recompute_convfinqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_evidence_convfinqa.jsonl

@@ -225,3 +225,18 @@ def test_report_segments_cut_out_each_part_of_the_report(root):
     }
     spans = [c.meta["segments"][k] for k in ("pretext", "table", "posttext")]
     assert spans == sorted(spans) and spans[-1][1] == len(c.system)
+
+
+def test_evidence_is_the_gold_sentences_and_rows_of_each_turns_question(tmp_path):
+    """gold_inds index pre_text + post_text (`text_<i>`) and table rows (`table_<i>`); a Double
+    conversation's turns take their own question's (`qa_split`)."""
+    raw = _raw("Double_D/2012/page_4.pdf", ["q0?", "q1?", "q2?"], [1.0, 2.0, 3.0])
+    raw["annotation"]["qa_split"] = [0, 0, 1]
+    raw["qa_0"] = {"gold_inds": {"table_1": "...", "text_2": "..."}}
+    raw["qa_1"] = {"gold_inds": {"text_1": "...", "text_-1": "broken"}}
+    (tmp_path / "train.json").write_text(json.dumps([raw]))
+    (tmp_path / "dev.json").write_text("[]")
+    c = convfinqa_adapter(root=tmp_path).conversations[0]
+    ev = [[c.system[a:b] for a, b in sp] for sp in c.meta["evidence"]]
+    assert ev[0] == ev[1] == ["net cash | $ 206588 | $ 181001", "see note 4 ."]
+    assert ev[2] == ["costs fell ."], "an index that does not resolve is dropped"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The KV rebuild study on one pod, unattended: how much of a translated cache the target should
 # recompute (hybrid_N) and which part (recompute_S), 3B -> 8B, on ConvFinQA and on CoQA / QuAC.
-# Configs: labels_recompute_{convfinqa,convqa}. Pod setup: CLAUDE.md > "Pods: code and venv on /root".
+# Configs: labels_recompute_{convfinqa,convqa}; with STUDY=evidence, labels_evidence_{convfinqa,convqa}
+# (annotated evidence vs. recency vs. random, same budget). Pod setup: CLAUDE.md > "Pods: code and venv on /root".
 #
 #   tmux new -s rebuild
 #   bash runpod_rebuild.sh          # resumable: rerun the same command; records on disk are skipped
@@ -18,6 +19,7 @@
 # A failed study does not stop the other one or the report.
 #
 # Knobs (environment):
+#   STUDY      recompute (Ben's 2026-11-30 study) or evidence   default recompute
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -34,6 +36,9 @@ cd "$(dirname "$0")"
 mkdir -p logs
 exec > >(tee -a logs/runpod_rebuild.log) 2>&1
 
+STUDY="${STUDY:-recompute}"
+[[ "$STUDY" == recompute || "$STUDY" == evidence ]] || { echo "[rb] STUDY must be recompute or evidence"; exit 1; }
+REPORT=$([[ "$STUDY" == recompute ]] && echo rebuild || echo evidence)
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -112,7 +117,7 @@ preflight() {
   [[ "$ok" == 1 ]]
 }
 
-echo "[rb] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) LIMIT_CFQ=$LIMIT_CFQ LIMIT_CQA=$LIMIT_CQA STOP_POD=$STOP_POD HOLD_MIN=$HOLD_MIN MAX_HOURS=$MAX_HOURS"
+echo "[rb] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) STUDY=$STUDY LIMIT_CFQ=$LIMIT_CFQ LIMIT_CQA=$LIMIT_CQA STOP_POD=$STOP_POD HOLD_MIN=$HOLD_MIN MAX_HOURS=$MAX_HOURS"
 [[ -n "$(git status --porcelain --untracked-files=no)" ]] &&
   echo "[rb] WARNING: working tree is dirty; every record will say git_dirty: true"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
@@ -124,20 +129,20 @@ step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || {
 }
 
 smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that the report skips
-  python -m kvroute.labels.run --config labels_recompute_convfinqa --rollout src --split dev --dry-run
+  python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run
 }
 step smoke smoke || { echo "[rb] the smoke run failed -- see logs/rb_smoke.log; nothing else was run"; exit 1; }
-python - <<'PY'
-import collections, glob, json
+STUDY="$STUDY" python - <<'PY'
+import collections, glob, json, os
 from kvroute.config import load_config
 seen = collections.Counter()
-for p in glob.glob("kvroute/data/recompute/labels_recompute_convfinqa.src*.dryrun.jsonl"):
+for p in glob.glob(f"kvroute/data/recompute/labels_{os.environ['STUDY']}_convfinqa.src*.dryrun.jsonl"):
     for line in open(p, encoding="utf-8"):
         o = json.loads(line)
         if "_meta" not in o:
             seen[o["condition"]] += 1
 print("[rb] smoke records per condition:", dict(sorted(seen.items())))
-missing = [c for c in load_config("labels_recompute_convfinqa")["conditions"] if c not in seen]
+missing = [c for c in load_config(f"labels_{os.environ['STUDY']}_convfinqa")["conditions"] if c not in seen]
 if missing:
     print("[rb] not recorded in the smoke run (skipped on every turn; hybrid_N longer than the histories is"
           " expected, anything else is worth a look in logs/rb_smoke.log):", missing)
@@ -145,11 +150,21 @@ PY
 
 label() { python -m kvroute.labels.run --config "$1" --rollout src --split dev --limit "$2"; }
 ok=1
-step convfinqa label labels_recompute_convfinqa "$LIMIT_CFQ" || ok=0
-step convqa label labels_recompute_convqa "$LIMIT_CQA" || ok=0
+step convfinqa label "labels_${STUDY}_convfinqa" "$LIMIT_CFQ" || ok=0
+step convqa label "labels_${STUDY}_convqa" "$LIMIT_CQA" || ok=0
 # quoted: the report globs itself, and skips the smoke run's .dryrun file
-step report python -m kvroute.labels.rebuild "$OUT/labels_recompute_*.src*.jsonl" --out "$OUT/rebuild" || ok=0
-echo "[rb] ---------------- the rebuild report (also in $OUT/rebuild.{csv,json}) ----------------"
+if [[ "$STUDY" == evidence ]]; then  # equal-budget rivals of the annotated evidence
+  COMPARE=(--compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence
+           --compare recompute_dialogue:recompute_evidence_dialogue
+           --compare recompute_decoy_dialogue:recompute_evidence_dialogue)
+else  # as RESULTS.md's 2026-11-30 rebuild report
+  COMPARE=(--compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special
+           --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers
+           --compare recompute_system:recompute_dialogue --compare translated:recompute_pretext)
+fi
+step report python -m kvroute.labels.rebuild "$OUT/labels_${STUDY}_*.src*.jsonl" --out "$OUT/$REPORT" \
+  "${COMPARE[@]}" || ok=0
+echo "[rb] ---------------- the $REPORT report (also in $OUT/$REPORT.{csv,json}) ----------------"
 cat logs/rb_report.log
 
 echo "[rb] $(date '+%F %T')  end  (all steps ok: $ok)"

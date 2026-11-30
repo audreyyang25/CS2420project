@@ -1,0 +1,25 @@
+# Experiment: recompute the annotated evidence of a translated cache vs. the same number of tokens by
+# recency or at random, on CoQA and QuAC (2026-11-30). The same study as labels_evidence_convfinqa.yaml;
+# see it for the conditions. Evidence here is CoQA's rationale span and QuAC's gold span (the first
+# annotator's). QuAC's evidence IS its verbatim answer, so on QuAC recompute_evidence says how much
+# exactness at the answer's own location is worth, an upper bound in the strongest sense. Turns with
+# no evidence (CoQA "unknown", QuAC CANNOTANSWER: about a fifth of QuAC) are skipped for the three
+# evidence conditions and their unions; compare conditions on the turns all of them ran.
+#
+#   python -m kvroute.labels.run --config labels_evidence_convqa --rollout src --split dev --limit 30
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, hybrid_64, hybrid_128, recompute_dialogue,
+             recompute_evidence, recompute_decoy, recompute_recent,
+             recompute_evidence_dialogue, recompute_decoy_dialogue, nohist]
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}   # as labels_recompute_convqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_evidence_convqa.jsonl

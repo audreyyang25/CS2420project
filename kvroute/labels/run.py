@@ -146,7 +146,20 @@ def _resume_prefix_len(history_tokens: int, gap: int) -> int:
 SCATTERED_SEGMENTS = ("questions", "answers", "special")
 """`recompute_S` segments spread across the dialogue rather than one stretch of it (see
 `LabelRunner.segment_spans`). Reserved: an adapter's `meta["segments"]` must not use these names,
-nor `system` / `dialogue`."""
+nor `system` / `dialogue`, nor the `EVIDENCE_SEGMENTS`."""
+
+EVIDENCE_SEGMENTS = ("evidence", "decoy", "recent")
+"""`recompute_S` segments from the benchmarks' human annotations (added 2026-11-30), all three the
+same number of tokens on a given turn, so they compare at an equal budget:
+  `evidence`  the document spans annotated as supporting THIS turn's answer, from the adapter's
+              `conv.meta["evidence"][turn_idx]` (character spans in the system message). Known
+              before answering only to a predictor of it, so on its own it is an upper bound;
+  `decoy`     as many spans of the same lengths, placed at random elsewhere in the document
+              (never on the evidence), seeded by conversation and turn: the floor that says
+              whether recomputing ANY such spans helps as much;
+  `recent`    the same number of tokens at the end of the history: what recency would buy.
+A turn with no annotated evidence (QuAC's CANNOTANSWER, a CoQA answer with no rationale) skips all
+three with a [skip] line."""
 
 
 def _lcp(ids: list[int], ref: list[int]) -> int:
@@ -296,16 +309,10 @@ class LabelRunner:
         if not conv.system:
             raise RuntimeError(f"{conv.conv_id}: no system message, so no segment {name!r}")
 
-        def lcp(ids: list[int]) -> int:
-            return next(
-                (i for i, (x, y) in enumerate(zip(ids, hist_ids, strict=False)) if x != y),
-                min(len(ids), len(hist_ids)),
-            )
-
         def at(c: int) -> int:  # the token boundary at character c of the system message
-            return lcp(self.chat_ids([{"role": "system", "content": conv.system[:c]}]))
+            return self.system_char_pos(conv, hist_ids, c)
 
-        sys_end = lcp(self.chat_ids([{"role": "system", "content": conv.system}]))
+        sys_end = _lcp(self.chat_ids([{"role": "system", "content": conv.system}]), hist_ids)
         segments = conv.meta.get("segments") or {}
         if name == "dialogue":
             a, b = sys_end, len(hist_ids)
@@ -326,8 +333,59 @@ class LabelRunner:
             )
         return a, b
 
+    def system_char_pos(self, conv: Conversation, hist_ids: list[int], c: int) -> int:
+        """The history position where character `c` of the system message starts: the longest
+        common token prefix of the history and the system message cut at `c` (see `segment_span`)."""
+        return _lcp(self.chat_ids([{"role": "system", "content": conv.system[: int(c)]}]), hist_ids)
+
+    def evidence_spans(
+        self, conv: Conversation, hist_ids: list[int], turn_idx: int, name: str
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs for `evidence`, `decoy` or `recent` at `turn_idx` (see EVIDENCE_SEGMENTS)."""
+        per_turn = conv.meta.get("evidence")
+        if per_turn is None:
+            raise RuntimeError(f"{conv.conv_id}: the adapter declares no evidence, so no {name!r}")
+        chars = per_turn[turn_idx] if turn_idx < len(per_turn) else []
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
+        doc_a = max(doc_a, lo)
+        pos = lambda c: self.system_char_pos(conv, hist_ids, c)  # noqa: E731
+        ev = _runs(
+            sorted({i for c0, c1 in chars or [] for i in range(pos(c0), pos(c1)) if doc_a <= i < doc_b})
+        )
+        if not ev:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no annotated evidence, so no {name!r}")
+        if name == "evidence":
+            return ev
+        n = sum(b - a for a, b in ev)
+        if name == "recent":
+            return [(len(hist_ids) - n, len(hist_ids))]
+        # decoy: the same span lengths, longest first, each at a random free place in the document
+        import random
+
+        rng = random.Random(f"decoy|{conv.conv_id}|{turn_idx}")
+        taken = {i for a, b in ev for i in range(a, b)}
+        out: list[tuple[int, int]] = []
+        for size in sorted((b - a for a, b in ev), reverse=True):
+            starts = [
+                s for s in range(doc_a, doc_b - size + 1) if not any(i in taken for i in range(s, s + size))
+            ]
+            if not starts:
+                raise RuntimeError(
+                    f"{conv.conv_id} turn {turn_idx}: no room in the document for a {size}-token decoy"
+                )
+            s0 = rng.choice(starts)
+            out.append((s0, s0 + size))
+            taken |= set(range(s0, s0 + size))
+        return _runs(sorted(i for a, b in out for i in range(a, b)))
+
     def segment_spans(
-        self, conv: Conversation, hist_ids: list[int], history: list[dict], name: str
+        self,
+        conv: Conversation,
+        hist_ids: list[int],
+        history: list[dict],
+        name: str,
+        turn_idx: int | None = None,
     ) -> list[tuple[int, int]]:
         """Every [a, b) that `recompute_<name>` hands back to the target, sorted and disjoint.
 
@@ -341,14 +399,26 @@ class LabelRunner:
         `answers` and `special` never overlap. Positions inside the resident shared prefix (exact
         already) and position 0 (the target's own BOS) are never handed back.
 
+        The annotation-based `evidence`, `decoy` and `recent` need `turn_idx` (EVIDENCE_SEGMENTS).
+        A name with parts joined by `_` is their union (`evidence_dialogue`), merged into runs.
+
         Remembered per turn: finding the boundaries re-renders the chat template, which must not be
         charged to TTFT. The first (warm-up) repeat computes them; the timed repeats reuse them.
         """
         memo = self.__dict__.setdefault("_span_memo", {})
-        key = (conv.conv_id, len(hist_ids), name, self.shared_prefix_resident)
+        key = (conv.conv_id, len(hist_ids), turn_idx, name, self.shared_prefix_resident)
         if key in memo:
             return memo[key]
-        if name in ("questions", "answers"):
+        if "_" in name:
+            parts = [self.segment_spans(conv, hist_ids, history, p, turn_idx) for p in name.split("_")]
+            spans = _runs(sorted({i for ps in parts for a, b in ps for i in range(a, b)}))
+            memo[key] = spans
+            return spans
+        if name in EVIDENCE_SEGMENTS:
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.evidence_spans(conv, hist_ids, turn_idx, name)
+        elif name in ("questions", "answers"):
             role = "user" if name == "questions" else "assistant"
             spans = [(a, b) for r, a, b in self._message_spans(conv, hist_ids, history) if r == role]
         elif name == "special":
@@ -677,7 +747,7 @@ class LabelRunner:
             # recompute_S: WHICH part to rebuild, where hybrid_N asks how much. Translate the whole
             # history and give the target back the spans of segment S to compute itself, in order;
             # everything else keeps the translated KV from the source's own pass.
-            spans = self.segment_spans(conv, hist_ids, history, m.group("seg"))
+            spans = self.segment_spans(conv, hist_ids, history, m.group("seg"), turn_idx)
             cache, translate_ms, rebuild_ms = self.rebuild_spans(src_cache, conv, hist_ids, spans)
             logits, cache, prompt_ms = self._prefill(tgt, prompt_ids, cache=cache, past_len=H)
             return (

@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 CONDITION_RE = re.compile(
     r"^(?:warm|cold|translated|text|nohist"
     r"|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*)"
-    r"|recompute_(?P<seg>[a-z]+))$"
+    r"|recompute_(?P<seg>[a-z]+(?:_[a-z]+)*))$"
 )
 """Allowed values of `TurnRecord.condition`, the handoff used to give the target model the history.
 
@@ -51,6 +51,12 @@ recompute_S translate the history, but let the target recompute segment S of it,
             declares in `conv.meta["segments"]` (ConvFinQA: pretext, table, posttext), or one of
             the parts scattered through the dialogue: `questions` (the text of every user turn),
             `answers` (of every assistant turn), `special` (the chat template's special tokens).
+            Added 2026-11-30, from the benchmarks' human annotations: `evidence` (the document
+            spans annotated as supporting THIS turn's answer: CoQA's rationale, QuAC's span,
+            ConvFinQA's gold sentences and table rows), `decoy` (as many spans of the same
+            lengths, placed at random elsewhere in the document: evidence's floor) and `recent`
+            (the same number of tokens at the end of the history: evidence's recency rival).
+            Parts joined by `_` are their union: `recompute_evidence_dialogue`.
             labels/run.py's `segment_spans` turns S into history positions.
 
 `N` is carried in the string, as in the turn-record schema, and read back via `.gap_n`; `S` via
@@ -341,7 +347,7 @@ class TurnRecord(BaseModel):
         if not CONDITION_RE.match(v):
             raise ValueError(
                 f"condition must be one of {BASE_CONDITIONS}, 'hybrid_N' or 'resume_N' with N >= 1, "
-                f"or 'recompute_S' with S lower-case letters, got {v!r}"
+                f"or 'recompute_S' with S lower-case letters (parts joined by '_'), got {v!r}"
             )
         return v
 

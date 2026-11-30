@@ -1,0 +1,40 @@
+{
+ "meta": {
+  "git_sha": "f4612904e23ec266a00ae0bf8032a12d521929c1",
+  "git_dirty": false,
+  "config_name": "figures/f5_rebuild",
+  "config_sha256": "9a11537edb3b596a331bcd85e2614338e3d299154a5d83451a06523a5076f87c",
+  "seed": 0,
+  "created_utc": "2026-11-30T16:02:39Z",
+  "kvroute_version": "0.1.0",
+  "host": "Bens_Laptop",
+  "gpu": null,
+  "notes": "sha256 is of the sorted source paths"
+ },
+ "sources": {
+  "kvroute/data/rebuild_runpod_2026-11-30/recompute\\labels_recompute_convfinqa.src.jsonl": {
+   "git_sha": "81f22819d058f09723198fedd9555df9a80863a2",
+   "git_dirty": false,
+   "config_name": "labels_recompute_convfinqa.yaml",
+   "config_sha256": "38c4a21cc9d4b352324a0df3b23ffed5d0b035dc0eee5eb0c92f70e52b220416",
+   "seed": 0,
+   "created_utc": "2026-11-30T02:31:07Z",
+   "kvroute_version": "0.1.0",
+   "host": "4sq4v0v2y5twla",
+   "gpu": "NVIDIA A40",
+   "notes": "rollout=src; shard 0/1; conditions ['cold', 'translated', 'hybrid_16', 'hybrid_32', 'hybrid_64', 'hybrid_128', 'hybrid_256', 'hybrid_512', 'hybrid_1024', 'recompute_system', 'recompute_dialogue', 'recompute_pretext', 'recompute_table', 'recompute_posttext', 'recompute_questions', 'recompute_answers', 'recompute_special', 'nohist']; shared system-prompt prefix resident on the target; timing: median of 5 after 2 warmup"
+  },
+  "kvroute/data/rebuild_runpod_2026-11-30/recompute\\labels_recompute_convqa.src.jsonl": {
+   "git_sha": "81f22819d058f09723198fedd9555df9a80863a2",
+   "git_dirty": false,
+   "config_name": "labels_recompute_convqa.yaml",
+   "config_sha256": "78b99e618ff6fec44e094dc7c4e9cabb206190833475d591c11e492bcdde0bd3",
+   "seed": 0,
+   "created_utc": "2026-11-30T04:01:32Z",
+   "kvroute_version": "0.1.0",
+   "host": "4sq4v0v2y5twla",
+   "gpu": "NVIDIA A40",
+   "notes": "rollout=src; shard 0/1; conditions ['cold', 'translated', 'hybrid_16', 'hybrid_32', 'hybrid_64', 'hybrid_128', 'hybrid_256', 'hybrid_512', 'hybrid_1024', 'recompute_system', 'recompute_dialogue', 'recompute_questions', 'recompute_answers', 'recompute_special', 'nohist']; shared system-prompt prefix resident on the target; timing: median of 5 after 2 warmup"
+  }
+ }
+}

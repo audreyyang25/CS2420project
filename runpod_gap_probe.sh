@@ -54,6 +54,13 @@ stop_pod() {
 }
 trap stop_pod EXIT
 
+# A KEEP_POD left on the /workspace volume by an earlier run would keep this pod up unnoticed
+# (2026-11-30); it is only meant for the run that is going on. As in runpod_rebuild.sh.
+if [[ -e logs/KEEP_POD ]]; then
+  rm -f logs/KEEP_POD
+  echo "[gp] removed a logs/KEEP_POD left by an earlier run (touch it again during this run's hold to keep the pod)"
+fi
+
 [[ -f "configs/$CONFIG.yaml" ]] || { echo "[gp] no configs/$CONFIG.yaml"; exit 1; }
 echo "[gp] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) CONFIG=$CONFIG STOP_POD=$STOP_POD HOLD_MIN=$HOLD_MIN"
 [[ -n "$(git status --porcelain --untracked-files=no)" ]] &&

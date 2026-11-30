@@ -11,6 +11,11 @@ cd "$(dirname "$0")"
 : "${HF_HOME:?set HF_HOME (same value setup_cluster.sh used)}"
 : "${HF_TOKEN:?set HF_TOKEN -- both meta-llama repos are gated}"
 export HF_HUB_ENABLE_HF_TRANSFER=1
+# Xet off: on a Runpod pod (2026-11-30) staging onto the /workspace volume left every file of the 3B
+# and the 8B EMPTY (0 bytes), and nothing failed until the first model load. A retry with Xet off
+# wrote them correctly; the root cause is not established. Plain HTTP is slower, not less correct.
+# The check after the downloads (kvroute.check_staged) catches the failure either way.
+export HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET:-1}"
 mkdir -p "$HF_HOME"
 
 # ~93 GB total: 3B ~6, 8B ~16, 70B-FP8 ~71. FP8 needs Hopper (sm_89+) at run time; it is the
@@ -26,6 +31,9 @@ for m in "${MODELS[@]}"; do
   echo "[stage] $m"
   hf download "$m" --exclude "original/*" >/dev/null
 done
+# Every file of every model read back: an empty or truncated download fails HERE, not in a GPU job.
+python -m kvroute.check_staged "${MODELS[@]}" \
+  || { echo "[stage] FAILED: a model is incomplete -- delete the folder named above and rerun" >&2; exit 1; }
 
 # ---- benchmarks ------------------------------------------------------------------------------
 # CoQA and QuAC are STATIC datasets: download and done. ScienceWorld and tau2 are ENVIRONMENTS --

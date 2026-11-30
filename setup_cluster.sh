@@ -7,6 +7,7 @@
 #
 # Override anything via the environment:
 #   KVROUTE_ENV   where the venv goes          (default ~/.venvs/kvroute)
+#   KVROUTE_UV_CACHE  uv's download cache      (default: beside the venv)
 #   KVROUTE_MODULES  modules to load first     (e.g. "cuda/12.4 gcc/12")
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -31,6 +32,11 @@ KVROUTE_ENV="${KVROUTE_ENV:-$HOME/.venvs/kvroute}"
 # ---- venv, no root ---------------------------------------------------------------------------
 command -v uv >/dev/null || python3 -m pip install -q --user -U uv
 export PATH="$HOME/.local/bin:$PATH"
+# uv's cache goes beside the venv. On a Runpod pod (2026-11-30) it defaulted to /workspace/.cache/uv,
+# on the network volume, which refuses chmod: unpacking a wheel there failed with "failed to set
+# permissions ... Operation not permitted". The venv's own disk accepts it (CLAUDE.md puts the venv
+# on /root on a pod), and one filesystem lets uv hardlink instead of copy. KVROUTE_UV_CACHE overrides.
+export UV_CACHE_DIR="${KVROUTE_UV_CACHE:-$(dirname "$KVROUTE_ENV")/.uv-cache}"
 uv venv -q --python 3.12 "$KVROUTE_ENV"
 # shellcheck disable=SC1091
 source "$KVROUTE_ENV/bin/activate"

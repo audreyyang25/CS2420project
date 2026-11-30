@@ -73,6 +73,14 @@ stop_pod() {
 }
 trap stop_pod EXIT
 
+# logs/ lives on /workspace, so a KEEP_POD from an earlier run on the same volume survives into this
+# one and would keep the pod up all night unnoticed (2026-11-30: the pilot's). It is only meant for
+# the run that is going on, so it is cleared at the start.
+if [[ -e logs/KEEP_POD ]]; then
+  rm -f logs/KEEP_POD
+  echo "[rb] removed a logs/KEEP_POD left by an earlier run (touch it again during this run's hold to keep the pod)"
+fi
+
 if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
   # The backstop: whatever the steps do, the pod stops after MAX_HOURS. Dies with the pod otherwise.
   ( sleep $((MAX_HOURS * 3600)); echo "[rb] $(date '+%F %T')  MAX_HOURS=$MAX_HOURS reached"; stop_pod ) &
@@ -88,12 +96,17 @@ preflight() {
     [[ -n "$(find "kvroute/data/bench/$b" -name '*.parquet' -print -quit 2>/dev/null)" ]] ||
       { echo "[rb] $b is not staged: STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh"; ok=0; }
   done
+  # every model file read back (2026-11-30: empty files on /workspace passed staging, then failed here)
+  python -m kvroute.check_staged llama-3.2-3b llama-3.1-8b || ok=0
   mkdir -p "$OUT"
   if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
     if runpodctl pod get "$RUNPOD_POD_ID" >/dev/null 2>&1 || runpodctl get pod "$RUNPOD_POD_ID" >/dev/null 2>&1; then
       echo "[rb] runpodctl can see this pod, so the stop at the end should work"
     else
-      echo "[rb] WARNING: runpodctl cannot see this pod; the automatic stop may FAIL -- check the console later"
+      # 2026-11-30: runpodctl 1.14 on the pod answered 401 here, yet the stop at the end appeared to
+      # go through (the log ends at "stopping pod" with no failure after it). Reading the pod and
+      # stopping it may need different permissions. Not yet confirmed either way.
+      echo "[rb] WARNING: runpodctl cannot read this pod; the automatic stop may still work, but check the console after the run"
     fi
   fi
   [[ "$ok" == 1 ]]

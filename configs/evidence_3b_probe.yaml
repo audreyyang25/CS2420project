@@ -1,0 +1,11 @@
+# The 3B's reading of each question, for ranking a turn's evidence (TODO #4, #5).
+# Design: docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md
+defaults: base
+model: meta-llama/Llama-3.2-3B-Instruct
+dtype: bfloat16
+layers: [14, 21]          # hidden_states indices (0 = embeddings) of the 3B's 28 decoder layers
+max_tokens: 4096          # gold renderings longer than this are skipped and counted
+train_limit: 400          # train conversations per benchmark, a seeded sample; dev is used in full
+pca_dim: 128              # ranker C: hidden states projected to this many dimensions per layer
+benchmarks: [convfinqa, coqa, quac]
+out: kvroute/data/evidence_3b

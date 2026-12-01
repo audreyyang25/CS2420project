@@ -28,6 +28,8 @@ import hashlib
 import logging
 import re
 
+import numpy as np
+
 from kvroute.predict.evidence import _gold, question_text, units
 
 log = logging.getLogger("kvroute.predict.evidence_3b")
@@ -94,3 +96,66 @@ def token_spans(tok, conv) -> tuple[list[int], list[tuple[int, int]], list[tuple
         )
         qspans.append((a, max(b, a + 1)))
     return ids, uspans, qspans
+
+
+def _needs_attn_flag() -> bool:
+    """transformers 4.x returns eager attention weights only when asked; 5.x always returns them,
+    and asking would also make the model keep every layer's full matrix."""
+    import transformers
+
+    return int(transformers.__version__.split(".")[0]) < 5
+
+
+def extract_conversation(model, tok, conv, layers: tuple[int, ...]) -> dict[str, np.ndarray]:
+    """One forward pass over `conv`'s gold rendering; see the module docstring for what is kept.
+
+    Full attention for every layer would not fit beside a 3B in 16 GB, so a forward hook on each
+    attention module reduces its weights to question x unit masses as they are produced and hands
+    `None` on in their place."""
+    import torch
+
+    ids, uspans, qspans = token_spans(tok, conv)
+    dev = next(model.parameters()).device
+    L, U, T = len(ids), len(uspans), len(qspans)
+    M = torch.zeros(L, U, device=dev)
+    for u, (a, b) in enumerate(uspans):
+        M[a:b, u] = 1.0
+    qrows = torch.tensor([i for a, b in qspans for i in range(a, b)], device=dev)
+    Q = torch.zeros(T, len(qrows), device=dev)
+    k = 0
+    for t, (a, b) in enumerate(qspans):
+        Q[t, k : k + b - a] = 1.0 / (b - a)
+        k += b - a
+
+    masses: list[torch.Tensor] = []
+
+    def hook(_module, _args, out):
+        w = out[1]
+        if w is None:
+            raise RuntimeError("no attention weights: load the model with attn_implementation='eager'")
+        rows = w[0].index_select(1, qrows).float()  # [H, nq, L]
+        masses.append(torch.einsum("tq,hqu->tuh", Q, rows @ M).cpu())
+        return (out[0], None, *out[2:])
+
+    handles = [layer.self_attn.register_forward_hook(hook) for layer in model.model.layers]
+    try:
+        with torch.no_grad():
+            kw = {"output_attentions": True} if _needs_attn_flag() else {}
+            out = model(torch.tensor([ids], device=dev), output_hidden_states=True, use_cache=False, **kw)
+    finally:
+        for h in handles:
+            h.remove()
+
+    Mn = M / M.sum(0, keepdim=True)
+    hs = out.hidden_states
+    h_unit = torch.stack([Mn.T @ hs[li][0].float() for li in layers], dim=1)
+    h_q = torch.stack([Q @ hs[li][0].float().index_select(0, qrows) for li in layers], dim=1)
+    return {
+        "attn": torch.stack(masses, dim=2).numpy().astype(np.float16),
+        "h_unit": h_unit.cpu().numpy().astype(np.float16),
+        "h_q": h_q.cpu().numpy().astype(np.float16),
+        "unit_tokens": M.sum(0).cpu().numpy().astype(np.int32),
+        "units": np.asarray(units(conv), dtype=np.int64).reshape(-1, 2),
+        "n_tokens": np.int64(L),
+        "layers": np.asarray(layers, dtype=np.int64),
+    }

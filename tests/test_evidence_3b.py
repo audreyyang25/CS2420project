@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+
+import numpy as np
 import pytest
 from conftest import StubTokenizer, needs_torch
 
@@ -92,3 +95,78 @@ def test_a_unit_starting_at_the_end_of_the_document_stays_before_end_of_turn(mon
     monkeypatch.setattr(mod, "units", lambda conv: [*units(conv), (end, end)])
     _, uspans, _ = token_spans(tok, c)
     assert uspans[-1][1] == len(tok.encode("<system>" + c.system))
+
+
+def _eager_tiny(layers: int = 3):
+    import torch
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    cfg = LlamaConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=layers,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=2048,
+        rope_theta=10000.0,
+        attn_implementation="eager",
+    )
+    torch.manual_seed(0)
+    return LlamaForCausalLM(cfg).eval().to(torch.float32)
+
+
+def test_shapes():
+    from kvroute.predict.evidence_3b import extract_conversation
+
+    c = _conv()
+    z = extract_conversation(_eager_tiny(), StubTokenizer(), c, layers=(1, 2))
+    U, T = len(units(c)), c.n_turns
+    assert z["attn"].shape == (T, U, 3, 4)
+    assert z["h_unit"].shape == (U, 2, 32) and z["h_q"].shape == (T, 2, 32)
+    assert z["unit_tokens"].shape == (U,) and (z["unit_tokens"] > 0).all()
+
+
+def test_the_hooks_reduction_equals_the_full_attention():
+    import torch
+
+    from kvroute.predict.evidence_3b import extract_conversation, token_spans
+
+    model, tok, c = _eager_tiny(), StubTokenizer(), _conv()
+    z = extract_conversation(model, tok, c, layers=(1,))
+    ids, uspans, qspans = token_spans(tok, c)
+    with torch.no_grad():
+        full = model(torch.tensor([ids]), output_attentions=True, use_cache=False).attentions
+    for li, w in enumerate(full):
+        w = w[0].float().numpy()  # [H, L, L]
+        for t, (qa, qb) in enumerate(qspans):
+            for u, (ua, ub) in enumerate(uspans):
+                ref = w[:, qa:qb, ua:ub].sum(-1).mean(-1)  # [H]
+                np.testing.assert_allclose(z["attn"][t, u, li].astype(np.float32), ref, atol=2e-3, rtol=1e-2)
+
+
+def test_no_turn_sees_its_own_answer_or_anything_later():
+    from kvroute.predict.evidence_3b import extract_conversation
+
+    model, tok, c = _eager_tiny(), StubTokenizer(), _conv()
+    d = copy.deepcopy(c)
+    d.reference[1] = {"role": "assistant", "content": "something else entirely"}
+    d.user_turns[2] = {"role": "user", "content": "a different last question?"}
+    a = extract_conversation(model, tok, c, layers=(1,))
+    b = extract_conversation(model, tok, d, layers=(1,))
+    for k in ("attn", "h_q"):
+        np.testing.assert_allclose(a[k][:2].astype(np.float32), b[k][:2].astype(np.float32), atol=1e-3)
+    np.testing.assert_allclose(a["h_unit"].astype(np.float32), b["h_unit"].astype(np.float32), atol=1e-3)
+
+
+def test_features_never_read_the_annotation():
+    from kvroute.predict.evidence_3b import extract_conversation
+
+    model, tok, c = _eager_tiny(), StubTokenizer(), _conv()
+    d = copy.deepcopy(c)
+    d.meta["evidence"] = [[], [], []]
+    a = extract_conversation(model, tok, c, layers=(1,))
+    b = extract_conversation(model, tok, d, layers=(1,))
+    for k in a:
+        np.testing.assert_array_equal(a[k], b[k])

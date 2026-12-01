@@ -24,16 +24,9 @@ never are, so the attention sinks RaReCache blames for cross-model attention fai
 
 from __future__ import annotations
 
-import argparse
 import hashlib
-import json
 import logging
-import random
 import re
-import time
-from pathlib import Path
-
-import numpy as np
 
 from kvroute.predict.evidence import _gold, question_text, units
 
@@ -49,7 +42,8 @@ def _lcp(a: list[int], b: list[int]) -> int:
 
 def safe_name(conv_id: str) -> str:
     """A filename for `conv_id` (ConvFinQA ids hold slashes), kept unique by a hash suffix."""
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", conv_id)[:80] + "-" + hashlib.sha1(conv_id.encode()).hexdigest()[:8]
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", conv_id)[:80]
+    return stem + "-" + hashlib.sha1(conv_id.encode()).hexdigest()[:8]
 
 
 def gold_messages(conv) -> list[dict]:
@@ -87,7 +81,7 @@ def token_spans(tok, conv) -> tuple[list[int], list[tuple[int, int]], list[tuple
     content_end = _lcp(render_system(conv.system), render_system(conv.system + SENTINEL))
     uspans = []
     for c0, c1 in units(conv):
-        a = at(c0)
+        a = min(at(c0), content_end - 1)
         uspans.append((a, max(min(at(c1), content_end), a + 1)))
     head = 1 if conv.system else 0
     qspans = []

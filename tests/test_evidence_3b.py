@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import copy
-
-import numpy as np
 import pytest
 from conftest import StubTokenizer, needs_torch
 
@@ -82,3 +79,16 @@ def test_safe_name_is_a_filename_and_keeps_ids_apart():
 
     a, b = safe_name("Single_JKHY/2009/page_28.pdf-3"), safe_name("Single_JKHY_2009_page_28.pdf-3")
     assert "/" not in a and a != b
+
+
+def test_a_unit_starting_at_the_end_of_the_document_stays_before_end_of_turn(monkeypatch):
+    """A unit that starts at the end of the system content tokenises to nothing there; the `a + 1`
+    fallback used to push its span one token past the content, onto the end-of-turn token."""
+    import kvroute.predict.evidence_3b as mod
+    from kvroute.predict.evidence_3b import token_spans
+
+    tok, c = StubTokenizer(), _conv()
+    end = len(c.system)
+    monkeypatch.setattr(mod, "units", lambda conv: [*units(conv), (end, end)])
+    _, uspans, _ = token_spans(tok, c)
+    assert uspans[-1][1] == len(tok.encode("<system>" + c.system))

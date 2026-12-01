@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -210,3 +211,57 @@ def test_conversations_over_the_token_limit_are_skipped_and_counted(tmp_path, mo
     assert s["coqa"]["done"] == 0 and s["coqa"]["skipped"] == 1
     skips = json.loads((tmp_path / "dev" / "coqa" / "_skipped.json").read_text())
     assert skips[0][0] == "c/0"
+
+
+def _cfg(tmp_path, max_tokens=4096):
+    return {"out": str(tmp_path), "layers": [1], "max_tokens": max_tokens, "seed": 0, "train_limit": 2}
+
+
+def test_a_skipped_conversation_stays_skipped_and_is_not_relogged(tmp_path, monkeypatch):
+    from kvroute.predict import evidence_3b
+
+    monkeypatch.setattr(evidence_3b, "_load", lambda bench, split: [_conv(0)])
+    cfg = _cfg(tmp_path, max_tokens=10)
+    model, tok = _eager_tiny(), StubTokenizer()
+    replaced = []
+    real_replace = evidence_3b.os.replace
+    monkeypatch.setattr(
+        evidence_3b.os, "replace", lambda a, b: (replaced.append(Path(b).name), real_replace(a, b))[1]
+    )
+    for _ in range(2):
+        evidence_3b.extract_split(model, tok, cfg, "dev", ["coqa"], limit=None)
+    d = tmp_path / "dev" / "coqa"
+    assert len(json.loads((d / "_skipped.json").read_text())) == 1
+    assert replaced == ["_skipped.json"]  # written to a temp file, then renamed into place
+    assert not list(d.glob("*.tmp*"))
+
+
+def test_stale_temp_files_are_removed_and_finished_files_untouched(tmp_path, monkeypatch):
+    from kvroute.predict import evidence_3b
+
+    convs = [_conv(i) for i in range(2)]
+    monkeypatch.setattr(evidence_3b, "_load", lambda bench, split: convs)
+    cfg = _cfg(tmp_path)
+    model, tok = _eager_tiny(), StubTokenizer()
+    evidence_3b.extract_split(model, tok, cfg, "dev", ["coqa"], limit=None)
+    d = tmp_path / "dev" / "coqa"
+    finished = sorted(d.glob("*.npz"))
+    mtimes = [f.stat().st_mtime_ns for f in finished]
+    (d / "x.tmp.npz").write_bytes(b"truncated")
+    evidence_3b.extract_split(model, tok, cfg, "dev", ["coqa"], limit=None)
+    assert not (d / "x.tmp.npz").exists()
+    assert sorted(d.glob("*.npz")) == finished and [f.stat().st_mtime_ns for f in finished] == mtimes
+
+
+def test_provenance_is_embedded_in_every_file(tmp_path, monkeypatch):
+    from kvroute.predict import evidence_3b
+
+    monkeypatch.setattr(evidence_3b, "_load", lambda bench, split: [_conv(0)])
+    prov = {"git_sha": "abc", "git_dirty": False, "config_sha256": "def"}
+    evidence_3b.extract_split(
+        _eager_tiny(), StubTokenizer(), _cfg(tmp_path), "dev", ["coqa"], limit=None, provenance=prov
+    )
+    (f,) = (tmp_path / "dev" / "coqa").glob("*.npz")
+    z = np.load(f)
+    assert str(z["git_sha"]) == "abc" and str(z["config_sha256"]) == "def"
+    assert z["git_dirty"].dtype == np.bool_ and not bool(z["git_dirty"])

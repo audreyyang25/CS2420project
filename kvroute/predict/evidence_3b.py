@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -175,10 +176,19 @@ def _load(bench: str, split: str) -> list:
 
 def select_convs(bench: str, split: str, limit: int | None, seed: int) -> list:
     """The split's conversations; with `limit`, a seeded sample of that many, in conv_id order."""
-    convs = _load(bench, split)
+    return _select(_load(bench, split), bench, split, limit, seed)
+
+
+def _select(convs: list, bench: str, split: str, limit: int | None, seed: int) -> list:
     if limit is not None and limit < len(convs):
         convs = random.Random(f"{seed}|{bench}|{split}").sample(convs, limit)
     return sorted(convs, key=lambda c: c.conv_id)
+
+
+def _write_json_atomic(path: Path, obj) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=0))
+    os.replace(tmp, path)
 
 
 def feature_dir(cfg, split: str, bench: str) -> Path:
@@ -198,7 +208,15 @@ def load_model(name: str, dtype: str = "bfloat16"):
     return model.to(dev).eval(), AutoTokenizer.from_pretrained(name)
 
 
-def extract_split(model, tok, cfg, split: str, benchmarks: list[str], limit: int | None) -> dict:
+def extract_split(
+    model,
+    tok,
+    cfg,
+    split: str,
+    benchmarks: list[str],
+    limit: int | None,
+    provenance: dict | None = None,
+) -> dict:
     """Extract every selected conversation not already on disk. Train is sampled to `train_limit`
     unless `limit` is given; dev is used in full unless `limit` is given."""
     from kvroute.translate.pair import chat_token_ids
@@ -210,10 +228,13 @@ def extract_split(model, tok, cfg, split: str, benchmarks: list[str], limit: int
     for bench in benchmarks:
         d = feature_dir(cfg, split, bench)
         d.mkdir(parents=True, exist_ok=True)
+        for stale in d.glob("*.tmp.npz"):  # a crash between savez and rename
+            stale.unlink()
         skip_path = d / "_skipped.json"
         skips = json.loads(skip_path.read_text()) if skip_path.exists() else []
         skipped_ids = {s[0] for s in skips}
-        convs = select_convs(bench, split, limit, int(cfg["seed"]))
+        all_convs = _load(bench, split)
+        convs = _select(all_convs, bench, split, limit, int(cfg["seed"]))
         done, t0 = 0, time.perf_counter()
         for conv in convs:
             p = d / f"{safe_name(conv.conv_id)}.npz"
@@ -224,12 +245,19 @@ def extract_split(model, tok, cfg, split: str, benchmarks: list[str], limit: int
             if reason:
                 skips.append([conv.conv_id, reason])
                 skipped_ids.add(conv.conv_id)
-                skip_path.write_text(json.dumps(skips, indent=0))
+                _write_json_atomic(skip_path, skips)
                 continue
             arrays = extract_conversation(model, tok, conv, layers)
             tmp = p.with_name(p.stem + ".tmp.npz")
-            np.savez(tmp, conv_id=np.str_(conv.conv_id), **arrays)
-            tmp.rename(p)
+            prov = {}
+            if provenance is not None:
+                prov = {
+                    "git_sha": np.str_(provenance["git_sha"]),
+                    "git_dirty": np.bool_(provenance["git_dirty"]),
+                    "config_sha256": np.str_(provenance["config_sha256"]),
+                }
+            np.savez(tmp, conv_id=np.str_(conv.conv_id), **prov, **arrays)
+            os.replace(tmp, p)
             done += 1
             if done % 25 == 0:
                 rate = (time.perf_counter() - t0) / done
@@ -240,7 +268,7 @@ def extract_split(model, tok, cfg, split: str, benchmarks: list[str], limit: int
             "skipped": len(skips),
             "seconds": round(secs, 1),
             "sec_per_conv": round(secs / done, 3) if done else None,
-            "n_split": len(_load(bench, split)),
+            "n_split": len(all_convs),
         }
         log.info("[evidence_3b] %s/%s: %s", split, bench, stats[bench])
     return stats
@@ -262,8 +290,20 @@ def main(argv=None) -> int:
 
     cfg = load_config(args.config)  # `out` is repo-relative: run from the worktree root
     benches = args.benchmarks.split(",") if args.benchmarks else list(cfg["benchmarks"])
+    meta = run_meta(
+        cfg.name, cfg.sha256, int(cfg["seed"]), notes=f"evidence_3b extract {args.split}"
+    ).model_dump()
+    runs = Path(cfg["out"]) / "_runs.jsonl"
+    runs.parent.mkdir(parents=True, exist_ok=True)
+    with open(runs, "a") as f:
+        f.write(json.dumps({"meta": meta, "split": args.split, "limit": args.limit, "event": "start"}) + "\n")
+    provenance = {
+        "git_sha": meta["git_sha"],
+        "git_dirty": meta["git_dirty"],
+        "config_sha256": cfg.sha256,
+    }
     model, tok = load_model(cfg["model"], cfg.get("dtype", "bfloat16"))
-    stats = extract_split(model, tok, cfg, args.split, benches, args.limit)
+    stats = extract_split(model, tok, cfg, args.split, benches, args.limit, provenance)
     for bench, s in stats.items():
         if s["sec_per_conv"]:
             todo = s["n_split"] if args.split != "train" else min(s["n_split"], cfg["train_limit"])
@@ -273,11 +313,8 @@ def main(argv=None) -> int:
                 args.split,
                 todo * s["sec_per_conv"] / 3600,
             )
-    meta = run_meta(
-        cfg.name, cfg.sha256, int(cfg["seed"]), notes=f"evidence_3b extract {args.split}"
-    ).model_dump()
-    with open(Path(cfg["out"]) / "_runs.jsonl", "a") as f:
-        f.write(json.dumps({"meta": meta, "split": args.split, "limit": args.limit, "stats": stats}) + "\n")
+    with open(runs, "a") as f:
+        f.write(json.dumps({"event": "end", "split": args.split, "limit": args.limit, "stats": stats}) + "\n")
     return 0
 
 

@@ -624,6 +624,28 @@ KL to `cold`: `hybrid_64` 0.133 / 0.150 / 0.100; `recompute_retrieved` 0.446 / 0
 
 **Next.** A learned evidence predictor (a cross-encoder or the target model's own attention to the question, rather than word overlap), and the RaReCache selector (`STUDY=rare`), which is query-blind, at the same budget.
 
+## A ranker trained on the annotations, offline (2026-12-01)
+
+BM25 ranks the document by word overlap. `kvroute/predict/evidence_model.py` ranks the same units (sentences, table rows) with a gradient-boosted classifier trained on the **train** split's annotations (CoQA rationales, QuAC answer spans, ConvFinQA `gold_inds`), one model per benchmark.
+- **Inputs, all known before the answer:** BM25 against this question, the previous one, every question so far and the previous assistant message; the unit's place relative to the unit holding the previous answer and the one matching the previous question (same, next, a few after, before); its position, length, digits and numbers shared with the questions; how many content words the question has; the turn index.
+- **No annotation of the scored conversation is read** (`tests/test_evidence_model.py` checks the features do not move when the annotation or the gold answers change).
+- Scored on all of dev, against BM25 with the same query; gain = learned − BM25 [95% CI, resampling conversations]. Reports: `results/evidence_model_dev{,_noanswer}.{json,txt}`.
+
+| previous gold answer in the input | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
+|---|---|---|---|
+| top-1 unit hits the evidence: learned / BM25 | 0.84 / 0.47 | 0.54 / 0.39 | 0.31 / 0.16 |
+| coverage at 1× the evidence's size: learned / BM25 | 0.81 / 0.43 | 0.55 / 0.40 | 0.33 / 0.18 |
+| … gain | **+0.39** [0.36, 0.41] | **+0.14** [0.14, 0.15] | **+0.15** [0.14, 0.16] |
+| coverage at 4×: learned / BM25 | 0.94 / 0.57 | 0.67 / 0.56 | 0.53 / 0.33 |
+| **without** the previous answer: coverage at 1×, learned / BM25 | 0.77 / 0.34 | 0.47 / 0.37 | 0.21 / 0.14 |
+
+- **It finds far more of the evidence than BM25 on every benchmark**, nearly twice as much on ConvFinQA and QuAC.
+- **The previous answer matters most on QuAC** (0.33 → 0.21 without it), where the next span follows the last; ConvFinQA barely needs it.
+- **Optimistic in one way:** offline, the previous answer is the gold one; on the GPU it is the 3B's own. The no-answer row is the floor.
+- **QuAC's evidence is its answer**, so ranking it well is most of answering. Read QuAC as an upper bound.
+
+**Next: the GPU test,** in the same run as RaReCache's selector at 20% of the history (`recompute_predicted` beside `recompute_rare`, `recompute_tail`, `recompute_retrieved` and the annotated evidence; `STUDY=rare20 bash runpod_rebuild.sh`, which fits the ranker on the pod first). Not yet run.
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -649,3 +671,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Pointer check (evidence study) | On a laptop, no GPU: `python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --tokenizer meta-llama/Llama-3.1-8B-Instruct --out results/pointer_2026-12-01`, with `R` as for the evidence study. The run of record used the cached `NousResearch/Meta-Llama-3.1-8B-Instruct` tokenizer, whose template the script patches; it verifies every turn's spans against the pod's token counts |
 | Evidence retrieval, offline | On a laptop: `python -m kvroute.predict.evidence --split dev --mult 1 --out results/evidence_retrieval_dev_x1` (and `--mult 4`) |
 | BM25 vs recency on the GPU | On a 48 GB pod: `STUDY=retrieved bash runpod_rebuild.sh` (branch `evidence-recompute`). Then, on a laptop, with `R=kvroute/data/retrieved_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.rebuild "$R/labels_retrieved_*.src.jsonl" --out results/retrieved_2026-12-01 --compare hybrid_64:recompute_retrieved --compare recompute_retrieved:recompute_evidence`, and `python -m kvroute.labels.headroom "$R/labels_retrieved_*.src.jsonl" --candidates hybrid_64,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
+| Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev` (and `--no-answer --out results/evidence_model_dev_noanswer`); needs scikit-learn |

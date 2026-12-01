@@ -172,7 +172,13 @@ the previous question and the previous assistant message as the history holds it
 (`kvroute.predict.evidence`). Units are taken best first and the last one is cut to land exactly on
 the budget, so `recompute_retrieved` and `hybrid_<retrieval_tokens>` rebuild the same number of
 tokens: BM25's choice against recency's. Ranking is CPU text work, done once per turn outside the
-timed repeats (as all span finding is), so TTFT leaves out its ~1 ms."""
+timed repeats (as all span finding is), so TTFT leaves out its ~1 ms.
+
+`predicted` (added 2026-12-01) is the same with BM25 replaced by a ranker trained on the train
+split's annotations (`kvroute.predict.evidence_model`, loaded from `evidence_model.path`): the same
+units, budget and previous assistant message, a learned order. Its features are BM25 scores, the
+unit's place relative to the previous answer and question, and the unit's shape; no annotation of
+the labelled conversation is read."""
 
 
 def _lcp(ids: list[int], ref: list[int]) -> int:
@@ -239,6 +245,7 @@ class LabelRunner:
         retrieval_tokens: int = 64,
         selector_fraction: float | None = None,
         rare_basis=None,
+        evidence_model=None,
     ):
         self.pair = pair
         # The budget of the token SELECTORS, `recompute_retrieved` (BM25) and `recompute_rare`
@@ -248,6 +255,9 @@ class LabelRunner:
         self.selector_fraction = selector_fraction
         # RaReCache's per-layer mean and subspace (kvroute.translate.rare.RareBasis), for recompute_rare.
         self.rare_basis = rare_basis
+        # The learned evidence ranker (kvroute.predict.evidence_model.EvidenceModel), for
+        # recompute_predicted: BM25's place taken by a model trained on the annotations.
+        self.evidence_model = evidence_model
         # The config's `timing:` block. Each handoff is run `warmup + repeats` times and the
         # MEDIAN of the last `repeats` is recorded: one unwarmed reading of a 20-90 ms operation
         # is mostly allocator and first-call noise. Only the handoff is repeated -- the decode,
@@ -426,10 +436,16 @@ class LabelRunner:
         return _runs(chosen)
 
     def retrieved_spans(
-        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int
+        self,
+        conv: Conversation,
+        hist_ids: list[int],
+        history: list[dict],
+        turn_idx: int,
+        learned: bool = False,
     ) -> list[tuple[int, int]]:
-        """[a, b) runs of the `retrieval_tokens` document positions BM25 ranks highest for this
-        turn (see EVIDENCE_SEGMENTS). No annotation is read."""
+        """[a, b) runs of the selector budget's worth of document positions ranked highest for this
+        turn: by BM25 (`retrieved`), or with `learned` by the evidence model trained on the train
+        split's annotations (`predicted`). No annotation of THIS conversation is read."""
         from kvroute.predict.evidence import rank
 
         last = next(
@@ -445,7 +461,13 @@ class LabelRunner:
         doc_a = max(doc_a, lo)
         budget = self.selector_budget(len(hist_ids), lo)
         chosen: set[int] = set()
-        for c0, c1 in rank(conv, turn_idx, prev=1, last_answer=last):
+        if learned:
+            if self.evidence_model is None:
+                raise RuntimeError(f"{conv.conv_id}: recompute_predicted needs evidence_model.path")
+            ranked = self.evidence_model.rank(conv, turn_idx, last)
+        else:
+            ranked = rank(conv, turn_idx, prev=1, last_answer=last)
+        for c0, c1 in ranked:
             a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
             new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
             chosen.update(new[: budget - len(chosen)])
@@ -499,10 +521,10 @@ class LabelRunner:
             floor = len(self.shared_prefix_ids(conv)) or 1
             n = self.selector_budget(len(hist_ids), floor)
             spans = [(max(floor, len(hist_ids) - n), len(hist_ids))]
-        elif name == "retrieved":
+        elif name in ("retrieved", "predicted"):
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
-            spans = self.retrieved_spans(conv, hist_ids, history, turn_idx)
+            spans = self.retrieved_spans(conv, hist_ids, history, turn_idx, learned=name == "predicted")
         elif name in EVIDENCE_SEGMENTS:
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
@@ -1451,6 +1473,18 @@ def main(argv=None) -> int:
         tr = RidgeTranslator.load(tr_path, device=pair.device, offload=args.translator_offload).bind(pair)
         log.info("[run] %s", tr.summary())
 
+    evidence_model = None
+    if any("predicted" in c.split("_") for c in conditions):
+        from kvroute.predict.evidence_model import DEFAULT_PATH, EvidenceModel
+
+        em_path = cfg.get_path("evidence_model.path", DEFAULT_PATH)
+        if not Path(em_path).exists():
+            raise SystemExit(
+                f"recompute_predicted needs the evidence model at {em_path!r}; fit it with "
+                "python -m kvroute.predict.evidence_model fit"
+            )
+        evidence_model = EvidenceModel.load(em_path)
+        log.info("[run] evidence model from %s (%s)", em_path, evidence_model.meta)
     rare_basis = None
     if any("rare" in c.split("_") for c in conditions):
         from kvroute.translate.rare import RareBasis
@@ -1481,6 +1515,7 @@ def main(argv=None) -> int:
         retrieval_tokens=int(cfg.get_path("selector.tokens", cfg.get_path("retrieval.tokens", 64))),
         selector_fraction=cfg.get_path("selector.fraction"),
         rare_basis=rare_basis,
+        evidence_model=evidence_model,
     )
 
     n_conv = n_rec = 0

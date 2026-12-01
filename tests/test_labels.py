@@ -1717,3 +1717,34 @@ def test_run_turn_records_retrieved_at_hybrids_budget(runner_and_conv):
     recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
     by = {r.condition: r for r in recs}
     assert by["recompute_retrieved"].prefill_tokens == by["hybrid_4"].prefill_tokens == 4 + len(prompt_ids)
+
+
+# --------------------------------- recompute_predicted: the learned evidence ranker's choice
+
+
+class _LastUnitModel:
+    """A stand-in EvidenceModel that ranks the document's last unit first."""
+
+    def rank(self, conv, t, last_answer=None):
+        from kvroute.predict.evidence import units
+
+        return list(reversed(units(conv)))
+
+
+@needs_torch
+def test_predicted_spans_fill_the_budget_from_the_models_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.evidence_model = _LastUnitModel()
+    spans = runner.segment_spans(conv, hist_ids, history, "predicted", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(i in top for i in covered)
+    runner.evidence_model = None
+    runner._span_memo.clear()
+    with pytest.raises(RuntimeError, match="evidence_model"):
+        runner.segment_spans(conv, hist_ids, history, "predicted", turn_idx=1)

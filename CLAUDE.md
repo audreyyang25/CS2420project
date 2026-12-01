@@ -81,6 +81,13 @@ anything under `kvroute/`.
   CoQA/QuAC, an upper bound. Configs `labels_retrieved_*`; `STUDY=retrieved bash runpod_rebuild.sh`
   (~3 h on an A40); reports `results/retrieved_2026-12-01.*`, `results/headroom_retrieved_*.txt`;
   records on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`).
+- **Built 2026-12-01, offline only: a ranker trained on the annotations** (`predict/evidence_model.py`;
+  RESULTS.md). Gradient boosting over the document's units from pre-answer features (BM25 to each
+  question and the previous answer, position relative to the previous answer, unit shape), one model
+  per benchmark, fit on train. On dev it covers 0.81 / 0.55 / 0.33 of the evidence (ConvFinQA / CoQA /
+  QuAC) against BM25's 0.43 / 0.40 / 0.18. `recompute_predicted` puts it on the GPU (config
+  `evidence_model.path`); it is in `labels_rare20_*`, and `STUDY=rare20` fits it on the pod first,
+  because scikit-learn pickles do not travel between versions.
 - **Built 2026-12-01, not yet run on a GPU: RaReCache's selector on our benchmarks.**
   `kvroute/translate/rare.py` reimplements Sarkar et al. 2026 (arXiv 2610.11358) Sec. 3.2 from the paper
   (no code released): a token's score is the part of its centred predicted K/V outside the top-128

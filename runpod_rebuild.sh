@@ -22,6 +22,7 @@
 #   STUDY      recompute (Ben's 2026-11-30 study), evidence, retrieved (BM25), or rare / rare20
 #              (RaReCache's selector at 64 tokens / 20% of the history: fits its basis first, which
 #              needs the calibration texts: stage with STAGE_CALIB=1)   default recompute
+#              (rare20 also fits and runs the learned evidence ranker, predict/evidence_model.py)
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -142,6 +143,14 @@ if [[ "$STUDY" == rare* ]]; then  # RaReCache's basis, once per map, then the pa
     echo "[rb] WARNING: the RaReCache fidelity check failed (logs/rb_rare_check.log); the study runs anyway"
   cat logs/rb_rare_check.log | grep -v '^\[' | tail -3
 fi
+if [[ "$STUDY" == rare20 ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
+  if [[ ! -f kvroute/data/predict/evidence_model.pkl ]]; then
+    step evidence_model python -m kvroute.predict.evidence_model fit ||
+      { echo "[rb] fitting the evidence model failed -- nothing else was run"; exit 1; }
+  fi
+  step evidence_model_eval python -m kvroute.predict.evidence_model eval --split dev --out "$OUT/evidence_model_dev" ||
+    echo "[rb] WARNING: the evidence model's offline report failed (logs/rb_evidence_model_eval.log)"
+fi
 smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that the report skips
   python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run
 }
@@ -173,9 +182,15 @@ if [[ "$STUDY" == evidence ]]; then  # equal-budget rivals of the annotated evid
            --compare recompute_decoy_dialogue:recompute_evidence_dialogue)
 elif [[ "$STUDY" == rare* ]]; then  # their selector against ours at one budget, and the ceiling
   COMPARE=(--compare recompute_retrieved:recompute_rare --compare recompute_rare:recompute_evidence
-           --compare recompute_dialogue:recompute_rare_dialogue
-           --compare recompute_retrieved_dialogue:recompute_rare_dialogue)
-  if [[ "$STUDY" == rare ]]; then COMPARE+=(--compare hybrid_64:recompute_rare); else COMPARE+=(--compare recompute_tail:recompute_rare); fi
+           --compare recompute_dialogue:recompute_rare_dialogue)
+  if [[ "$STUDY" == rare ]]; then
+    COMPARE+=(--compare hybrid_64:recompute_rare --compare recompute_retrieved_dialogue:recompute_rare_dialogue)
+  else  # rare20 also runs the learned evidence ranker
+    COMPARE+=(--compare recompute_tail:recompute_rare --compare recompute_tail:recompute_predicted
+              --compare recompute_retrieved:recompute_predicted --compare recompute_rare:recompute_predicted
+              --compare recompute_predicted:recompute_evidence
+              --compare recompute_rare_dialogue:recompute_predicted_dialogue)
+  fi
 elif [[ "$STUDY" == retrieved ]]; then  # BM25's choice against recency at 64 tokens, and the oracle
   COMPARE=(--compare hybrid_64:recompute_retrieved --compare translated:recompute_retrieved
            --compare recompute_retrieved:recompute_evidence

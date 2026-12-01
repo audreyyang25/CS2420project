@@ -518,12 +518,32 @@ Ben's rebuild study (above) asked how much of a translated cache to recompute, a
 - **On CoQA and QuAC, the annotated evidence beats recency at the same budget** by 6.4 and 12.6 points. On CoQA it recovers everything translation lost with 2.0% of the history, where `hybrid_128` rebuilds 24% and still loses 3.0.
 - **On ConvFinQA, recency ties with the evidence on score and is closer to `cold`** (KL 0.151 vs 0.378). That fits its coarse, per-question evidence. The two together match `cold` (loss 0.0 [−3.0, 2.9]) with the lowest KL of any condition (0.076), at 12% of the history rebuilt.
 
-**Caveat: on QuAC, the evidence beats `cold` itself.** The loss is −4.5 [−8.6, −0.1], and −6.6 [−11.1, −2.4] with the dialogue.
-- **A repair cannot do that.** Recomputing part of a cache can at best match the fully exact one.
-- **The leading hypothesis, not tested:** exact KV stands out against translated KV, so the recomputed span acts as a pointer to the answer's location. On QuAC the evidence *is* the gold answer span, which is why the effect is largest there. CoQA's rationale also contains the answer, and it shows the same sign without significance.
-- **So read `recompute_evidence` as an upper bound,** and read its margin over `recent` on CoQA and QuAC as possibly inflated by this pointer.
-- **The test:** recompute the evidence on top of an otherwise cold cache, against `cold`. Any gain left there is the pointer, not repair.
-- **For a deployed system, the pointer is not illegitimate.** A predictor that finds the span from the question would earn it honestly. But it must be reported as such, not as translation repair.
+**On QuAC, the evidence beats `cold` itself.** The loss is −4.5 [−8.6, −0.1], and −6.6 [−11.1, −2.4] with the dialogue. A repair can at best match the fully exact cache, so something else is going on.
+
+**A follow-up, from the records alone (no GPU): a recomputed span pulls the answer only where the answer already lies.** The hypothesis was that exact KV stands out against translated KV and draws the answer to itself wherever it is.
+- **If so, a decoy should attract the answer.** `recompute_decoy` makes a random span exact, so the answers should copy the decoy's text more often.
+- **The measure:** `python -m kvroute.labels.pointer` scores how much of each answer comes from the evidence text, and from the decoy text.
+  - CoQA / QuAC: the share of the answer's words found in the span.
+  - ConvFinQA: whether the answer's number is among the span's numbers.
+- **The spans are reproduced exactly** from the tokenizer, and match the pod's token counts on all 703 turns.
+- Report: `results/pointer_2026-12-01.{json,txt}`.
+
+Paired by turn; positive means the condition's answer draws more on that span [95% CI]:
+
+| | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| decoy vs translated, on the decoy's text | +0.000 [0.000, 0.000] | +0.008 [0.002, 0.017] | +0.014 [0.002, 0.028] |
+| decoy vs cold, on the decoy's text | +0.013 [0.000, 0.033] | +0.009 [−0.001, 0.022] | −0.018 [−0.037, 0.001] |
+| evidence vs translated, on the evidence's text | +0.013 [−0.025, 0.053] | **+0.093** [0.062, 0.126] | **+0.114** [0.068, 0.156] |
+| evidence vs cold, on the evidence's text | +0.025 [−0.013, 0.061] | **+0.049** [0.018, 0.081] | **+0.057** [0.015, 0.097] |
+
+- **A random exact span barely pulls the answer.** At most 1.4% more of the answer's words, and on QuAC less than under `cold`. That matches the scores: decoy is no better, and no worse, than translating everything. So "any exact span attracts the answer" is ruled out as the main effect.
+- **The evidence span pulls hard,** 9–11% of the answer's words on CoQA and QuAC, and 5–6% more than under `cold`.
+- **So exactness helps where the model is already looking.** In a translated cache, the relevant span is noisy and competes with noisy neighbours; made exact, it wins. In `cold`, every neighbour is exact too. This is an interpretation, not a measured mechanism: it would take the attention weights to confirm it.
+- **Two consequences for a predictor of the evidence:**
+  - **It would earn the beyond-`cold` gain honestly.** The gain comes from the right span being exact, not from an oracle leaking the answer.
+  - **A wrong guess is cheap.** A wrong span behaves like the decoy, about as good as translating, so mispredictions cost little.
+- **On ConvFinQA neither effect shows.** Its answers are computed numbers rather than copies, so a number-in-span test is crude, and its evidence is per question.
 
 **Caveats.**
 - **The evidence comes from annotations, so it is not available before answering.** A deployment needs a predictor of it from the question; that is the next step.
@@ -531,7 +551,7 @@ Ben's rebuild study (above) asked how much of a translated cache to recompute, a
 - **QuAC's evidence is its answer.**
 - **TTFT is an upper bound for the evidence conditions:** 0.8–1.5× `cold`, because each scattered span is its own forward pass, as for `recompute_special`. Compare by the share rebuilt.
 - **Dev split only, 30–60 conversations per benchmark.** Nothing was tuned on these turns.
-- **The records are not in the repo.** They are on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`, with the logs). The report is `results/evidence_2026-12-01.{csv,json}`.
+- **The records are not in the repo.** They are on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`, with the logs). The reports are `results/evidence_2026-12-01.{csv,json}` and `results/pointer_2026-12-01.{json,txt}`.
 
 ## Reproduce
 
@@ -555,3 +575,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | ConvFinQA gold-history gap, rescored | `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa --rescore` (laptop; needs the probe's `gap_dev_*.jsonl` and the staged ConvFinQA data; writes `rescored/` beside them) |
 | KV rebuild study | On a 48 GB pod: `bash runpod_rebuild.sh` (steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/rebuild_runpod_2026-11-30/recompute`: `python -m kvroute.labels.rebuild "$R/labels_recompute_*.src.jsonl" --out results/rebuild_2026-11-30 --compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers --compare recompute_system:recompute_dialogue --compare translated:recompute_pretext`, and `python -m kvroute.figures.f5_rebuild "$R/labels_recompute_*.src.jsonl" --out plots/f5_rebuild` (needs matplotlib) |
 | Evidence study | On a 48 GB pod: `STUDY=evidence bash runpod_rebuild.sh` (branch `evidence-recompute`; steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/evidence_runpod_2026-12-01/recompute`: `python -m kvroute.labels.rebuild "$R/labels_evidence_*.src.jsonl" --out results/evidence_2026-12-01 --compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence --compare recompute_dialogue:recompute_evidence_dialogue --compare recompute_decoy_dialogue:recompute_evidence_dialogue` |
+| Pointer check (evidence study) | On a laptop, no GPU: `python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --tokenizer meta-llama/Llama-3.1-8B-Instruct --out results/pointer_2026-12-01`, with `R` as for the evidence study. The run of record used the cached `NousResearch/Meta-Llama-3.1-8B-Instruct` tokenizer, whose template the script patches; it verifies every turn's spans against the pod's token counts |

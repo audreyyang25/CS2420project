@@ -64,9 +64,11 @@ anything under `kvroute/`.
   `recompute_A_B` is the union of parts (`evidence_dialogue`). Results: the evidence beats decoy by
   8–13 points on all three and recent by 6.4 (CoQA) and 12.6 (QuAC); on ConvFinQA it ties recent
   (whose KL is lower), and evidence + dialogue matches cold at 12% rebuilt. **On QuAC the evidence
-  beats cold itself** (−4.5 [−8.6, −0.1]): likely the exact KV acting as a pointer to the answer span,
-  not repair; untested (recompute it on an otherwise cold cache). It is an upper bound until a
-  predictor finds the evidence from the question, the next step. Configs `labels_evidence_*`;
+  beats cold itself** (−4.5 [−8.6, −0.1]). `labels/pointer.py` (CPU, from the records) shows a random
+  exact span barely pulls the answer (decoy text +0.01 of its words) while the evidence pulls it hard
+  (+0.09–0.11): exactness helps where the model already looks, so a predictor would earn the gain and
+  a wrong guess costs about what translating does. Still an upper bound until a predictor finds the
+  evidence from the question, the next step. Configs `labels_evidence_*`;
   `STUDY=evidence bash runpod_rebuild.sh` (~4.3 h on an A40); report `results/evidence_2026-12-01.*`;
   records on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`).
 - **Not started:**

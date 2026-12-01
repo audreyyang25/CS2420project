@@ -246,8 +246,12 @@ class LabelRunner:
         selector_fraction: float | None = None,
         rare_basis=None,
         evidence_model=None,
+        single_pass_rebuild: bool = False,
     ):
         self.pair = pair
+        # recompute_S in ONE forward pass (rebuild_one_pass) instead of one pass per span
+        # (rebuild_spans). Same cache up to floating-point order; a TTFT a server could reach.
+        self.single_pass_rebuild = bool(single_pass_rebuild)
         # The budget of the token SELECTORS, `recompute_retrieved` (BM25) and `recompute_rare`
         # (RaReCache): `retrieval_tokens` positions (64 compares token for token with hybrid_64), or,
         # with `selector_fraction`, that share of the translatable history (RaReCache reports 20-50%).
@@ -613,6 +617,81 @@ class LabelRunner:
             cache = self._append_kv(cache, kvs, pos, H)
         return cache, translate_ms, rebuild_ms
 
+    @torch.no_grad()
+    def rebuild_one_pass(
+        self, src_cache, conv: Conversation, hist_ids: list[int], spans: list[tuple[int, int]], prompt_ids
+    ):
+        """`rebuild_spans` followed by the prompt's prefill, in ONE forward pass of the target.
+        Returns (logits_last, cache over H + len(prompt) positions, translate_ms, prefill_ms).
+
+        The selected history tokens and the prompt go in together, each at its own position (RoPE
+        uses the true position ids), on top of the whole translated history. A custom attention mask
+        reproduces the causal structure of the per-span version exactly: a selected token or a
+        prompt token attends to
+          - translated positions before it, EXCEPT the selected ones (their translated KV is being
+            replaced, so it must not be read), and
+          - the selected tokens and prompt tokens at or before its own position, as computed in
+            this same pass (layer by layer, so a later span sees earlier spans' rebuilt KV at every
+            layer, as when spans are prefilled in order).
+        The new KV lands after the H translated positions (HF caches append); it is then copied
+        into the selected slots and the prompt's KV moved up to H, so the cache comes out laid out
+        exactly as `rebuild_spans` + prompt prefill leaves it. Those copies, the mask and the pass
+        are all inside `prefill_ms`. `tests/test_labels.py` checks the two agree.
+
+        This is what a serving system would run, so its TTFT is a fair one; `rebuild_spans` makes
+        one pass per span and is an upper bound. A float additive mask is passed, which the SDPA
+        and eager attention paths of transformers 4.x and 5.x accept unchanged (flash attention
+        would not).
+        """
+        H, P = len(hist_ids), len(prompt_ids)
+        tgt = self.pair.load("tgt")
+        full = self.tr.apply(src_cache, n_tokens=H)
+        translate_ms = float(self.tr.last_translate_ms or 0.0)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        self.splice_shared_prefix(full, conv, hist_ids, H)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        self.last_resident_ms = (time.perf_counter() - t0) * 1e3
+
+        sel = [i for a, b in spans for i in range(a, b)]
+        S = len(sel)
+        ids = [hist_ids[i] for i in sel] + list(prompt_ids)
+        dev = self.dev
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        qpos = torch.tensor(sel + list(range(H, H + P)), device=dev)
+        keep = torch.ones(H, dtype=torch.bool, device=dev)
+        if S:
+            keep[torch.tensor(sel, device=dev)] = False
+        old = (torch.arange(H, device=dev)[None, :] < qpos[:, None]) & keep[None, :]
+        new = qpos[None, :] <= qpos[:, None]
+        allow = torch.cat([old, new], dim=1)
+        dtype = next(tgt.parameters()).dtype
+        mask = torch.zeros(allow.shape, dtype=dtype, device=dev).masked_fill(~allow, torch.finfo(dtype).min)
+        out = tgt(
+            input_ids=torch.tensor([ids], device=dev),
+            past_key_values=full,
+            attention_mask=mask[None, None],
+            position_ids=qpos[None],
+            cache_position=torch.arange(H, H + S + P, device=dev),
+            use_cache=True,
+        )
+        cache = out.past_key_values
+        if S:
+            idx = torch.tensor(sel, device=dev)
+            for li in range(cache_num_layers(cache)):
+                for t in cache_layer(cache, li):
+                    t[:, :, idx] = t[:, :, H : H + S]
+                    t[:, :, H : H + P] = t[:, :, H + S : H + S + P].clone()
+            crop_cache(cache, H + P)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        prefill_ms = (time.perf_counter() - t0) * 1e3
+        return out.logits[0, -1].float(), cache, translate_ms, prefill_ms
+
     def _append_kv(self, cache, kvs, lo: int, hi: int):
         """`cache` with positions [lo, hi) of the per-layer (K, V) list `kvs` appended."""
         return list_to_cache(
@@ -859,6 +938,18 @@ class LabelRunner:
             # history and give the target back the spans of segment S to compute itself, in order;
             # everything else keeps the translated KV from the source's own pass.
             spans = self.segment_spans(conv, hist_ids, history, m.group("seg"), turn_idx, src_cache)
+            if self.single_pass_rebuild:
+                logits, cache, translate_ms, prefill_ms = self.rebuild_one_pass(
+                    src_cache, conv, hist_ids, spans, prompt_ids
+                )
+                return (
+                    logits,
+                    cache,
+                    H + len(prompt_ids),
+                    (translate_ms, prefill_ms),
+                    summary_tokens,
+                    sum(b - a for a, b in spans) + len(prompt_ids),
+                )
             cache, translate_ms, rebuild_ms = self.rebuild_spans(src_cache, conv, hist_ids, spans)
             logits, cache, prompt_ms = self._prefill(tgt, prompt_ids, cache=cache, past_len=H)
             return (
@@ -1447,6 +1538,11 @@ def main(argv=None) -> int:
         cfg.sha256,
         seed,
         notes=f"rollout={args.rollout}; shard {i}/{n}; conditions {conditions}"
+        + (
+            "; recompute_S rebuilt in one forward pass (rebuild.single_pass)"
+            if cfg.get_path("rebuild.single_pass", False)
+            else ""
+        )
         + (" (dry run)" if args.dry_run else "")
         + (
             "; translator offloaded to host RAM, translate_ms includes the transfer"
@@ -1516,6 +1612,7 @@ def main(argv=None) -> int:
         selector_fraction=cfg.get_path("selector.fraction"),
         rare_basis=rare_basis,
         evidence_model=evidence_model,
+        single_pass_rebuild=bool(cfg.get_path("rebuild.single_pass", False)),
     )
 
     n_conv = n_rec = 0

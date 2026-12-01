@@ -1748,3 +1748,47 @@ def test_predicted_spans_fill_the_budget_from_the_models_top_unit(runner_and_con
     runner._span_memo.clear()
     with pytest.raises(RuntimeError, match="evidence_model"):
         runner.segment_spans(conv, hist_ids, history, "predicted", turn_idx=1)
+
+
+# ------------------------------- the single-pass rebuild agrees with rebuilding span by span
+
+
+@needs_torch
+@pytest.mark.parametrize("cond", ["recompute_evidence", "recompute_evidence_dialogue", "recompute_questions"])
+def test_single_pass_rebuild_matches_span_by_span(runner_and_conv, cond):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache = _setup_evidence(runner)
+    spans = runner.segment_spans(conv, hist_ids, history, cond[len("recompute_") :], 1, src_cache)
+    assert len(spans) >= 1
+    got = {}
+    for single in (False, True):
+        runner.single_pass_rebuild = single
+        logits, cache, past, _, _, n_prefill = runner.build_target_cache(
+            cond, hist_ids, prompt_ids, src_cache, conv, 1, history
+        )
+        got[single] = (logits, cache, past, n_prefill)
+    runner.single_pass_rebuild = False
+    (l0, c0, p0, n0), (l1, c1, p1, n1) = got[False], got[True]
+    assert (p0, n0) == (p1, n1)
+    assert c1.get_seq_length() == c0.get_seq_length() == len(hist_ids) + len(prompt_ids)
+    assert torch.allclose(l0, l1, atol=1e-4), (l0 - l1).abs().max()
+    from kvtransfer.hf import cache_layer, cache_num_layers
+
+    for li in range(cache_num_layers(c0)):
+        for a, b in zip(cache_layer(c0, li), cache_layer(c1, li), strict=True):
+            assert torch.allclose(a.float(), b.float(), atol=1e-4), (li, (a - b).abs().max())
+
+
+@needs_torch
+def test_single_pass_rebuild_of_everything_is_cold(runner_and_conv):
+    """Rebuilding every position after the resident prefix in one pass reproduces cold."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, _, hist_ids, prompt_ids, src_cache = _setup_evidence(runner)
+    floor = len(runner.shared_prefix_ids(conv)) or 1
+    logits, *_ = runner.rebuild_one_pass(src_cache, conv, hist_ids, [(floor, len(hist_ids))], prompt_ids)
+    cold, _, _ = runner._prefill(runner.pair.tgt, hist_ids + prompt_ids)
+    assert torch.allclose(logits, cold, atol=1e-4)

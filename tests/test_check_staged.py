@@ -56,3 +56,19 @@ def test_truncation_bad_json_and_a_missing_shard_are_caught(tmp_path):
 def test_an_unstaged_model_is_reported_not_crashed_on(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     assert main([str(tmp_path / "no_such_snapshot_dir"), "no-such-org/no-such-model"]) == 1
+
+
+def test_a_model_staged_without_original_is_found_through_the_cache_ref(tmp_path, monkeypatch):
+    """stage_models.sh excludes original/* (Meta's raw checkpoint); recent huggingface_hub then calls
+    the snapshot incomplete. The cache's refs/main still names it, and what labelling loads is there."""
+    import kvroute.check_staged as cs
+
+    repo = "meta-llama/Llama-3.2-3B-Instruct"
+    root = tmp_path / f"models--{repo.replace('/', '--')}"
+    (root / "refs").mkdir(parents=True)
+    (root / "refs" / "main").write_text("abc123\n")
+    (root / "snapshots").mkdir()
+    _snapshot(root / "snapshots" / "abc123")
+    monkeypatch.setattr(cs, "_cache_folder", lambda r: str(tmp_path / f"models--{r.replace('/', '--')}"))
+    assert cs._resolve("llama-3.2-3b")[1] == root / "snapshots" / "abc123"
+    assert main(["llama-3.2-3b"]) == 0

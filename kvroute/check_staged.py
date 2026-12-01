@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 import sys
 from pathlib import Path
@@ -81,12 +82,30 @@ def _resolve(arg: str) -> tuple[str, Path | None, str | None]:
     from kvroute.schema import MODEL_SLUGS
 
     repo = MODEL_SLUGS.get(arg, arg)
+    # The cache's own pointer first: refs/main names the snapshot folder. Asking huggingface_hub
+    # instead (snapshot_download(local_files_only=True)) fails on recent versions whenever any repo
+    # file is absent, and stage_models.sh leaves out original/* (Meta's raw checkpoint) on purpose:
+    # on 2026-11-30 that read every correctly staged model as IncompleteSnapshotError. `problems`
+    # checks what labelling actually loads.
+    cached = _cached_snapshot(repo)
+    if cached is not None:
+        return repo, cached, None
     try:
         from huggingface_hub import snapshot_download
 
         return repo, Path(snapshot_download(repo, local_files_only=True)), None
     except Exception as e:  # not in the cache, or no huggingface_hub
         return repo, None, f"{type(e).__name__}: {e}".splitlines()[0]
+
+
+def _cached_snapshot(repo: str, revision: str = "main") -> Path | None:
+    """The snapshot folder the HF cache's refs/<revision> points at, or None."""
+    root = Path(os.path.expandvars(_cache_folder(repo)))
+    ref = root / "refs" / revision
+    if not ref.is_file():
+        return None
+    snap = root / "snapshots" / ref.read_text().strip()
+    return snap if snap.is_dir() else None
 
 
 def _cache_folder(repo: str) -> str:

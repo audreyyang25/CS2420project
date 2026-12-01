@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import numpy as np
 import pytest
@@ -170,3 +171,42 @@ def test_features_never_read_the_annotation():
     b = extract_conversation(model, tok, d, layers=(1,))
     for k in a:
         np.testing.assert_array_equal(a[k], b[k])
+
+
+def test_selection_is_seeded_and_limited(monkeypatch):
+    from kvroute.predict import evidence_3b
+
+    convs = [_conv(i) for i in range(10)]
+    monkeypatch.setattr(evidence_3b, "_load", lambda bench, split: convs)
+    a = evidence_3b.select_convs("coqa", "train", 4, seed=0)
+    b = evidence_3b.select_convs("coqa", "train", 4, seed=0)
+    assert [c.conv_id for c in a] == [c.conv_id for c in b]
+    assert len(a) == 4 and len(evidence_3b.select_convs("coqa", "dev", None, seed=0)) == 10
+
+
+def test_extract_writes_one_file_per_conversation_and_resumes(tmp_path, monkeypatch):
+    from kvroute.predict import evidence_3b
+
+    convs = [_conv(i) for i in range(3)]
+    monkeypatch.setattr(evidence_3b, "_load", lambda bench, split: convs)
+    cfg = {"out": str(tmp_path), "layers": [1], "max_tokens": 4096, "seed": 0, "train_limit": 2}
+    model, tok = _eager_tiny(), StubTokenizer()
+    s1 = evidence_3b.extract_split(model, tok, cfg, "dev", ["coqa"], limit=None)
+    files = sorted((tmp_path / "dev" / "coqa").glob("*.npz"))
+    assert s1["coqa"]["done"] == 3 and len(files) == 3
+    z = np.load(files[0])
+    assert str(z["conv_id"]) in {c.conv_id for c in convs}
+    mtimes = [f.stat().st_mtime_ns for f in files]
+    s2 = evidence_3b.extract_split(model, tok, cfg, "dev", ["coqa"], limit=None)
+    assert s2["coqa"]["done"] == 0 and [f.stat().st_mtime_ns for f in files] == mtimes
+
+
+def test_conversations_over_the_token_limit_are_skipped_and_counted(tmp_path, monkeypatch):
+    from kvroute.predict import evidence_3b
+
+    monkeypatch.setattr(evidence_3b, "_load", lambda bench, split: [_conv(0)])
+    cfg = {"out": str(tmp_path), "layers": [1], "max_tokens": 10, "seed": 0, "train_limit": 2}
+    s = evidence_3b.extract_split(_eager_tiny(), StubTokenizer(), cfg, "dev", ["coqa"], limit=None)
+    assert s["coqa"]["done"] == 0 and s["coqa"]["skipped"] == 1
+    skips = json.loads((tmp_path / "dev" / "coqa" / "_skipped.json").read_text())
+    assert skips[0][0] == "c/0"

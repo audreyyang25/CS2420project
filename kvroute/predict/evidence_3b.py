@@ -24,9 +24,14 @@ never are, so the attention sinks RaReCache blames for cross-model attention fai
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 import logging
+import random
 import re
+import time
+from pathlib import Path
 
 import numpy as np
 
@@ -159,3 +164,122 @@ def extract_conversation(model, tok, conv, layers: tuple[int, ...]) -> dict[str,
         "n_tokens": np.int64(L),
         "layers": np.asarray(layers, dtype=np.int64),
     }
+
+
+def _load(bench: str, split: str) -> list:
+    import kvroute.bench  # noqa: F401  (registers the adapters)
+    from kvroute.bench.base import load_benchmark
+
+    return list(load_benchmark(bench, split=split))
+
+
+def select_convs(bench: str, split: str, limit: int | None, seed: int) -> list:
+    """The split's conversations; with `limit`, a seeded sample of that many, in conv_id order."""
+    convs = _load(bench, split)
+    if limit is not None and limit < len(convs):
+        convs = random.Random(f"{seed}|{bench}|{split}").sample(convs, limit)
+    return sorted(convs, key=lambda c: c.conv_id)
+
+
+def feature_dir(cfg, split: str, bench: str) -> Path:
+    return Path(cfg["out"]) / split / bench
+
+
+def load_model(name: str, dtype: str = "bfloat16"):
+    import torch
+    import transformers
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    dev = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+    key = "dtype" if int(transformers.__version__.split(".")[0]) >= 5 else "torch_dtype"
+    model = AutoModelForCausalLM.from_pretrained(
+        name, attn_implementation="eager", **{key: getattr(torch, dtype)}
+    )
+    return model.to(dev).eval(), AutoTokenizer.from_pretrained(name)
+
+
+def extract_split(model, tok, cfg, split: str, benchmarks: list[str], limit: int | None) -> dict:
+    """Extract every selected conversation not already on disk. Train is sampled to `train_limit`
+    unless `limit` is given; dev is used in full unless `limit` is given."""
+    from kvroute.translate.pair import chat_token_ids
+
+    if limit is None and split == "train":
+        limit = cfg["train_limit"]
+    layers = tuple(int(x) for x in cfg["layers"])
+    stats = {}
+    for bench in benchmarks:
+        d = feature_dir(cfg, split, bench)
+        d.mkdir(parents=True, exist_ok=True)
+        skip_path = d / "_skipped.json"
+        skips = json.loads(skip_path.read_text()) if skip_path.exists() else []
+        skipped_ids = {s[0] for s in skips}
+        convs = select_convs(bench, split, limit, int(cfg["seed"]))
+        done, t0 = 0, time.perf_counter()
+        for conv in convs:
+            p = d / f"{safe_name(conv.conv_id)}.npz"
+            if p.exists() or conv.conv_id in skipped_ids:
+                continue
+            n = len(chat_token_ids(tok, gold_messages(conv)))
+            reason = "no units" if not units(conv) else f"{n} tokens" if n > cfg["max_tokens"] else None
+            if reason:
+                skips.append([conv.conv_id, reason])
+                skipped_ids.add(conv.conv_id)
+                skip_path.write_text(json.dumps(skips, indent=0))
+                continue
+            arrays = extract_conversation(model, tok, conv, layers)
+            tmp = p.with_name(p.stem + ".tmp.npz")
+            np.savez(tmp, conv_id=np.str_(conv.conv_id), **arrays)
+            tmp.rename(p)
+            done += 1
+            if done % 25 == 0:
+                rate = (time.perf_counter() - t0) / done
+                log.info("[evidence_3b] %s/%s: %d done, %.2f s/conv", split, bench, done, rate)
+        secs = time.perf_counter() - t0
+        stats[bench] = {
+            "done": done,
+            "skipped": len(skips),
+            "seconds": round(secs, 1),
+            "sec_per_conv": round(secs / done, 3) if done else None,
+            "n_split": len(_load(bench, split)),
+        }
+        log.info("[evidence_3b] %s/%s: %s", split, bench, stats[bench])
+    return stats
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("extract", help="one forward pass per conversation; resumes")
+    e.add_argument("--config", default="evidence_3b_probe")
+    e.add_argument("--split", required=True, choices=["train", "dev", "test"])
+    e.add_argument("--limit", type=int, default=None, help="conversations per benchmark (seeded sample)")
+    e.add_argument("--benchmarks", default=None, help="comma-separated; default: the config's")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+    from kvroute.config import load_config
+    from kvroute.provenance import run_meta
+
+    cfg = load_config(args.config)  # `out` is repo-relative: run from the worktree root
+    benches = args.benchmarks.split(",") if args.benchmarks else list(cfg["benchmarks"])
+    model, tok = load_model(cfg["model"], cfg.get("dtype", "bfloat16"))
+    stats = extract_split(model, tok, cfg, args.split, benches, args.limit)
+    for bench, s in stats.items():
+        if s["sec_per_conv"]:
+            todo = s["n_split"] if args.split != "train" else min(s["n_split"], cfg["train_limit"])
+            log.info(
+                "[evidence_3b] %s: full %s projected at %.1f h",
+                bench,
+                args.split,
+                todo * s["sec_per_conv"] / 3600,
+            )
+    meta = run_meta(
+        cfg.name, cfg.sha256, int(cfg["seed"]), notes=f"evidence_3b extract {args.split}"
+    ).model_dump()
+    with open(Path(cfg["out"]) / "_runs.jsonl", "a") as f:
+        f.write(json.dumps({"meta": meta, "split": args.split, "limit": args.limit, "stats": stats}) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

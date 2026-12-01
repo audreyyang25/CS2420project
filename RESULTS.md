@@ -553,6 +553,27 @@ Paired by turn; positive means the condition's answer draws more on that span [9
 - **Dev split only, 30–60 conversations per benchmark.** Nothing was tuned on these turns.
 - **The records are not in the repo.** They are on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`, with the logs). The reports are `results/evidence_2026-12-01.{csv,json}` and `results/pointer_2026-12-01.{json,txt}`.
 
+## Finding the evidence without annotations: BM25, offline (2026-12-01)
+
+The evidence study's annotated spans are an upper bound, because annotations do not exist at serving time. `kvroute/predict/evidence.py` is the zero-training way to find them:
+- **Units:** the document's sentences and table rows.
+- **Ranking:** BM25 against this question, the previous one, and the previous assistant message as the history holds it. Never this turn's answer.
+- **Offline scoring** is against the annotation on the whole dev split. Here the previous answer is the gold one, an optimistic proxy for the model's own. Reports: `results/evidence_retrieval_dev_x{1,4}.{json,txt}`.
+
+| at 1× / 4× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
+|---|---|---|---|
+| share of the evidence covered: BM25 | 0.43 / 0.57 | 0.40 / 0.56 | 0.18 / 0.33 |
+| … random units | 0.09 / 0.22 | 0.09 / 0.19 | 0.07 / 0.16 |
+| … oracle units (the best any unit selector can do) | 1.00 / 1.00 | 0.99 / 1.00 | 0.99 / 1.00 |
+| BM25's top unit overlaps the evidence | 0.47 | 0.39 | 0.16 |
+
+- **BM25 finds 4–5× more of the evidence than random,** but well under half of it at the evidence's own size.
+- **The query matters.** Without the previous answer, top-1 drops to 0.35 / 0.36 / 0.11. Without the previous question, ConvFinQA drops to 0.25: its follow-ups ("and in 2008?") name their subject only earlier.
+- **QuAC is hard for lexical retrieval:** its questions are vague ("what happened next?"). There, "the sentence after the previous answer" found more (top-1 0.24, in an exploratory check on 300 conversations) than BM25.
+- **What a miss costs:** the pointer check found a wrong span costs about what translating does. So partial coverage should still be worth having.
+
+**Next: the GPU test.** `recompute_retrieved` recomputes the 64 document tokens BM25 ranks highest, the same number of tokens as `hybrid_64`. Configs `labels_retrieved_*`, run with `STUDY=retrieved bash runpod_rebuild.sh`. Not yet run.
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -576,3 +597,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | KV rebuild study | On a 48 GB pod: `bash runpod_rebuild.sh` (steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/rebuild_runpod_2026-11-30/recompute`: `python -m kvroute.labels.rebuild "$R/labels_recompute_*.src.jsonl" --out results/rebuild_2026-11-30 --compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers --compare recompute_system:recompute_dialogue --compare translated:recompute_pretext`, and `python -m kvroute.figures.f5_rebuild "$R/labels_recompute_*.src.jsonl" --out plots/f5_rebuild` (needs matplotlib) |
 | Evidence study | On a 48 GB pod: `STUDY=evidence bash runpod_rebuild.sh` (branch `evidence-recompute`; steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/evidence_runpod_2026-12-01/recompute`: `python -m kvroute.labels.rebuild "$R/labels_evidence_*.src.jsonl" --out results/evidence_2026-12-01 --compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence --compare recompute_dialogue:recompute_evidence_dialogue --compare recompute_decoy_dialogue:recompute_evidence_dialogue` |
 | Pointer check (evidence study) | On a laptop, no GPU: `python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --tokenizer meta-llama/Llama-3.1-8B-Instruct --out results/pointer_2026-12-01`, with `R` as for the evidence study. The run of record used the cached `NousResearch/Meta-Llama-3.1-8B-Instruct` tokenizer, whose template the script patches; it verifies every turn's spans against the pod's token counts |
+| Evidence retrieval, offline | On a laptop: `python -m kvroute.predict.evidence --split dev --mult 1 --out results/evidence_retrieval_dev_x1` (and `--mult 4`) |

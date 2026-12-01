@@ -71,6 +71,12 @@ anything under `kvroute/`.
   evidence from the question, the next step. Configs `labels_evidence_*`;
   `STUDY=evidence bash runpod_rebuild.sh` (~4.3 h on an A40); report `results/evidence_2026-12-01.*`;
   records on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`).
+- **Built 2026-12-01, not yet run on a GPU: the deployable evidence condition.** `recompute_retrieved`
+  recomputes the 64 document tokens (`retrieval.tokens`) that BM25 (`predict/evidence.py`) ranks
+  highest against this question, the previous one and the previous assistant message, so it rebuilds
+  as many tokens as `hybrid_64`: BM25's choice vs recency's. Offline on dev, BM25 covers 0.43 / 0.40 /
+  0.18 of the annotated evidence (ConvFinQA / CoQA / QuAC) against random's 0.09 / 0.09 / 0.07.
+  Configs `labels_retrieved_*`; `STUDY=retrieved bash runpod_rebuild.sh`.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

@@ -77,6 +77,16 @@ anything under `kvroute/`.
   as many tokens as `hybrid_64`: BM25's choice vs recency's. Offline on dev, BM25 covers 0.43 / 0.40 /
   0.18 of the annotated evidence (ConvFinQA / CoQA / QuAC) against random's 0.09 / 0.09 / 0.07.
   Configs `labels_retrieved_*`; `STUDY=retrieved bash runpod_rebuild.sh`.
+- **Built 2026-12-01, not yet run on a GPU: RaReCache's selector on our benchmarks.**
+  `kvroute/translate/rare.py` reimplements Sarkar et al. 2026 (arXiv 2610.11358) Sec. 3.2 from the paper
+  (no code released): a token's score is the part of its centred predicted K/V outside the top-128
+  principal directions of the map's calibration predictions, summed over layers and K/V. It reads
+  only the translation, never the question or the target. `tests/test_rare.py` checks it against
+  the paper's long-form reduced-rank definition. `recompute_rare` and `recompute_tail` (recency)
+  share the selectors' budget (`selector.tokens` or `selector.fraction`) with `recompute_retrieved`.
+  Configs `labels_rare_*` (64 tokens) and `labels_rare20_*` (20%); `STUDY=rare` or `rare20 bash
+  runpod_rebuild.sh` fits the basis first (stage with `STAGE_CALIB=1`), then `--check` reports the
+  share of its budget on special tokens and a layer-overlap figure the paper gives as 0.87.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

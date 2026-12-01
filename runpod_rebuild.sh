@@ -19,7 +19,9 @@
 # A failed study does not stop the other one or the report.
 #
 # Knobs (environment):
-#   STUDY      recompute (Ben's 2026-11-30 study), evidence, or retrieved (BM25)   default recompute
+#   STUDY      recompute (Ben's 2026-11-30 study), evidence, retrieved (BM25), or rare / rare20
+#              (RaReCache's selector at 64 tokens / 20% of the history: fits its basis first, which
+#              needs the calibration texts: stage with STAGE_CALIB=1)   default recompute
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -37,8 +39,8 @@ mkdir -p logs
 exec > >(tee -a logs/runpod_rebuild.log) 2>&1
 
 STUDY="${STUDY:-recompute}"
-case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved) REPORT=$STUDY ;;
-  *) echo "[rb] STUDY must be recompute, evidence or retrieved"; exit 1 ;; esac
+case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20) REPORT=$STUDY ;;
+  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare or rare20"; exit 1 ;; esac
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -101,6 +103,9 @@ preflight() {
     [[ -n "$(find "kvroute/data/bench/$b" -name '*.parquet' -print -quit 2>/dev/null)" ]] ||
       { echo "[rb] $b is not staged: STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh"; ok=0; }
   done
+  if [[ "$STUDY" == rare* && ! -f kvroute/data/calib/ultrachat_train_sft_chat.jsonl ]]; then
+    echo "[rb] RaReCache's basis needs the calibration texts: STAGE_70B=0 STAGE_CALIB=1 bash stage_models.sh"; ok=0
+  fi
   # every model file read back (2026-11-30: empty files on /workspace passed staging, then failed here)
   python -m kvroute.check_staged llama-3.2-3b llama-3.1-8b || ok=0
   mkdir -p "$OUT"
@@ -128,6 +133,15 @@ step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || {
   exit 1
 }
 
+if [[ "$STUDY" == rare* ]]; then  # RaReCache's basis, once per map, then the paper's two properties
+  if [[ ! -f kvroute/data/translators/primary_ridge_k8/rare/rare_basis.safetensors ]]; then
+    step rare_basis python -m kvroute.translate.rare --config "labels_${STUDY}_convfinqa" ||
+      { echo "[rb] the RaReCache basis failed -- nothing else was run"; exit 1; }
+  fi
+  step rare_check python -m kvroute.translate.rare --config "labels_${STUDY}_convfinqa" --check ||
+    echo "[rb] WARNING: the RaReCache fidelity check failed (logs/rb_rare_check.log); the study runs anyway"
+  cat logs/rb_rare_check.log | grep -v '^\[' | tail -3
+fi
 smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that the report skips
   python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run
 }
@@ -157,6 +171,11 @@ if [[ "$STUDY" == evidence ]]; then  # equal-budget rivals of the annotated evid
   COMPARE=(--compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence
            --compare recompute_dialogue:recompute_evidence_dialogue
            --compare recompute_decoy_dialogue:recompute_evidence_dialogue)
+elif [[ "$STUDY" == rare* ]]; then  # their selector against ours at one budget, and the ceiling
+  COMPARE=(--compare recompute_retrieved:recompute_rare --compare recompute_rare:recompute_evidence
+           --compare recompute_dialogue:recompute_rare_dialogue
+           --compare recompute_retrieved_dialogue:recompute_rare_dialogue)
+  if [[ "$STUDY" == rare ]]; then COMPARE+=(--compare hybrid_64:recompute_rare); else COMPARE+=(--compare recompute_tail:recompute_rare); fi
 elif [[ "$STUDY" == retrieved ]]; then  # BM25's choice against recency at 64 tokens, and the oracle
   COMPARE=(--compare hybrid_64:recompute_retrieved --compare translated:recompute_retrieved
            --compare recompute_retrieved:recompute_evidence

@@ -269,6 +269,35 @@ class RidgeTranslator:
         log.info("translate_ms=%.2f (T=%d, %s)", self.last_translate_ms, T, self.name)
         return list_to_cache(mapped, self.target_model)
 
+    @torch.no_grad()
+    def content_predictions(self, src_cache, n_tokens: int | None = None):
+        """Yield `(lt, {"K": [T, tgt_width], "V": [T, tgt_width]})`: the map's prediction for every
+        target layer in CONTENT space (keys before the target's RoPE), fp32, the same arithmetic
+        `apply` does before it re-rotates. For selectors that score tokens by the translation
+        itself (kvroute.translate.rare); `apply` is left untouched so translation stays exact."""
+        if self.src_codec is None:
+            raise RuntimeError("translator is not bound to live models; call .bind(pair) first")
+        src_kv = []
+        for li in range(cache_num_layers(src_cache)):
+            k, v = cache_layer(src_cache, li)
+            if n_tokens is not None:
+                k, v = k[:, :, :n_tokens], v[:, :, :n_tokens]
+            src_kv.append((k, v))
+        dev = src_kv[0][0].device
+        positions = torch.arange(src_kv[0][0].shape[2], device=dev)
+        wdt = self.W["K"][0].dtype
+        needed = sorted({int(x) for x in self.selected.flatten()})
+        kc = {li: _flat(self.src_codec.strip(src_kv[li][0].float(), positions)).to(wdt) for li in needed}
+        vc = {li: _flat(src_kv[li][1].float()).to(wdt) for li in needed}
+        for lt in range(self.tgt_spec.n_layers):
+            layers = [int(x) for x in self.selected[lt]]
+            out = {}
+            for kind, feats in (("K", kc), ("V", vc)):
+                x = torch.cat([feats[li] for li in layers], dim=-1)
+                w, b = (t.to(dev) for t in (self.W[kind][lt], self.b[kind][lt]))
+                out[kind] = (x @ w + b).float().reshape(x.shape[0], -1)
+            yield lt, out
+
     def apply_timed(self, src_cache, **kw):
         """`(cache, translate_ms)` for callers that want the timing inline."""
         cache = self.apply(src_cache, **kw)

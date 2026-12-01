@@ -161,6 +161,11 @@ same number of tokens on a given turn, so they compare at an equal budget:
 A turn with no annotated evidence (QuAC's CANNOTANSWER, a CoQA answer with no rationale) skips all
 three with a [skip] line.
 
+Two more selectors share `selector_budget` (added 2026-12-01): `rare`, RaReCache's rank-disagreement
+score over the translation (kvroute.translate.rare), and `tail`, the last positions of the history at
+the same budget, i.e. recency, so all three compare at an equal count of recomputed tokens even when
+the budget is a fraction of the history rather than a fixed N.
+
 `retrieved` (added 2026-12-01) is the deployable counterpart: `retrieval_tokens` document tokens
 chosen with no annotation, by BM25 between the document's sentences / table rows and this question,
 the previous question and the previous assistant message as the history holds it
@@ -232,11 +237,17 @@ class LabelRunner:
         timing_warmup: int = 0,
         timing_repeats: int = 1,
         retrieval_tokens: int = 64,
+        selector_fraction: float | None = None,
+        rare_basis=None,
     ):
         self.pair = pair
-        # `recompute_retrieved`: how many document tokens BM25 chooses for the target to recompute
-        # (the config's `retrieval.tokens`; 64 compares token for token with hybrid_64).
+        # The budget of the token SELECTORS, `recompute_retrieved` (BM25) and `recompute_rare`
+        # (RaReCache): `retrieval_tokens` positions (64 compares token for token with hybrid_64), or,
+        # with `selector_fraction`, that share of the translatable history (RaReCache reports 20-50%).
         self.retrieval_tokens = int(retrieval_tokens)
+        self.selector_fraction = selector_fraction
+        # RaReCache's per-layer mean and subspace (kvroute.translate.rare.RareBasis), for recompute_rare.
+        self.rare_basis = rare_basis
         # The config's `timing:` block. Each handoff is run `warmup + repeats` times and the
         # MEDIAN of the last `repeats` is recorded: one unwarmed reading of a 20-90 ms operation
         # is mostly allocator and first-call noise. Only the handoff is repeated -- the decode,
@@ -391,6 +402,29 @@ class LabelRunner:
             taken |= set(range(s0, s0 + size))
         return _runs(sorted(i for a, b in out for i in range(a, b)))
 
+    def selector_budget(self, history_tokens: int, floor: int) -> int:
+        """How many positions a token selector may hand back (see `retrieval_tokens`)."""
+        if self.selector_fraction:
+            return max(1, math.ceil(self.selector_fraction * max(0, history_tokens - floor)))
+        return self.retrieval_tokens
+
+    def rare_spans(self, conv: Conversation, hist_ids: list[int], src_cache) -> list[tuple[int, int]]:
+        """[a, b) runs of the positions RaReCache's rank-disagreement score ranks highest
+        (kvroute.translate.rare), never the target's BOS or the resident shared prefix, which the
+        target already holds exactly. The score reads only the translation, never the target."""
+        from kvroute.translate.rare import scores, select
+
+        if self.rare_basis is None or self.tr is None or src_cache is None:
+            raise RuntimeError(
+                f"{conv.conv_id}: recompute_rare needs a translator, a source cache and rare.basis"
+            )
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        H = len(hist_ids)
+        chosen = select(scores(self.tr, self.rare_basis, src_cache, H), self.selector_budget(H, floor), floor)
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id}: nothing to recompute after the resident prefix")
+        return _runs(chosen)
+
     def retrieved_spans(
         self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int
     ) -> list[tuple[int, int]]:
@@ -409,12 +443,13 @@ class LabelRunner:
         lo = len(self.shared_prefix_ids(conv)) or 1
         doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
         doc_a = max(doc_a, lo)
+        budget = self.selector_budget(len(hist_ids), lo)
         chosen: set[int] = set()
         for c0, c1 in rank(conv, turn_idx, prev=1, last_answer=last):
             a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
             new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
-            chosen.update(new[: self.retrieval_tokens - len(chosen)])
-            if len(chosen) >= self.retrieval_tokens:
+            chosen.update(new[: budget - len(chosen)])
+            if len(chosen) >= budget:
                 break
         if not chosen:
             raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to retrieve")
@@ -427,6 +462,7 @@ class LabelRunner:
         history: list[dict],
         name: str,
         turn_idx: int | None = None,
+        src_cache=None,
     ) -> list[tuple[int, int]]:
         """Every [a, b) that `recompute_<name>` hands back to the target, sorted and disjoint.
 
@@ -451,11 +487,19 @@ class LabelRunner:
         if key in memo:
             return memo[key]
         if "_" in name:
-            parts = [self.segment_spans(conv, hist_ids, history, p, turn_idx) for p in name.split("_")]
+            parts = [
+                self.segment_spans(conv, hist_ids, history, p, turn_idx, src_cache) for p in name.split("_")
+            ]
             spans = _runs(sorted({i for ps in parts for a, b in ps for i in range(a, b)}))
             memo[key] = spans
             return spans
-        if name == "retrieved":
+        if name == "rare":
+            spans = self.rare_spans(conv, hist_ids, src_cache)
+        elif name == "tail":  # recency at the selectors' budget: hybrid_N with N = selector_budget
+            floor = len(self.shared_prefix_ids(conv)) or 1
+            n = self.selector_budget(len(hist_ids), floor)
+            spans = [(max(floor, len(hist_ids) - n), len(hist_ids))]
+        elif name == "retrieved":
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
             spans = self.retrieved_spans(conv, hist_ids, history, turn_idx)
@@ -792,7 +836,7 @@ class LabelRunner:
             # recompute_S: WHICH part to rebuild, where hybrid_N asks how much. Translate the whole
             # history and give the target back the spans of segment S to compute itself, in order;
             # everything else keeps the translated KV from the source's own pass.
-            spans = self.segment_spans(conv, hist_ids, history, m.group("seg"), turn_idx)
+            spans = self.segment_spans(conv, hist_ids, history, m.group("seg"), turn_idx, src_cache)
             cache, translate_ms, rebuild_ms = self.rebuild_spans(src_cache, conv, hist_ids, spans)
             logits, cache, prompt_ms = self._prefill(tgt, prompt_ids, cache=cache, past_len=H)
             return (
@@ -1407,6 +1451,19 @@ def main(argv=None) -> int:
         tr = RidgeTranslator.load(tr_path, device=pair.device, offload=args.translator_offload).bind(pair)
         log.info("[run] %s", tr.summary())
 
+    rare_basis = None
+    if any("rare" in c.split("_") for c in conditions):
+        from kvroute.translate.rare import RareBasis
+
+        basis_dir = cfg.get_path("rare.basis")
+        if not basis_dir or not Path(basis_dir).exists():
+            raise SystemExit(
+                f"recompute_rare needs RaReCache's basis at rare.basis ({basis_dir!r}); fit it with "
+                f"python -m kvroute.translate.rare --config {cfg.name}"
+            )
+        rare_basis = RareBasis.load(basis_dir, device=pair.device)
+        log.info("[run] RaReCache basis r=%d from %s", rare_basis.r, basis_dir)
+
     runner = LabelRunner(
         pair,
         tr,
@@ -1421,7 +1478,9 @@ def main(argv=None) -> int:
         shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)),
         timing_warmup=warmup,
         timing_repeats=repeats,
-        retrieval_tokens=int(cfg.get_path("retrieval.tokens", 64)),
+        retrieval_tokens=int(cfg.get_path("selector.tokens", cfg.get_path("retrieval.tokens", 64))),
+        selector_fraction=cfg.get_path("selector.fraction"),
+        rare_basis=rare_basis,
     )
 
     n_conv = n_rec = 0

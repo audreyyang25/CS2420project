@@ -19,7 +19,7 @@
 # A failed study does not stop the other one or the report.
 #
 # Knobs (environment):
-#   STUDY      recompute (Ben's 2026-11-30 study) or evidence   default recompute
+#   STUDY      recompute (Ben's 2026-11-30 study), evidence, or retrieved (BM25)   default recompute
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -37,8 +37,8 @@ mkdir -p logs
 exec > >(tee -a logs/runpod_rebuild.log) 2>&1
 
 STUDY="${STUDY:-recompute}"
-[[ "$STUDY" == recompute || "$STUDY" == evidence ]] || { echo "[rb] STUDY must be recompute or evidence"; exit 1; }
-REPORT=$([[ "$STUDY" == recompute ]] && echo rebuild || echo evidence)
+case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved) REPORT=$STUDY ;;
+  *) echo "[rb] STUDY must be recompute, evidence or retrieved"; exit 1 ;; esac
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -157,6 +157,10 @@ if [[ "$STUDY" == evidence ]]; then  # equal-budget rivals of the annotated evid
   COMPARE=(--compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence
            --compare recompute_dialogue:recompute_evidence_dialogue
            --compare recompute_decoy_dialogue:recompute_evidence_dialogue)
+elif [[ "$STUDY" == retrieved ]]; then  # BM25's choice against recency at 64 tokens, and the oracle
+  COMPARE=(--compare hybrid_64:recompute_retrieved --compare translated:recompute_retrieved
+           --compare recompute_retrieved:recompute_evidence
+           --compare recompute_dialogue:recompute_retrieved_dialogue)
 else  # as RESULTS.md's 2026-11-30 rebuild report
   COMPARE=(--compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special
            --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers

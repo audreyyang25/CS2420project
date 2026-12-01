@@ -159,7 +159,15 @@ same number of tokens on a given turn, so they compare at an equal budget:
               whether recomputing ANY such spans helps as much;
   `recent`    the same number of tokens at the end of the history: what recency would buy.
 A turn with no annotated evidence (QuAC's CANNOTANSWER, a CoQA answer with no rationale) skips all
-three with a [skip] line."""
+three with a [skip] line.
+
+`retrieved` (added 2026-12-01) is the deployable counterpart: `retrieval_tokens` document tokens
+chosen with no annotation, by BM25 between the document's sentences / table rows and this question,
+the previous question and the previous assistant message as the history holds it
+(`kvroute.predict.evidence`). Units are taken best first and the last one is cut to land exactly on
+the budget, so `recompute_retrieved` and `hybrid_<retrieval_tokens>` rebuild the same number of
+tokens: BM25's choice against recency's. Ranking is CPU text work, done once per turn outside the
+timed repeats (as all span finding is), so TTFT leaves out its ~1 ms."""
 
 
 def _lcp(ids: list[int], ref: list[int]) -> int:
@@ -223,8 +231,12 @@ class LabelRunner:
         shared_prefix_resident: bool = False,
         timing_warmup: int = 0,
         timing_repeats: int = 1,
+        retrieval_tokens: int = 64,
     ):
         self.pair = pair
+        # `recompute_retrieved`: how many document tokens BM25 chooses for the target to recompute
+        # (the config's `retrieval.tokens`; 64 compares token for token with hybrid_64).
+        self.retrieval_tokens = int(retrieval_tokens)
         # The config's `timing:` block. Each handoff is run `warmup + repeats` times and the
         # MEDIAN of the last `repeats` is recorded: one unwarmed reading of a 20-90 ms operation
         # is mostly allocator and first-call noise. Only the handoff is repeated -- the decode,
@@ -379,6 +391,35 @@ class LabelRunner:
             taken |= set(range(s0, s0 + size))
         return _runs(sorted(i for a, b in out for i in range(a, b)))
 
+    def retrieved_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs of the `retrieval_tokens` document positions BM25 ranks highest for this
+        turn (see EVIDENCE_SEGMENTS). No annotation is read."""
+        from kvroute.predict.evidence import rank
+
+        last = next(
+            (
+                m.get("content")
+                for m in reversed(history)
+                if isinstance(m, dict) and m.get("role") == "assistant"
+            ),
+            None,
+        )
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
+        doc_a = max(doc_a, lo)
+        chosen: set[int] = set()
+        for c0, c1 in rank(conv, turn_idx, prev=1, last_answer=last):
+            a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
+            new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
+            chosen.update(new[: self.retrieval_tokens - len(chosen)])
+            if len(chosen) >= self.retrieval_tokens:
+                break
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to retrieve")
+        return _runs(sorted(chosen))
+
     def segment_spans(
         self,
         conv: Conversation,
@@ -414,7 +455,11 @@ class LabelRunner:
             spans = _runs(sorted({i for ps in parts for a, b in ps for i in range(a, b)}))
             memo[key] = spans
             return spans
-        if name in EVIDENCE_SEGMENTS:
+        if name == "retrieved":
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.retrieved_spans(conv, hist_ids, history, turn_idx)
+        elif name in EVIDENCE_SEGMENTS:
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
             spans = self.evidence_spans(conv, hist_ids, turn_idx, name)
@@ -1376,6 +1421,7 @@ def main(argv=None) -> int:
         shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)),
         timing_warmup=warmup,
         timing_repeats=repeats,
+        retrieval_tokens=int(cfg.get_path("retrieval.tokens", 64)),
     )
 
     n_conv = n_rec = 0

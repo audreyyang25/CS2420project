@@ -1685,3 +1685,35 @@ def test_run_turn_records_evidence_and_skips_a_turn_without_any(runner_and_conv)
     runner._span_memo.clear()
     recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
     assert {r.condition for r in recs} == {"cold"}
+
+
+# ------------------------------------- recompute_retrieved: BM25's choice of document tokens
+
+
+@needs_torch
+def test_retrieved_spans_fill_the_budget_from_bm25s_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import rank
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    spans = runner.segment_spans(conv, hist_ids, history, "retrieved", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    assert len(covered) == 3 and all(doc_a <= i < doc_b for i in covered)
+    c0, c1 = rank(conv, 1, last_answer="revenue")[0]  # the history's previous answer is "revenue"
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert all(i in top for i in covered), "a 3-token budget is filled from the best-ranked unit"
+
+
+@needs_torch
+def test_run_turn_records_retrieved_at_hybrids_budget(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, prompt_ids, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 4
+    conds = ["cold", "recompute_retrieved", "hybrid_4"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert by["recompute_retrieved"].prefill_tokens == by["hybrid_4"].prefill_tokens == 4 + len(prompt_ids)

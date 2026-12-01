@@ -87,7 +87,7 @@ Each one scores every unit of a turn. `take()` then fills the character budget a
 | **A_mass** | `attn` averaged over layers and heads | none (zero-shot) |
 | **A_density** | A_mass ÷ unit tokens | none |
 | **B** | logistic regression over log(`attn` + ε), all 672 values, standardised | train annotations |
-| **C** | logistic regression over `h_q ⊙ h_unit` and their cosine, at layers 14 and 21 | train annotations |
+| **C** | logistic regression over `PCA(h_q) ⊙ PCA(h_unit)` (128 dimensions per layer, PCA fitted on train) and their raw cosine, at layers 14 and 21 | train annotations |
 | **trees + 3B** | Audrey's `HistGradientBoostingClassifier` on her `FEATURES` + A_density, B and C | train annotations |
 
 - **Labels** are hers: a unit is positive when it overlaps the turn's annotated evidence
@@ -139,8 +139,11 @@ python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe --out resu
   holds gold, as in Audrey's numbers, so the two compare fairly, but both are optimistic. The GPU
   test settles it.
 - **QuAC** is an upper bound for every ranker.
-- **Disk.** About 1–2 GB of features, plus 6.4 GB for the 3B; the Mac has about 23 GB free.
-  Clear the old transfer archives first.
+- **Disk.** About 4.5 GB of features (≈0.8 MB per conversation, ~5,600 conversations), plus
+  6.4 GB for the 3B and ~1 GB for a venv; the Mac has about 24 GB free. Clear the old transfer
+  archives first.
+- **Environment.** The Mac's miniconda has transformers 4.41, which cannot load Llama 3.1/3.2's
+  RoPE scaling. The run uses a separate venv pinned to `pod-constraints.txt` (transformers 5.22.2).
 - **Runtime on MPS is unmeasured.** About 3,500 dev and 1,200 train conversations. A 20-conversation
   timing on each benchmark comes first; if the projection exceeds about 4 hours, lower
   `train_limit` or subsample dev, and say so in the report.

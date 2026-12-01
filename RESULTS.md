@@ -469,6 +469,70 @@ A translated cache costs some quality. The target can buy it back by recomputing
 - **The longest tails describe longer conversations only.** `hybrid_512` and `hybrid_1024` skip turns whose history is shorter than N (hollow in the figure).
 - **The records are not in the repo.** They are on Ben's laptop (`kvroute/data/rebuild_runpod_2026-11-30/`). The report, with intervals and the comparisons above, is `results/rebuild_2026-11-30.{csv,json}`.
 
+## Recomputing what the annotators marked: evidence vs. recency vs. random (2026-12-01)
+
+Ben's rebuild study (above) asked how much of a translated cache to recompute, and which segment. This asks whether the specific tokens matter: recompute the document spans that human annotators marked as supporting this turn's answer, and compare that with recomputing exactly as many tokens chosen by recency, or at random.
+
+**Setup.**
+- **The pair, sample and run:** the same as the rebuild study.
+  - 3B → 8B with `primary_ridge_k8`, `src` rollout, resident shared prefix.
+  - Dev split: 60 ConvFinQA conversations (163 turns), 30 CoQA (387) and 30 QuAC (196), the same conversations as the rebuild study.
+  - One dedicated A40, commit `f274f34`, clean tree. Timings are the median of 5 repeats after 2 warmups.
+  - The anchors (`translated`, `hybrid_64`, `hybrid_128`, `recompute_dialogue`) reproduce the rebuild study's numbers exactly, so the two studies' tables can be read side by side.
+- **The evidence comes from each dataset's own human annotations** (`conv.meta["evidence"]`, branch `evidence-recompute`):
+  - CoQA: the annotator's rationale span.
+  - QuAC: the first annotator's gold span, which is the answer itself. Turns answered `CANNOTANSWER` have no evidence and are skipped.
+  - ConvFinQA: FinQA's `gold_inds` sentences and table rows, for the source question each turn decomposes. This is per question, not per turn: every turn of one chain shares them.
+- **Three conditions, each recomputing the same number of tokens on every turn:**
+  - `recompute_evidence`: the annotated spans.
+  - `recompute_decoy`: as many spans of the same lengths, at random places elsewhere in the document (seeded, never on the evidence).
+  - `recompute_recent`: the same number of tokens at the end of the history.
+- **Unions:** `recompute_evidence_dialogue` and `recompute_decoy_dialogue` add every earlier turn, the rebuild study's best single part.
+- **Budget:** the evidence is small, a mean of 5.2%, 2.0% and 2.4% of the history (ConvFinQA, CoQA, QuAC).
+- **Turns compared:** the CoQA and QuAC rows for the evidence conditions cover the turns that have evidence (378 of 387 and 162 of 196). Every comparison below is paired on the turns both conditions ran.
+
+**Loss against `cold`, in points** (95% CI, resampling conversations; negative = better than `cold`):
+
+| | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| translated (recompute nothing) | 12.3 [4.9, 19.4] | 5.6 [1.8, 9.5] | 5.6 [2.0, 8.8] |
+| decoy (random, same size) | 13.5 [6.2, 20.6] | 7.0 [3.5, 10.7] | 8.5 [5.0, 12.1] |
+| recent (last tokens, same size) | 3.1 [−1.8, 7.8] | 5.0 [1.9, 8.5] | 8.1 [4.1, 12.1] |
+| **evidence** | 3.1 [−4.6, 10.1] | **−1.4** [−4.7, 2.1] | **−4.5** [−8.6, −0.1] |
+| `hybrid_128`, for scale (14 / 24 / 14% of the history) | 0.6 [−3.6, 5.3] | 3.0 [0.9, 5.3] | 5.2 [1.5, 8.9] |
+| dialogue | 3.1 [−0.7, 7.7] | 1.2 [−1.0, 3.4] | 4.2 [−0.0, 8.6] |
+| decoy + dialogue | 3.7 [0.0, 8.2] | 2.2 [0.1, 4.2] | 3.1 [−0.7, 7.1] |
+| **evidence + dialogue** | **0.0** [−3.0, 2.9] | −1.2 [−3.2, 0.7] | **−6.6** [−11.1, −2.4] |
+
+**Paired gains of the evidence**, in points [95% CI] (positive = evidence better), with the KL change (negative = closer to `cold`):
+
+| | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| evidence vs decoy | **+10.4** [4.8, 16.2]; KL −0.073 | **+8.3** [5.5, 11.8]; KL −0.061 | **+13.0** [8.3, 17.4]; KL +0.002 |
+| evidence vs recent | 0.0 [−6.8, 7.5]; KL **+0.227** | **+6.4** [2.9, 10.5]; KL −0.010 | **+12.6** [8.4, 16.7]; KL +0.011 |
+| evidence + dialogue vs dialogue | +3.1 [−1.2, 8.2]; KL −0.057 | **+3.2** [1.2, 5.4]; KL −0.026 | **+11.1** [7.2, 14.9]; KL −0.002 |
+| evidence + dialogue vs decoy + dialogue | +3.7 [−0.6, 9.0]; KL −0.057 | **+3.4** [1.3, 5.6]; KL −0.027 | **+9.7** [6.1, 13.6]; KL +0.001 |
+
+**What it shows.**
+- **The tokens matter, not just how many.** Random spans of the same size recover nothing: decoy is no better than translating everything, on all three benchmarks. So the rebuild study's gains are not "any recompute helps".
+- **On CoQA and QuAC, the annotated evidence beats recency at the same budget** by 6.4 and 12.6 points. On CoQA it recovers everything translation lost with 2.0% of the history, where `hybrid_128` rebuilds 24% and still loses 3.0.
+- **On ConvFinQA, recency ties with the evidence on score and is closer to `cold`** (KL 0.151 vs 0.378). That fits its coarse, per-question evidence. The two together match `cold` (loss 0.0 [−3.0, 2.9]) with the lowest KL of any condition (0.076), at 12% of the history rebuilt.
+
+**Caveat: on QuAC, the evidence beats `cold` itself.** The loss is −4.5 [−8.6, −0.1], and −6.6 [−11.1, −2.4] with the dialogue.
+- **A repair cannot do that.** Recomputing part of a cache can at best match the fully exact one.
+- **The leading hypothesis, not tested:** exact KV stands out against translated KV, so the recomputed span acts as a pointer to the answer's location. On QuAC the evidence *is* the gold answer span, which is why the effect is largest there. CoQA's rationale also contains the answer, and it shows the same sign without significance.
+- **So read `recompute_evidence` as an upper bound,** and read its margin over `recent` on CoQA and QuAC as possibly inflated by this pointer.
+- **The test:** recompute the evidence on top of an otherwise cold cache, against `cold`. Any gain left there is the pointer, not repair.
+- **For a deployed system, the pointer is not illegitimate.** A predictor that finds the span from the question would earn it honestly. But it must be reported as such, not as translation repair.
+
+**Caveats.**
+- **The evidence comes from annotations, so it is not available before answering.** A deployment needs a predictor of it from the question; that is the next step.
+- **ConvFinQA's evidence is per source question,** shared by every turn of a chain.
+- **QuAC's evidence is its answer.**
+- **TTFT is an upper bound for the evidence conditions:** 0.8–1.5× `cold`, because each scattered span is its own forward pass, as for `recompute_special`. Compare by the share rebuilt.
+- **Dev split only, 30–60 conversations per benchmark.** Nothing was tuned on these turns.
+- **The records are not in the repo.** They are on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`, with the logs). The report is `results/evidence_2026-12-01.{csv,json}`.
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -490,3 +554,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | ConvFinQA own-history gap | Ran from branch `convfinqa-pilot` (`bash runpod_pilot.sh` there). On `main`: `python -m kvroute.labels.run --config labels_primary_down_convfinqa --rollout src --split train --limit 60 --conditions cold,nohist`, then `python -m kvroute.labels.gap 'kvroute/data/records/labels_primary_down_convfinqa.src*.jsonl' --out kvroute/data/gap/convfinqa_down` (the report runs on a laptop) |
 | ConvFinQA gold-history gap, rescored | `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa --rescore` (laptop; needs the probe's `gap_dev_*.jsonl` and the staged ConvFinQA data; writes `rescored/` beside them) |
 | KV rebuild study | On a 48 GB pod: `bash runpod_rebuild.sh` (steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/rebuild_runpod_2026-11-30/recompute`: `python -m kvroute.labels.rebuild "$R/labels_recompute_*.src.jsonl" --out results/rebuild_2026-11-30 --compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers --compare recompute_system:recompute_dialogue --compare translated:recompute_pretext`, and `python -m kvroute.figures.f5_rebuild "$R/labels_recompute_*.src.jsonl" --out plots/f5_rebuild` (needs matplotlib) |
+| Evidence study | On a 48 GB pod: `STUDY=evidence bash runpod_rebuild.sh` (branch `evidence-recompute`; steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/evidence_runpod_2026-12-01/recompute`: `python -m kvroute.labels.rebuild "$R/labels_evidence_*.src.jsonl" --out results/evidence_2026-12-01 --compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence --compare recompute_dialogue:recompute_evidence_dialogue --compare recompute_decoy_dialogue:recompute_evidence_dialogue` |

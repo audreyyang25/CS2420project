@@ -55,17 +55,20 @@ anything under `kvroute/`.
   `MAX_HOURS` (8) as a backstop. It took 1.5 h for ConvFinQA (60 conversations) and 4.7 h for
   CoQA/QuAC (30 each) on an A40. The records are on Ben's laptop
   (`kvroute/data/rebuild_runpod_2026-11-30/`); the report with intervals is `results/rebuild_2026-11-30.*`.
-- **Built 2026-11-30, not yet run on a GPU: does the part the human annotations point at beat
-  recency?** `recompute_evidence` recomputes the document spans each benchmark annotates as
+- **Done 2026-12-01 (A40, dev, 3B → 8B; RESULTS.md): does the part the human annotations point at
+  beat recency?** `recompute_evidence` recomputes the document spans each benchmark annotates as
   supporting this turn's answer (CoQA's rationale, QuAC's gold span, ConvFinQA's `gold_inds`
   sentences and table rows, per source question via `qa_split`; adapters put them in
   `conv.meta["evidence"]`). `recompute_decoy` (same span lengths, random elsewhere in the document,
-  seeded) and `recompute_recent` (same token count at the end) rebuild exactly as many tokens, so
-  the three compare at an equal budget; `recompute_A_B` is the union of parts (`evidence_dialogue`).
-  Evidence is small: a median of 40 / 16 / 24 tokens (ConvFinQA / CoQA / QuAC, 3–4% of the history).
-  On its own it is an upper bound: deploying it needs a predictor of the evidence from the question,
-  the next step if it beats `recent` and `decoy`. Configs `labels_evidence_{convfinqa,convqa}` (dev,
-  Ben's conversations); `STUDY=evidence bash runpod_rebuild.sh` on a 48 GB pod.
+  seeded) and `recompute_recent` (same token count at the end) rebuild exactly as many tokens;
+  `recompute_A_B` is the union of parts (`evidence_dialogue`). Results: the evidence beats decoy by
+  8–13 points on all three and recent by 6.4 (CoQA) and 12.6 (QuAC); on ConvFinQA it ties recent
+  (whose KL is lower), and evidence + dialogue matches cold at 12% rebuilt. **On QuAC the evidence
+  beats cold itself** (−4.5 [−8.6, −0.1]): likely the exact KV acting as a pointer to the answer span,
+  not repair; untested (recompute it on an otherwise cold cache). It is an upper bound until a
+  predictor finds the evidence from the question, the next step. Configs `labels_evidence_*`;
+  `STUDY=evidence bash runpod_rebuild.sh` (~4.3 h on an A40); report `results/evidence_2026-12-01.*`;
+  records on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`).
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

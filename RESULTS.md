@@ -572,7 +572,57 @@ The evidence study's annotated spans are an upper bound, because annotations do 
 - **QuAC is hard for lexical retrieval:** its questions are vague ("what happened next?"). There, "the sentence after the previous answer" found more (top-1 0.24, in an exploratory check on 300 conversations) than BM25.
 - **What a miss costs:** the pointer check found a wrong span costs about what translating does. So partial coverage should still be worth having.
 
-**Next: the GPU test.** `recompute_retrieved` recomputes the 64 document tokens BM25 ranks highest, the same number of tokens as `hybrid_64`. Configs `labels_retrieved_*`, run with `STUDY=retrieved bash runpod_rebuild.sh`. Not yet run.
+**The GPU test** (`recompute_retrieved`, 64 tokens against `hybrid_64`) is the next section.
+
+## BM25 against recency on the GPU: `recompute_retrieved` (2026-12-01)
+
+The test the offline numbers set up: rebuild the 64 document tokens BM25 ranks highest (`recompute_retrieved`), the same budget as `hybrid_64`, which rebuilds the last 64 tokens of the history.
+
+**Setup.** The same pair, conversations and protocol as the evidence study: 3B → 8B, `primary_ridge_k8`, `src` rollout, resident shared prefix, dev split (60 ConvFinQA conversations / 163 turns, 30 CoQA / 387, 30 QuAC / 196), one dedicated A40, commit `b89bcc5`, clean tree, median of 5 timed repeats after 2 warmups. The anchors and `recompute_evidence` reproduce the evidence study's numbers exactly. `recompute_retrieved_dialogue` adds every earlier turn to BM25's tokens.
+
+**Loss against `cold`, in points** (95% CI, resampling conversations; negative = better than `cold`):
+
+| | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| translated | 12.3 [4.9, 19.4] | 5.6 [1.8, 9.5] | 5.6 [2.0, 8.8] |
+| **hybrid_64** (recency, 64 tokens) | **2.5** [−2.0, 7.1] | **2.6** [0.1, 5.2] | 4.7 [1.2, 7.8] |
+| **recompute_retrieved** (BM25, 64 tokens) | 7.4 [0.0, 14.9] | 3.3 [0.5, 6.1] | **3.1** [−0.9, 6.7] |
+| recompute_evidence (annotations; the ceiling) | 3.1 [−4.6, 10.1] | −1.4 [−4.7, 2.1] | −4.5 [−8.6, −0.1] |
+| recompute_dialogue | 3.1 [−0.7, 7.7] | 1.2 [−1.0, 3.4] | 4.2 [−0.0, 8.6] |
+| retrieved + dialogue | 3.7 [0.0, 7.4] | 3.2 [1.2, 5.2] | 2.7 [−1.1, 6.6] |
+
+KL to `cold`: `hybrid_64` 0.133 / 0.150 / 0.100; `recompute_retrieved` 0.446 / 0.182 / 0.137 (ConvFinQA / CoQA / QuAC).
+
+**Paired by turn**, in points [95% CI] (positive = the second better), with the KL change (negative = the second closer to `cold`):
+
+| | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| BM25 vs recency (`hybrid_64` → `recompute_retrieved`) | −4.9 [−13.3, 3.6]; KL **+0.314** | −0.7 [−3.0, 1.6]; KL **+0.032** | +1.6 [−1.9, 5.0]; KL **+0.037** |
+| BM25 vs translating everything | +4.9 [0.0, 10.1]; KL 0.000 | +2.3 [−0.6, 5.6]; KL −0.070 | +2.6 [−0.6, 5.7]; KL −0.008 |
+| evidence vs BM25 | **+4.3** [0.0, 8.9] | **+5.5** [3.5, 7.9] | **+8.2** [4.2, 11.8] |
+| retrieved + dialogue vs dialogue | −0.6 [−4.5, 3.6] | −2.0 [−4.3, 0.1] | +1.5 [−1.5, 4.6] |
+
+**What it shows.**
+- **At equal cost, BM25 does not beat recency.** No score difference is significant, and BM25's KL is significantly worse on all three benchmarks. Recency stays the default.
+- **On ConvFinQA, BM25's tokens barely move the distribution:** its KL equals plain `translated`'s (0.446). The offline ranking had ConvFinQA as BM25's best benchmark (top-1 0.47) and QuAC its worst (0.16), and the GPU reverses it. A likely reason: the last 64 tokens include the previous answer and the chat template's special tokens, which the rebuild study found worth 6 points on their own on ConvFinQA; a few table rows are not.
+- **The ceiling is far above BM25.** The annotated evidence beats it by 4–8 points while rebuilding fewer tokens (2–5% of the history against 7–12%). Choosing the right part is worth a lot; lexical retrieval does not find it.
+- **BM25 adds nothing to the dialogue.** `retrieved + dialogue` scores like `recompute_dialogue` alone.
+- **TTFT is an upper bound for BM25** (1.05–1.56× `cold`), as for every scattered span: each is its own forward pass. Recency reads 0.62–0.75×.
+
+**Is there anything for a per-turn router to learn?** `python -m kvroute.labels.headroom` (records only) compares the best single strategy per benchmark with an oracle that picks the best strategy on every turn. Score headroom, fixed minus oracle, in points [95% CI]:
+
+| the oracle chooses by | candidates | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|---|
+| KL | recency, BM25 | +2.5 [0.0, 5.2] | +0.9 [−0.8, 2.6] | +1.3 [−0.1, 3.2] |
+| KL | recency, BM25, dialogue | +1.8 [−1.3, 4.9] | +0.1 [−1.7, 1.6] | +0.9 [−0.7, 2.8] |
+| gold NLL (ΔNLL) | recency, BM25 | +3.1 [−1.9, 7.9] | **+3.9** [2.4, 5.3] | **+3.4** [1.1, 5.8] |
+
+- **Choosing by KL, there is nothing to learn.** Recency wins 66–79% of turns and the score headroom is not significant.
+- **Choosing by the gold answer's likelihood, there are 3–4 points** on CoQA and QuAC. That oracle reads the gold answer, so it is an upper bound: a router would have to predict, before answering, which strategy makes the right answer more likely, and KL is too weak a signal to get there.
+
+**Caveats.** Dev split only, 30–60 conversations per benchmark; BM25 is untuned (query and budget fixed from the offline study). Reports: `results/retrieved_2026-12-01.{csv,json}` and `results/headroom_retrieved_{kl,dnll}.txt`. The records are on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`, with the logs).
+
+**Next.** A learned evidence predictor (a cross-encoder or the target model's own attention to the question, rather than word overlap), and the RaReCache selector (`STUDY=rare`), which is query-blind, at the same budget.
 
 ## Reproduce
 
@@ -598,3 +648,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Evidence study | On a 48 GB pod: `STUDY=evidence bash runpod_rebuild.sh` (branch `evidence-recompute`; steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/evidence_runpod_2026-12-01/recompute`: `python -m kvroute.labels.rebuild "$R/labels_evidence_*.src.jsonl" --out results/evidence_2026-12-01 --compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence --compare recompute_dialogue:recompute_evidence_dialogue --compare recompute_decoy_dialogue:recompute_evidence_dialogue` |
 | Pointer check (evidence study) | On a laptop, no GPU: `python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --tokenizer meta-llama/Llama-3.1-8B-Instruct --out results/pointer_2026-12-01`, with `R` as for the evidence study. The run of record used the cached `NousResearch/Meta-Llama-3.1-8B-Instruct` tokenizer, whose template the script patches; it verifies every turn's spans against the pod's token counts |
 | Evidence retrieval, offline | On a laptop: `python -m kvroute.predict.evidence --split dev --mult 1 --out results/evidence_retrieval_dev_x1` (and `--mult 4`) |
+| BM25 vs recency on the GPU | On a 48 GB pod: `STUDY=retrieved bash runpod_rebuild.sh` (branch `evidence-recompute`). Then, on a laptop, with `R=kvroute/data/retrieved_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.rebuild "$R/labels_retrieved_*.src.jsonl" --out results/retrieved_2026-12-01 --compare hybrid_64:recompute_retrieved --compare recompute_retrieved:recompute_evidence`, and `python -m kvroute.labels.headroom "$R/labels_retrieved_*.src.jsonl" --candidates hybrid_64,recompute_retrieved --select-by kl` (and `--select-by dnll`) |

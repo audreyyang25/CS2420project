@@ -5,6 +5,11 @@ anything under `kvroute/`.
 
 ## Status (2026-11-23)
 
+- **Project focus from 2026-12-01: which part of a translated cache to rebuild, chosen from the
+  question.** The plan, the predictors to try and the final analysis (against RaReCache, and
+  against a cold rebuild on accuracy and time to first token) are in **TODO.md**. Read it before
+  starting new work on this branch.
+
 - **Running:** Katherine's Runpod H200 pass. Tonight: the 3B → 8B fit plus labels on 3 test
   conversations per benchmark, for the status slides. Next: 3B ↔ 8B on train, test and dev, then
   Part B; then the 8B ↔ 70B pairs. The commands are in *What to run next* below.

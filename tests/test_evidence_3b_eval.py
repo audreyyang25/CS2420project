@@ -110,10 +110,12 @@ def test_attention_and_hidden_state_rankers_find_the_planted_evidence(tmp_path):
     s = {x["ranker"]: x for x in summarise(rows)}
     assert s["b"]["top1"] > 0.9 and s["c"]["top1"] > 0.6
     assert s["a_mass"]["top1"] > s["bm25"]["top1"]
-    assert info["b_top_heads"][0][:2] == (21, 2), (
-        "the planted head (decoder layer 21, head 2) is the strongest"
+    assert info["b_top_heads"][0][:2] == (1, 2), (
+        "the planted head (attention layer 1, head 2) is the strongest"
     )
     assert len(info["b_bottom_heads"]) == 5
+    for layer, _head, _coef in info["b_top_heads"] + info["b_bottom_heads"]:
+        assert layer < NL, "every reported head is labelled by a decoder layer that exists in the fake data"
 
 
 def test_stacked_scores_on_train_are_out_of_fold():

@@ -55,7 +55,6 @@ class Turn:
     h_unit: np.ndarray  # [U, k, d], shared by a conversation's turns
     h_q: np.ndarray  # [k, d]
     tree_x: np.ndarray  # [U, len(FEATURES)]
-    layers: tuple = ()  # decoder layer (0-based) behind each attention layer index
 
     @property
     def conv_id(self) -> str:
@@ -122,7 +121,6 @@ def scan_dir(convs: dict, feat_dir: Path) -> Scan:
         uw = [words(conv.system[a:b]) for a, b in us]
         bm = BM25(uw)
         h_unit = z["h_unit"].astype(np.float32)
-        layers = tuple(int(v) for v in z["layers"]) if "layers" in z.files else ()
         ev_all = conv.meta.get("evidence") or []
         for t in range(1, conv.n_turns):
             ev = ev_all[t] if t < len(ev_all) else []
@@ -144,7 +142,6 @@ def scan_dir(convs: dict, feat_dir: Path) -> Scan:
                     tree_x=np.asarray(
                         turn_features(conv, t, _gold(conv, t - 1), us, bm, uw), dtype=np.float32
                     ),
-                    layers=layers,
                 )
             )
     return Scan(out, present, suspect, prov, n_files)
@@ -308,11 +305,10 @@ def score_benchmark(
 
     coef = b_model[-1].coef_[0]
     H = train[0].n_heads
-    lay = train[0].layers
 
     def head(j):  # (decoder layer, 0-based; head; coefficient)
         k = int(j // H)
-        return (int(lay[k]) if k < len(lay) else k, int(j % H), round(float(coef[j]), 3))
+        return (k, int(j % H), round(float(coef[j]), 3))
 
     info = {
         "b_C": b_C,

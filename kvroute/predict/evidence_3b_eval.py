@@ -147,6 +147,11 @@ def scan_dir(convs: dict, feat_dir: Path) -> Scan:
     return Scan(out, present, suspect, prov, n_files)
 
 
+def scored_subset(convs: dict, expected: set) -> dict:
+    """Only the expected sample is scored; files outside it stay on disk and are counted as extras."""
+    return {k: convs[k] for k in expected if k in convs}
+
+
 def load_turns(convs: dict, feat_dir: Path) -> list[Turn]:
     return scan_dir(convs, feat_dir).turns
 
@@ -452,6 +457,13 @@ def render(
         f"\ngate (trees_3b > trees at cov_x1 on {'/'.join(GATE_BENCHMARKS)}): "
         f"{g['verdict']} {g['per_benchmark']}"
     )
+    for b in sorted(comp or {}):
+        for sp, c in comp[b].items():
+            if c["n_extra"] > 0:
+                lines.append(
+                    f"  {b}/{sp}: {c['n_extra']} extra feature file(s) outside the expected sample "
+                    f"were excluded from scoring (counted only)"
+                )
     if g.get("incomplete_warning"):
         lines.append(
             f"WARNING: INCOMPLETE features for {g['incomplete_splits']}; the gate on its own reads "
@@ -508,7 +520,7 @@ def main(argv=None) -> int:
             limit = int(cfg["train_limit"]) if split == "train" else dev_limits.get(bench)
             expected = {c.conv_id for c in select_convs(bench, split, limit, seed)}
             d = root / split / bench
-            sc = scan_dir(convs, d)
+            sc = scan_dir(scored_subset(convs, expected), d)
             comp[bench][split] = completeness(expected, sc, read_skipped(d))
             counters.append(sc.provenance)
             suspects += [(f"{bench}/{split}/{c}", p, w) for c, p, w in sc.suspect]

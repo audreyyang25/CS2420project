@@ -237,3 +237,18 @@ def test_trees_full_is_scored_beside_trees_and_gain_over_it_is_reported(tmp_path
     assert "trees_full" in s and "gain_vs_full_coverage_x1_lo" in s["trees_3b"]
     rows, _ = score_benchmark("coqa", tr, dv, seed=0, pca_dim=8)
     assert "trees_full" not in {x["ranker"] for x in summarise(rows)}
+
+
+def test_only_the_expected_sample_is_scored_and_extras_are_counted_not_scored(tmp_path):
+    from kvroute.predict.evidence_3b_eval import completeness, read_skipped, scan_dir, scored_subset
+
+    convs = {f"c{i}": _conv(i) for i in range(3)}
+    for i in (0, 1, 2):  # c2 is a leftover pilot file: on disk, outside the expected sample
+        _write(convs[f"c{i}"], tmp_path / f"c{i}.npz")
+    expected = {"c0", "c1"}
+    subset = scored_subset(convs, expected)
+    assert set(subset) == expected
+    sc = scan_dir(subset, tmp_path)
+    assert {t.conv_id for t in sc.turns} == expected, "the extra conversation must not be scored"
+    c = completeness(expected, sc, read_skipped(tmp_path))
+    assert c["n_extra"] == 1 and c["n_missing"] == 0 and c["complete"]

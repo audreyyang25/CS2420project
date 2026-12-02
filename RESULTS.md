@@ -748,7 +748,49 @@ The trees above rank a document's units from BM25 scores and positions. At switc
 - **Serving cost is not measured.** It is one 3B prefill of the question's tokens on the 3B's exact cache, plus a logistic regression, and must be timed on the GPU and added to time to first token.
 - **The features are not in the repo** (`kvroute/data/evidence_3b/`, about 3.4 GB, on Katherine's laptop). The extraction is deterministic up to GPU arithmetic, and re-running it takes 21 minutes on an A40.
 
-**Next.** Put #4 inside the trees on the GPU as a `recompute_*` condition, beside recency, the trees, RaReCache and BM25, at 5%, 10% and 20% of the history, with a split variant (the last 64 tokens plus the 3B's top units), and with the 3B's question prefill timed into time to first token.
+**Next.** Put #4 inside the trees on the GPU as a `recompute_*` condition, beside recency, the trees, RaReCache and BM25, at 5%, 10% and 20% of the history, with a split variant (the last 64 tokens plus the 3B's top units), and with the 3B's question prefill timed into time to first token. (Done at 5% and 20%: next section.)
+
+## The 3B's attention as a selector on the GPU: `recompute_attn` at 5% and 20% (2026-12-02)
+
+`recompute_attn` runs the ranker of the previous section live: at switch time the 3B recomputes the question's attention rows from its own exact cache (`attn_rows`), the learned heads plus the trees (`predict/attn_ranker.py`, fitted on the pod from the 400-conversation train sample) rank the history's units, and the target rebuilds the top units in one pass (`rebuild.single_pass: true`) on top of the translated cache. Beside it, at the same budget: `recompute_tail` (recency) and `recompute_predicted` (the trees). At 5% also `recompute_evidence` (the annotated spans, as a ceiling). Studies `attn05` and `attn20`: A40, dev, 3B → 8B, src rollout, 60 ConvFinQA, 30 CoQA and 30 QuAC conversations (the same as rare20), commit `7aad0d5`, clean tree, the chat template's date pinned. **Every selector's own compute is inside TTFT** (`timing.include_selector: true`, `features.selector_ms`). Timings are the median of 5 after 2 warmup. Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations]. 0 skips, except `recompute_evidence` on the 9 CoQA and 34 QuAC turns that have no annotation.
+
+| condition | rebuilt (%) | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) | TTFT / cold (CFQ / CoQA / QuAC) |
+|---|---|---|---|---|---|---|
+| translated | 0 | 12.3 [4.9, 19.4] | 5.6 [1.8, 9.5] | 5.6 [2.0, 8.8] | 0.45 / 0.25 / 0.14 | 0.60 / 0.72 / 0.61 |
+| **5%** recency (`tail`) | 4.5 | 3.7 [0.0, 7.6] | 3.7 [0.5, 7.0] | 5.5 [2.0, 8.6] | **0.15** / **0.18** / **0.11** | 0.64 / 0.77 / 0.65 |
+| 5% trees (`predicted`) | 4.5 | 4.3 [−2.6, 10.4] | 4.0 [0.1, 7.9] | 4.0 [0.1, 7.8] | 0.40 / 0.23 / 0.13 | 0.68 / 0.82 / 0.68 |
+| 5% 3B attention (`attn`) | 4.5 | **3.1** [−3.7, 9.0] | **2.2** [−1.3, 5.8] | **2.9** [−0.8, 6.9] | 0.39 / 0.22 / 0.12 | 0.88 / 1.12 / 0.89 |
+| 5% annotated evidence | 5 / 2 / 2 | 2.5 [−5.2, 9.6] | −1.5 [−4.9, 2.0] | −4.4 [−8.6, 0.0] | 0.38 / 0.19 / 0.12 | 0.64 / 0.75 / 0.64 |
+| **20%** recency (`tail`) | 18 | **1.2** [−3.1, 5.4] | 3.6 [1.4, 6.0] | **3.7** [−0.1, 7.7] | **0.13** / **0.13** / **0.08** | 0.74 / 0.81 / 0.74 |
+| 20% trees (`predicted`) | 18 | 4.3 [−2.4, 10.6] | **1.1** [−1.8, 4.2] | 5.2 [2.1, 8.4] | 0.35 / 0.18 / 0.12 | 0.77 / 0.85 / 0.77 |
+| 20% 3B attention (`attn`) | 18 | 6.1 [0.0, 12.3] | 1.6 [−0.6, 3.8] | 4.0 [0.2, 8.0] | 0.34 / **0.13** / 0.09 | 0.97 / 1.15 / 0.98 |
+
+Cold accuracy: 57.7 / 66.7 / 40.1; `translated` and `cold` are identical in the two studies and match rare20. Paired by turn, score gain of b over a [95% CI]:
+
+| b vs a | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| 5%: attn vs recency | +0.6 [−6.1, 7.5] | +1.5 [−1.5, 4.7] | +2.5 [−2.0, 6.5] |
+| 5%: attn vs trees | +1.2 [−1.8, 4.0] | +1.8 [−0.2, 3.8] | +1.0 [−2.5, 4.7] |
+| 5%: attn vs translated | **+9.2** [4.0, 14.1] | **+3.4** [1.0, 6.1] | +2.7 [−1.6, 6.6] |
+| 5%: evidence vs attn | +0.6 [−2.6, 4.0] | **+4.3** [2.0, 7.0] | **+4.9** [1.3, 8.5] |
+| 20%: attn vs recency | −4.9 [−11.9, 2.5] | +2.1 [−1.3, 5.5] | −0.3 [−5.3, 4.7] |
+| 20%: attn vs trees | −1.8 [−5.1, 1.3] | −0.5 [−2.2, 1.5] | +1.2 [−1.5, 4.0] |
+| 20%: attn vs translated | **+6.1** [0.6, 11.9] | **+4.0** [0.4, 8.0] | +1.6 [−2.0, 4.8] |
+
+Median parts of TTFT, ms (ConvFinQA / CoQA / QuAC):
+
+| | cold | translated | recency 5% / 20% | attn 5% / 20% |
+|---|---|---|---|---|
+| TTFT | 196 / 117 / 186 | 118 / 84 / 109 | 127 / 90 / 118 · 145 / 93 / 128 | 171 / 131 / 162 · 190 / 135 / 172 |
+| of which the selector's own compute | — | — | 0 | 44 / 41 / 44 (both budgets) |
+
+- **The offline gain does not become a handoff gain.** At 5% the 3B's attention has the smallest loss of the three deployable selectors on all three benchmarks, but none of its differences from recency or the trees is significant. At 20% it is behind recency on ConvFinQA (−4.9) and QuAC, also not significantly. It recovers a significant part of the translation loss on ConvFinQA and CoQA at both budgets.
+- **A larger budget does not help it.** From 5% to 20%, recency's ConvFinQA loss falls from 3.7 to 1.2; attention's rises from 3.1 to 6.1 (intervals overlap). Recency also has the lowest KL at both budgets on every benchmark (attention ties it on CoQA at 20%). So whatever the attention ranks below its top units does not help, which fits the previous section's result that only the exact evidence beats recency.
+- **The evidence is still the ceiling.** At 5%, rebuilding only the annotated spans beats attention by 4–5 points on CoQA and QuAC, so the 3B's top units, which offline cover about 0.86 / 0.5 of the evidence (CoQA / QuAC), are not the spans that matter, or not enough of them.
+- **The selector costs more time than it saves.** Recomputing the question's attention rows and scoring the units costs 41–44 ms per turn, the same at both budgets. On these short histories (cold 117–196 ms) that takes attention's TTFT to 0.88–0.98 of cold, and above cold on CoQA (1.12 / 1.15); recency is at 0.64–0.81. The trees' own compute is 5–6 ms. The whole first selection, boundaries and cache copies included (`features.selection_total_ms`, not in TTFT), is 86–138 ms for attention, so the 41–44 ms is what an implementation that reuses the 3B's state would pay, not more.
+- **Verdict for Phase 1:** at these budgets and history lengths the 3B's attention is not worth its time against recency. It would need longer histories (where cold grows and the selector's cost does not) or a cheaper reading of the question (fewer layers: the useful heads are in layers 12–15) to pay.
+
+**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. The ranker is trained on features from the **gold** history; here the history holds the 3B's own answers (src rollout), so its inputs are shifted from training. TTFT is from one dedicated A40, short histories (600–930 tokens median). `recompute_evidence` reads the annotations and is a ceiling, not a selector. Reports: `results/attn05_2026-12-02.{csv,json}`, `results/attn20_2026-12-02.{csv,json}` (written on a laptop from the records; the pod's own `attn05/attn20.{csv,json}` match). The records, the fitted ranker and the logs are on Katherine's laptop (`~/attn_results/`, also as `rebuild_results.tgz`); attn05's per-step logs were overwritten by attn20's on the pod (its records, report and run log are complete).
 
 ## Reproduce
 
@@ -779,3 +821,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | One-pass timing at 20% | On a 48 GB pod: `STUDY=rare20_onepass bash runpod_rebuild.sh` (~1 h on an A40 at its defaults: 20 ConvFinQA, 10 CoQA, 10 QuAC) |
 | Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev` (and `--no-answer --out results/evidence_model_dev_noanswer`); needs scikit-learn |
 | Evidence rankers #4 and #5, offline | On a GPU pod (a 48 GB A40 took 21 min), branch `evidence-3b-probe`: `python -m kvroute.predict.evidence_3b extract --split train && python -m kvroute.predict.evidence_3b extract --split dev` (writes `kvroute/data/evidence_3b/`; resumes). Then on a laptop, CPU only (~15 min): `python -m kvroute.predict.evidence_3b_eval --out results/evidence_3b_dev`; needs scikit-learn |
+| 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |

@@ -1,0 +1,60 @@
+evidence ranking from the 3B's reading; gain = ranker - trees [95% CI, by conversation]
+  features: git 3739036cc6 dirty=False config 15a99b351d (5626 files)
+
+completeness (expected / files / skipped / missing / extra / suspect):
+  convfinqa/train: 400 / 400 / 0 / 0 / 0 / 0  complete
+  convfinqa/dev: 691 / 691 / 0 / 0 / 0 / 0  complete
+  coqa/train: 400 / 400 / 0 / 0 / 0 / 0  complete
+  coqa/dev: 1421 / 1421 / 0 / 0 / 0 / 0  complete
+  quac/train: 400 / 400 / 0 / 0 / 0 / 0  complete
+  quac/dev: 2314 / 2314 / 0 / 0 / 0 / 0  complete
+
+convfinqa: 1841 dev turns, 691 conversations
+  ranker       top1  cov_x1  cov_x4   gain cov_x1
+  a_mass      0.285   0.267   0.423   -0.499 [-0.533, -0.465]
+  a_density   0.305   0.409   0.665   -0.358 [-0.390, -0.326]
+  b           0.831   0.809   0.941   +0.043 [+0.019, +0.066]
+  c           0.544   0.626   0.892   -0.141 [-0.167, -0.114]
+  trees       0.795   0.766   0.911   +0.000 [+0.000, +0.000]
+  trees_full  0.844   0.816   0.936   +0.050 [+0.036, +0.065]
+  trees_3b    0.903   0.852   0.946   +0.086 [+0.069, +0.103]
+  trees_3b over trees_full (Audrey's recipe, whole train split) at cov_x1: +0.036 [+0.020, +0.053]
+  bm25        0.470   0.430   0.572   -0.336 [-0.366, -0.308]
+  b: C=0.01; c: C=0.01; train 1071 turns / 400 conversations
+  b heads are (decoder layer, 0-based; head); most positive coefficients: L12H16 (+0.53), L12H1 (+0.51), L12H10 (+0.46), L12H0 (+0.44), L15H17 (+0.42), L20H11 (+0.26), L13H18 (+0.25), L12H7 (+0.25), L12H15 (+0.22), L8H2 (+0.22)
+  most negative: L12H13 (-0.51), L15H19 (-0.27), L27H14 (-0.27), L14H14 (-0.24), L16H7 (-0.23)
+  (coefficients are on standardised log-attention, not attention strengths)
+
+coqa: 20043 dev turns, 1419 conversations
+  ranker       top1  cov_x1  cov_x4   gain cov_x1
+  a_mass      0.797   0.788   0.849   +0.253 [+0.243, +0.261]
+  a_density   0.782   0.808   0.895   +0.273 [+0.263, +0.282]
+  b           0.860   0.857   0.914   +0.322 [+0.312, +0.330]
+  c           0.723   0.733   0.838   +0.198 [+0.188, +0.207]
+  trees       0.529   0.535   0.656   +0.000 [+0.000, +0.000]
+  trees_full  0.541   0.548   0.669   +0.013 [+0.009, +0.016]
+  trees_3b    0.859   0.857   0.914   +0.322 [+0.313, +0.331]
+  trees_3b over trees_full (Audrey's recipe, whole train split) at cov_x1: +0.310 [+0.300, +0.318]
+  bm25        0.385   0.403   0.557   -0.132 [-0.140, -0.125]
+  b: C=0.01; c: C=0.01; train 5673 turns / 400 conversations
+  b heads are (decoder layer, 0-based; head); most positive coefficients: L15H18 (+0.51), L13H23 (+0.43), L18H19 (+0.39), L12H3 (+0.35), L12H1 (+0.34), L15H22 (+0.30), L13H21 (+0.28), L12H12 (+0.27), L14H19 (+0.27), L18H1 (+0.25)
+  most negative: L18H9 (-0.40), L12H13 (-0.28), L9H9 (-0.28), L17H2 (-0.22), L14H8 (-0.19)
+  (coefficients are on standardised log-attention, not attention strengths)
+
+quac: 11656 dev turns, 2303 conversations  (upper bound: evidence is the answer span)
+  ranker       top1  cov_x1  cov_x4   gain cov_x1
+  a_mass      0.388   0.390   0.541   +0.087 [+0.076, +0.098]
+  a_density   0.250   0.386   0.614   +0.083 [+0.072, +0.095]
+  b           0.481   0.498   0.682   +0.195 [+0.184, +0.206]
+  c           0.367   0.396   0.607   +0.093 [+0.081, +0.104]
+  trees       0.286   0.303   0.495   +0.000 [+0.000, +0.000]
+  trees_full  0.316   0.333   0.525   +0.030 [+0.024, +0.036]
+  trees_3b    0.491   0.511   0.692   +0.209 [+0.198, +0.219]
+  trees_3b over trees_full (Audrey's recipe, whole train split) at cov_x1: +0.178 [+0.168, +0.189]
+  bm25        0.158   0.180   0.328   -0.123 [-0.133, -0.113]
+  b: C=0.01; c: C=0.01; train 2005 turns / 397 conversations
+  b heads are (decoder layer, 0-based; head); most positive coefficients: L12H3 (+0.50), L15H22 (+0.30), L15H18 (+0.28), L10H18 (+0.22), L12H1 (+0.20), L14H2 (+0.19), L16H16 (+0.18), L14H19 (+0.18), L8H18 (+0.18), L13H18 (+0.17)
+  most negative: L10H9 (-0.20), L14H22 (-0.19), L13H2 (-0.18), L17H2 (-0.18), L22H2 (-0.15)
+  (coefficients are on standardised log-attention, not attention strengths)
+
+gate (trees_3b > trees at cov_x1 on coqa/convfinqa): GO {'coqa': 'pass', 'convfinqa': 'pass'}

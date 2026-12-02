@@ -1,0 +1,29 @@
+candidates: recompute_tail, recompute_rare, recompute_predicted, recompute_retrieved; the oracle chooses each turn by kl
+
+convfinqa: 163 turns, 60 conversations; best fixed = recompute_tail; oracle picks recompute_tail 55%, recompute_rare 34%, recompute_predicted 9%, recompute_retrieved 3%
+                           drop (pts)        kl      dnll
+  recompute_tail                1.227     0.132    -0.111
+  recompute_rare                2.454     0.137     0.048
+  recompute_predicted           3.681     0.349    -0.069
+  recompute_retrieved           6.748     0.434     0.031
+  per-turn oracle              -0.613     0.051    -0.079
+  headroom (fixed - oracle): drop +1.840 [-1.389, +5.326]; kl +0.081 [+0.047, +0.122]; dnll -0.033 [-0.142, +0.066]
+
+coqa: 387 turns, 30 conversations; best fixed = recompute_tail; oracle picks recompute_tail 47%, recompute_rare 21%, recompute_predicted 23%, recompute_retrieved 9%
+                           drop (pts)        kl      dnll
+  recompute_tail                3.846     0.132    -0.044
+  recompute_rare                1.384     0.163    -0.059
+  recompute_predicted           0.909     0.181    -0.138
+  recompute_retrieved           1.899     0.171    -0.159
+  per-turn oracle               1.347     0.064    -0.050
+  headroom (fixed - oracle): drop +2.499 [+0.175, +4.805]; kl +0.068 [+0.046, +0.093]; dnll +0.006 [-0.032, +0.041]
+
+quac: 196 turns, 30 conversations; best fixed = recompute_tail; oracle picks recompute_tail 46%, recompute_rare 18%, recompute_predicted 20%, recompute_retrieved 15%
+                           drop (pts)        kl      dnll
+  recompute_tail                2.730     0.078     0.012
+  recompute_rare                3.349     0.103     0.068
+  recompute_predicted           4.834     0.118     0.091
+  recompute_retrieved           1.703     0.120     0.083
+  per-turn oracle               4.068     0.053     0.054
+  headroom (fixed - oracle): drop -1.338 [-4.525, +1.793]; kl +0.025 [+0.016, +0.035]; dnll -0.042 [-0.062, -0.021]
+

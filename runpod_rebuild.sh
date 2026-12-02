@@ -25,6 +25,8 @@
 #              (rare20 also fits and runs the learned evidence ranker, predict/evidence_model.py)
 #              rare20_onepass: the same 20% selectors with the rebuild in one forward pass, for
 #              a fair TTFT (run with LIMIT_CFQ=20 LIMIT_CQA=10)
+#              attn05 / attn20: the 3B probe's selector (recompute_attn) against recency and the trees at
+#              5% / 20% of the history; fits the evidence model and the attn ranker first if missing
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -42,8 +44,8 @@ mkdir -p logs
 exec > >(tee -a logs/runpod_rebuild.log) 2>&1
 
 STUDY="${STUDY:-recompute}"
-case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass) REPORT=$STUDY ;;
-  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20 or rare20_onepass"; exit 1 ;; esac
+case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass|attn05|attn20) REPORT=$STUDY ;;
+  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20, rare20_onepass, attn05 or attn20"; exit 1 ;; esac
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -153,6 +155,18 @@ if [[ "$STUDY" == rare20* ]]; then  # the learned evidence ranker: fit here (skl
   step evidence_model_eval python -m kvroute.predict.evidence_model eval --split dev --out "$OUT/evidence_model_dev" ||
     echo "[rb] WARNING: the evidence model's offline report failed (logs/rb_evidence_model_eval.log)"
 fi
+if [[ "$STUDY" == attn* ]]; then  # recompute_predicted's trees, and recompute_attn's ranker from the 3B's own reading
+  if [[ ! -f kvroute/data/predict/evidence_model.pkl ]]; then
+    step evidence_model python -m kvroute.predict.evidence_model fit ||
+      { echo "[rb] the evidence model did not fit -- see logs/rb_evidence_model.log"; exit 1; }
+  fi
+  if [[ ! -f kvroute/data/predict/attn_ranker.pkl ]]; then
+    step attn_features python -m kvroute.predict.evidence_3b extract --split train ||
+      { echo "[rb] the 3B train features failed -- see logs/rb_attn_features.log"; exit 1; }
+    step attn_ranker python -m kvroute.predict.attn_ranker fit ||
+      { echo "[rb] the attn ranker did not fit -- see logs/rb_attn_ranker.log"; exit 1; }
+  fi
+fi
 smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that the report skips
   python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run
 }
@@ -197,6 +211,10 @@ elif [[ "$STUDY" == retrieved ]]; then  # BM25's choice against recency at 64 to
   COMPARE=(--compare hybrid_64:recompute_retrieved --compare translated:recompute_retrieved
            --compare recompute_retrieved:recompute_evidence
            --compare recompute_dialogue:recompute_retrieved_dialogue)
+elif [[ "$STUDY" == attn* ]]; then  # the 3B probe against recency, the trees and the translation alone
+  COMPARE=(--compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn
+           --compare translated:recompute_attn --compare recompute_tail:recompute_predicted)
+  [[ "$STUDY" == attn05 ]] && COMPARE+=(--compare recompute_attn:recompute_evidence)
 else  # as RESULTS.md's 2026-11-30 rebuild report
   COMPARE=(--compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special
            --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers

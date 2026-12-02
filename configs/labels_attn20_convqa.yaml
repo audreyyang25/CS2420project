@@ -1,0 +1,24 @@
+# Phase 1 of docs/superpowers/specs/2026-12-02-attn-selector-gpu-design.md: the 3B probe's selector
+# (recompute_attn) against recency and the trees at 20% of the history.
+# Selection time is added to TTFT for every selector; the template date is pinned.
+#
+#   python -m kvroute.labels.run --config labels_attn20_convqa --rollout src --split dev --limit 30
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_predicted, recompute_attn]
+rebuild: {single_pass: true}
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+attn_ranker: {path: kvroute/data/predict/attn_ranker.pkl}   # fit on the pod: evidence_3b extract, attn_ranker fit
+selector: {fraction: 0.2}
+date_string: "26 Jul 2024"
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median, include_selector: true}
+out: kvroute/data/recompute/labels_attn20_convqa.jsonl

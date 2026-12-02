@@ -69,7 +69,9 @@ def test_spans_on_the_real_llama_tokenizer_decode_back_to_their_text():
         """Equal up to one boundary token: a BPE merge across a boundary (".\\n", ":\\n") moves it
         by one token, so a span may gain or lose a punctuation mark at either end."""
         d, t = decoded.strip(" .:\n"), text.strip(" .:\n")
-        return (d in t or t in d) and abs(len(d) - len(t)) <= 3 and "<|" not in decoded
+        return (
+            bool(d) and bool(t) and (d in t or t in d) and abs(len(d) - len(t)) <= 3 and "<|" not in decoded
+        )
 
     c = _conv()
     ids, uspans, qspans = token_spans(tok, c)

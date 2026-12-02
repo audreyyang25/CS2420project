@@ -1,0 +1,44 @@
+candidates: recompute_tail, recompute_predicted, recompute_split0, recompute_split25, recompute_split50; target dnll; 5-fold CV by conversation; ridge; features ['cheap', 'tail_probe']
+
+convfinqa: 163 turns, 60 conversations; router picks recompute_tail 29%, recompute_predicted 1%, recompute_split0 68%, recompute_split25 2%, recompute_split50 0%; fixed = recompute_split0 100%
+                         drop (pts)        kl      dnll  TTFT/cold
+  recompute_tail               1.23     0.133    -0.110       0.74
+  recompute_predicted          4.29     0.350    -0.064       0.74
+  recompute_split0             5.52     0.245    -0.240       0.74
+  recompute_split25            3.68     0.069    -0.095       0.74
+  recompute_split50            4.29     0.077    -0.065       0.74
+  fixed                        5.52     0.245    -0.240       0.74
+  router                       4.91     0.201    -0.275       0.74
+  oracle                      -2.45     0.175    -0.597       0.74
+  router vs fixed (positive = better): drop +0.613 [-4.431, +5.229]; kl +0.044 [-0.017, +0.134]; dnll +0.034 [-0.045, +0.124]
+  oracle vs fixed (positive = better): drop +7.975 [+3.085, +13.105]; kl +0.070 [+0.016, +0.125]; dnll +0.357 [+0.269, +0.453]
+  share of the oracle's gain captured: 10%
+
+coqa: 387 turns, 30 conversations; router picks recompute_tail 16%, recompute_predicted 13%, recompute_split0 54%, recompute_split25 8%, recompute_split50 8%; fixed = recompute_split0 100%
+                         drop (pts)        kl      dnll  TTFT/cold
+  recompute_tail               3.65     0.132    -0.045       0.81
+  recompute_predicted          1.06     0.182    -0.136       0.81
+  recompute_split0             0.98     0.158    -0.220       0.81
+  recompute_split25            2.39     0.125    -0.166       0.81
+  recompute_split50            4.03     0.127    -0.145       0.81
+  fixed                        0.98     0.158    -0.220       0.81
+  router                       1.48     0.150    -0.210       0.81
+  oracle                      -2.76     0.153    -0.445       0.81
+  router vs fixed (positive = better): drop -0.508 [-2.756, +1.521]; kl +0.008 [-0.016, +0.038]; dnll -0.010 [-0.042, +0.022]
+  oracle vs fixed (positive = better): drop +3.732 [+1.923, +5.524]; kl +0.005 [-0.027, +0.043]; dnll +0.226 [+0.176, +0.281]
+  share of the oracle's gain captured: -4%
+
+quac: 196 turns, 30 conversations; router picks recompute_tail 42%, recompute_predicted 0%, recompute_split0 25%, recompute_split25 13%, recompute_split50 20%; fixed = recompute_split50 100%
+                         drop (pts)        kl      dnll  TTFT/cold
+  recompute_tail               3.72     0.078     0.012       0.75
+  recompute_predicted          5.18     0.118     0.091       0.75
+  recompute_split0             3.80     0.094     0.024       0.75
+  recompute_split25            4.36     0.071     0.017       0.75
+  recompute_split50            2.78     0.069     0.002       0.75
+  fixed                        2.78     0.069     0.002       0.75
+  router                       2.78     0.086     0.018       0.75
+  oracle                      -0.98     0.081    -0.087       0.75
+  router vs fixed (positive = better): drop +0.000 [-2.360, +2.248]; kl -0.018 [-0.030, -0.006]; dnll -0.016 [-0.034, +0.002]
+  oracle vs fixed (positive = better): drop +3.759 [+0.995, +6.454]; kl -0.013 [-0.022, -0.004]; dnll +0.089 [+0.069, +0.112]
+  share of the oracle's gain captured: -18%
+

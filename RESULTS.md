@@ -704,6 +704,58 @@ TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, media
 
 Report: `results/rare20_onepass_2026-12-02.{csv,json}`. The records are on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`).
 
+## Splitting the 20% budget, and choosing a selector per turn (2026-12-02)
+
+TODO.md #8 and #9 (Ben). `recompute_split<P>` spends the same 20% budget in three parts: first every chat-template special token in the history (`<|start_header_id|>`, `<|end_header_id|>`, `<|eot_id|>`, which the translator handles worst), then P% of the budget on the most recent tokens, then the learned ranker's units, with recency filling any remainder. `split0` is the special tokens plus the ranker; `split25` and `split50` add recency. They run against `tail` (recency) and `predicted` (the ranker), all rebuilt in one forward pass. Same 120 dev conversations as the 20% section above (60 ConvFinQA, 30 CoQA, 30 QuAC), A40, 3B → 8B, src rollout, timings the median of 5 after 2 warmup. Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations].
+
+| condition | rebuilt (%) | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) |
+|---|---|---|---|---|---|
+| translated | 0 | 12.3 [4.9, 19.4] | 5.6 [1.8, 9.5] | 5.6 [2.0, 8.8] | 0.446 / 0.251 / 0.144 |
+| special tokens only (`special`) | 1.5 / 7.9 / 2.7 | 6.1 [−0.6, 12.3] | 4.1 [0.5, 7.8] | 4.7 [0.9, 8.4] | 0.317 / 0.179 / 0.094 |
+| recency (`tail`) | 18 | **1.2** [−3.1, 5.4] | 3.6 [1.4, 6.0] | 3.7 [−0.1, 7.7] | 0.133 / 0.132 / 0.078 |
+| learned ranker (`predicted`) | 18 | 4.3 [−2.4, 10.6] | 1.1 [−1.8, 4.2] | 5.2 [2.1, 8.4] | 0.350 / 0.182 / 0.118 |
+| special + ranker (`split0`) | 18 | 5.5 [−1.3, 12.2] | **1.0** [−1.5, 3.3] | 3.8 [−0.4, 8.3] | 0.245 / 0.158 / 0.094 |
+| special + 25% recency + ranker (`split25`) | 18 | 3.7 [0.6, 7.1] | 2.4 [0.5, 4.5] | 4.4 [0.1, 8.7] | **0.069 / 0.125** / 0.071 |
+| special + 50% recency + ranker (`split50`) | 18 | 4.3 [1.2, 7.9] | 4.0 [1.8, 6.5] | **2.8** [−1.3, 7.0] | 0.077 / 0.127 / **0.069** |
+
+Cold accuracy: 57.7 / 66.7 / 40.1. TTFT / cold (median per-turn ratio): 0.74 / 0.81 / 0.75 for every 18% condition, 0.62 / 0.79 / 0.65 for `special`, 0.60 / 0.73 / 0.61 for `translated`. Paired by turn, score gain of b over a, then KL change (negative = b closer to cold) [95% CI]:
+
+| b vs a | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| split25 vs recency | −2.5 [−7.2, 1.9]; KL **−0.064** [−0.114, −0.014] | +1.3 [−1.3, 3.7]; KL −0.007 [−0.025, 0.013] | −0.6 [−3.9, 2.3]; KL −0.007 [−0.021, 0.006] |
+| split50 vs recency | −3.1 [−7.4, 1.3]; KL **−0.055** [−0.107, −0.004] | −0.4 [−2.6, 1.5]; KL −0.005 [−0.020, 0.010] | +0.9 [−2.0, 3.7]; KL −0.009 [−0.022, 0.001] |
+| split0 vs ranker | −1.2 [−6.6, 3.9]; KL **−0.106** [−0.203, −0.041] | +0.1 [−2.0, 2.3]; KL −0.024 [−0.054, 0.010] | +1.4 [−1.8, 4.7]; KL **−0.024** [−0.036, −0.014] |
+| split25 vs ranker | +0.6 [−7.0, 7.8]; KL **−0.282** [−0.415, −0.181] | −1.3 [−5.0, 2.0]; KL **−0.057** [−0.092, −0.024] | +0.8 [−2.3, 3.9]; KL **−0.046** [−0.060, −0.033] |
+| ranker vs recency | −3.1 [−10.0, 4.5]; KL **+0.218** [0.108, 0.365] | +2.6 [−1.3, 6.4]; KL **+0.050** [0.009, 0.093] | −1.5 [−4.9, 2.1]; KL **+0.040** [0.017, 0.061] |
+| special vs translated | **+6.1** [0.0, 11.4]; KL **−0.129** [−0.221, −0.067] | +1.5 [−0.8, 4.0]; KL **−0.072** [−0.104, −0.043] | +1.0 [−1.7, 3.6]; KL **−0.050** [−0.064, −0.037] |
+
+- **No split beats recency on accuracy.** None of the paired score differences against recency or the ranker is significant, on any benchmark. The best selector by accuracy differs on each benchmark (recency, `split0`, `split50`), within each other's intervals.
+- **`split25` and `split50` have the lowest KL of any 20% selector:** half of recency's on ConvFinQA (significant), and level with it on CoQA and QuAC. Both are also below the four selectors of the 20% section, RaReCache included (0.137 / 0.163 / 0.103 there; not paired, as those records are on Audrey's laptop, but the turns are the same and `cold` / `translated` reproduce byte for byte across runs, see below).
+- **The special tokens explain about half of the ranker's KL gap to recency.** Putting them first (`split0` vs the ranker alone) closes 48% / 48% / 60% of that gap, at no cost in accuracy. Recency's other advantage is the last answer and question, which `split25` adds back.
+- **KL and accuracy disagree on ConvFinQA.** `split25` has half recency's KL but a loss of 3.7 [0.6, 7.1] against recency's 1.2; the paired difference (−2.5 [−7.2, 1.9]) is not significant, so the run cannot tell which signal to trust here. On a binary-scored benchmark at 163 turns, one point is 1.6 turns.
+- **The special tokens alone** (1.5% of ConvFinQA's history) gain **+6.1** points over `translated` for 2% more of cold's TTFT (0.62× against 0.60×), the same number as the 2026-11-30 run, now timed in one pass.
+
+**The one-pass rebuild, checked against the span-by-span runs** (a per-turn join on benchmark, conversation, turn and condition):
+- `cold`, `nohist` and `translated` give **byte-identical outputs and KL** to the 2026-11-30 run on every one of the 746 turns, on a different pod two days later.
+- `recompute_special` rebuilds the same number of tokens on every turn as the 2026-11-30 span-by-span run. 97–99% of outputs are identical; the median |ΔKL| is 0.001–0.004 (95th percentile 0.012–0.024, or 14–19% of that turn's own KL: bf16 rounding grows on the turns that are already far from cold); mean KL agrees to three decimals and mean accuracy to under a point (0.0 / −0.4 / +0.6). Its TTFT falls from 450 / 1,124 / 720 ms to **123 / 93 / 114 ms**: scattered special tokens cost one forward pass each span by span.
+- `tail` and `predicted` match the 20% section's span-by-span run to three decimals of mean KL on all three benchmarks, and to within a point of loss (QuAC recency 2.7 there, 3.7 here: two turns' worth of F1). The ranker refit on this pod scores exactly as Audrey's did (`results/evidence_model_dev_pod.txt`, same scikit-learn 1.9.1 and seed).
+
+**A per-turn router choosing among the five** (#9, `python -m kvroute.predict.selector_router`, CPU, from the records). For each candidate it regresses the outcome relative to `recency` (score drop, KL, or gold ΔNLL) on pre-answer inputs (the cheap features and the tail probe), picks the predicted best per turn, and is scored by 5-fold cross-validation grouped by conversation, against the best fixed selector chosen on the same training folds and against the oracle.
+
+| target | model | router vs fixed, on its target (CFQ / CoQA / QuAC) | oracle vs fixed, score (points) |
+|---|---|---|---|
+| score drop | ridge / trees | n.s. on all six | +14.7 / +7.4 / +11.1 |
+| KL | ridge | **better** on ConvFinQA (+0.014 [0.001, 0.036]), n.s. on CoQA, **worse** on QuAC (−0.009 [−0.019, −0.001]) | +3.1 / +3.4 / −1.4 |
+| KL | trees | n.s. on all three | as above |
+| gold ΔNLL | ridge | n.s. on all three | +8.0 / +3.7 / +3.8 |
+| gold ΔNLL | trees | n.s. on ConvFinQA and QuAC, **worse** on CoQA (−0.051 [−0.083, −0.019]) | as above |
+
+- **It captures nothing.** On its own target it beats the fixed selector in 1 of 18 runs and loses in 2, which is what chance gives. Its share of the oracle's gain is between −34% and +26%.
+- **The oracle's headroom is mostly noise in the outcome.** Choosing by score afterwards gains 7–15 points, but with greedy decoding near-identical caches flip a binary or F1 answer either way, and nothing available before the answer predicts which way. Choosing by KL, the oracle's score gain is only −1 to +3 points.
+- **So the paper uses one fixed selector per budget,** and the choice between recency and `split25` / `split50` is a choice between accuracy and KL that dev cannot settle at this size. Test, or more conversations, decides.
+
+**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. P was not tuned: {0, 25, 50} were fixed before the run, and calling `split25` / `split50` best by KL picks among three on dev itself. The router was not run on the 20% section's records (RaReCache, BM25), which are on Audrey's laptop. Reports: `results/split20_2026-12-02.{csv,json}` (from the pod at 9e9ef3a, clean), `results/selector_router_split20_{drop,kl,dnll}_{ridge,gbt}.{txt,json}`. The records and logs are on Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -731,4 +783,6 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | BM25 vs recency on the GPU | On a 48 GB pod: `STUDY=retrieved bash runpod_rebuild.sh` (branch `evidence-recompute`). Then, on a laptop, with `R=kvroute/data/retrieved_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.rebuild "$R/labels_retrieved_*.src.jsonl" --out results/retrieved_2026-12-01 --compare hybrid_64:recompute_retrieved --compare recompute_retrieved:recompute_evidence`, and `python -m kvroute.labels.headroom "$R/labels_retrieved_*.src.jsonl" --candidates hybrid_64,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
 | Selectors at 20% (recency, BM25, ranker, RaReCache) | On a 48 GB pod: `STUDY=rare20 bash runpod_rebuild.sh` (branch `evidence-recompute`; fits the RaReCache basis and the ranker first). The report is in its log and `rare20.{csv,json}`. Headroom, on a laptop, with `R=kvroute/data/rare20_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.headroom $R/labels_rare20_convfinqa.src.jsonl $R/labels_rare20_convqa.src.jsonl --candidates recompute_tail,recompute_rare,recompute_predicted,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
 | One-pass timing at 20% | On a 48 GB pod: `STUDY=rare20_onepass bash runpod_rebuild.sh` (~1 h on an A40 at its defaults: 20 ConvFinQA, 10 CoQA, 10 QuAC) |
+| Split budget at 20% (#8) | On a 48 GB pod: `STUDY=split20 bash runpod_rebuild.sh` (branch `split-router`; ~2.7 h on an A40; fits the ranker first). The report, with its paired comparisons, is in its log and `split20.{csv,json}` |
+| Per-turn selector router (#9) | On a laptop, with `R=kvroute/data/split20_runpod_2026-12-02/recompute`: `python -m kvroute.predict.selector_router $R/labels_split20_convfinqa.src.jsonl $R/labels_split20_convqa.src.jsonl --candidates recompute_tail,recompute_predicted,recompute_split0,recompute_split25,recompute_split50 --target drop --model ridge --out results/selector_router_split20_drop_ridge` (and `--target kl` / `dnll`, `--model gbt`); needs scikit-learn and the staged benchmark data |
 | Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev` (and `--no-answer --out results/evidence_model_dev_noanswer`); needs scikit-learn |

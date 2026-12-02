@@ -123,16 +123,23 @@ anything under `kvroute/`.
   `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `results/rare20_onepass_2026-12-02.*`;
   records on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`). Any new scattered
   `recompute_S` timing should use `single_pass`.
-- **Built 2026-12-01 (Ben), TODO.md #8 and #9.** `recompute_split<P>` spends the selector budget on
-  every special token first, then P% of it on recency, then the evidence ranker's units
-  (`LabelRunner.split_spans`; a segment name may now end in a number, schema.CONDITION_RE).
-  `STUDY=split20 bash runpod_rebuild.sh` runs split0/25/50 against `tail` and `predicted` at 20%, on
-  rare20's conversations and in one forward pass, so `tail`/`predicted` there also check the one-pass
-  path against rare20's numbers; not yet run. `python -m kvroute.predict.selector_router` (CPU, from
-  records) learns which selector to use per turn: it predicts each candidate's gold NLL (or KL, or
-  score) relative to the first from pre-answer inputs, cross-validated by conversation on dev (train
-  would score the ranker in-sample), against the best fixed selector per benchmark and the oracle.
-  A pilot on the 2026-11-30 records (unequal budgets) captured little; its real input is rare20 / split20.
+- **Done 2026-12-02 (Ben; A40, dev, 3B → 8B; RESULTS.md): TODO.md #8 and #9, splitting the 20%
+  budget and choosing a selector per turn.** `recompute_split<P>` spends the selector budget on every
+  special token first, then P% of it on recency, then the evidence ranker's units
+  (`LabelRunner.split_spans`; a segment name may now end in a number, `schema.CONDITION_RE`).
+  `STUDY=split20` (~2.7 h on an A40, one pass, rare20's 120 conversations) ran split0/25/50 against
+  `tail` and `predicted`. **No split beats recency on accuracy** (no paired difference significant);
+  **split25 / split50 have the lowest KL of any 20% selector** (split25 0.069 / 0.125 / 0.071 against
+  recency's 0.133 / 0.132 / 0.078; significant against recency on ConvFinQA only, against the ranker
+  on all three).
+  The run also checks the one-pass path: `tail`/`predicted` match rare20's span-by-span KL to three
+  decimals on all 120 conversations, and `recompute_special` matches the 2026-11-30 run turn for turn
+  (same tokens, 97–99% identical outputs; TTFT 450–1,124 ms → 93–123 ms). `python -m
+  kvroute.predict.selector_router` (CPU, from records, cross-validated by conversation) learns which
+  selector to use per turn; on split20's five it beats the best fixed selector on its own target in 1
+  of 18 runs and loses in 2 (3 targets × ridge/trees × 3 benchmarks), i.e. **nothing**. Use a fixed
+  selector. Reports `results/split20_2026-12-02.*`, `results/selector_router_split20_*`; records on
+  Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

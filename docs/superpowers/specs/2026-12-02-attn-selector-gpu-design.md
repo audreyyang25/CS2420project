@@ -13,6 +13,21 @@ is not accuracy. This test asks the real question: when the 8B rebuilds what the
 keeps the rest translated, are its answers closer to `cold` than with recency, the trees,
 RaReCache or BM25 at the same budget, and at what time to first token?
 
+## Phase 1 (2026-12-02 overnight, for the class presentation)
+
+A subset of this design, built and run first; Phase 2 is the rest, next week, on the same code.
+- **Conditions:** `cold`, `translated`, `recompute_tail`, `recompute_predicted`, `recompute_attn`;
+  `recompute_evidence` in the 5% study only. No `attnsplit`, RaReCache or BM25 in Phase 1.
+- **Studies, in this order:** `attn05` (5%), then `attn20` (20%). Same 60 / 30 / 30 dev
+  conversations as rare20.
+- **Everything else as below:** the selection steps, the ranker fitted on the pod, selection time
+  added to `ttft_ms`, the pinned date, the tests (minus those for `attnsplit`).
+- **Pod:** one A40, Secure Cloud, created by `runpodctl` from the laptop only after the build passes
+  its tests and review; deployed over SSH; results copied back to the laptop, then the pod deleted.
+  A timer on the laptop stops the pod at 8 hours of pod time regardless.
+- **Phase 2:** `attnsplit` (or Ben's `split<P>` with this ranker, to be decided with Ben), RaReCache,
+  BM25, the 10% study, and folding the #5 ablation into `evidence_3b_eval`.
+
 ## What runs
 
 **New conditions** (rebuild harness, `kvroute/labels/run.py`):

@@ -5,9 +5,10 @@ In the labelling harness the models run with sdpa, which returns no weights, and
 an exact cache of the history. So the 3B runs only this turn's new tokens on (a copy of) that cache,
 a pre-hook captures each layer's input to rebuild the question tokens' queries exactly as
 `LlamaAttention.forward` does (q_proj, RoPE), and their attention over the layer's keys (the cache
-after the layer ran) is recomputed as eager attention does: scaling, grouped-query keys repeated,
-causal mask, float32 softmax. Reduced to the offline definition: mass per document unit, summed over
-the unit's tokens, averaged over the question's tokens, for every layer and query head.
+after the layer ran) is recomputed in eager attention's own order: grouped-query keys repeated,
+`(q @ kT) * scaling` in the model dtype, causal mask, float32 softmax cast back to the model dtype.
+Reduced to the offline definition: mass per document unit, summed over the unit's tokens,
+averaged over the question's tokens, for every layer and query head.
 """
 
 from __future__ import annotations
@@ -28,6 +29,11 @@ def question_unit_masses(model, cache, new_ids, past_len, qspan, uspans) -> np.n
     if not past_len <= qa < qb <= past_len + len(new_ids):
         raise ValueError(
             f"question span {qspan} is not inside the new tokens [{past_len}, {past_len + len(new_ids)})"
+        )
+    if cache.get_seq_length() != past_len:
+        raise ValueError(
+            f"cache holds {cache.get_seq_length()} positions but past_len={past_len}: "
+            "crop the cache to the history first"
         )
     dev = next(model.parameters()).device
     L = past_len + len(new_ids)
@@ -50,10 +56,13 @@ def question_unit_masses(model, cache, new_ids, past_len, qspan, uspans) -> np.n
 
     def post(module, args, kwargs, out):  # the cache now holds this layer's keys for all L positions
         k, _ = cache_layer(cache, module.layer_idx)
-        k = repeat_kv(k[:, :, :L], module.num_key_value_groups)
-        s = (queries.pop(module.layer_idx) @ k.transpose(-1, -2)).float() * module.scaling  # [1, H, nq, L]
-        s = s.masked_fill(~causal[None, None], float("-inf"))
-        p = torch.softmax(s, dim=-1)
+        if k.shape[2] != L:
+            raise RuntimeError(f"layer {module.layer_idx} holds {k.shape[2]} keys, expected {L}")
+        k = repeat_kv(k, module.num_key_value_groups)
+        q = queries.pop(module.layer_idx)
+        s = (q @ k.transpose(-1, -2)) * module.scaling  # [1, H, nq, L], model dtype as in eager
+        s = s.masked_fill(~causal[None, None], torch.finfo(s.dtype).min)
+        p = torch.softmax(s, dim=-1, dtype=torch.float32).to(q.dtype).float()
         masses.append((p @ M).mean(dim=2)[0].T.cpu())  # [U, H]
 
     attns = [layer.self_attn for layer in model.model.layers]

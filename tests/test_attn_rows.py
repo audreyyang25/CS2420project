@@ -98,3 +98,22 @@ def test_recomputed_rows_on_an_sdpa_model_equal_the_offline_eager_extraction(t, 
     got = question_unit_masses(sdpa, copy.deepcopy(cache), new, len(hist_ids), qspans[-1], uspans)
     assert got.shape == offline.shape
     np.testing.assert_allclose(got, offline, atol=2e-3, rtol=1e-2)
+
+
+def test_a_cache_longer_than_past_len_is_refused():
+    import torch
+
+    from kvroute.predict.attn_rows import question_unit_masses
+    from kvroute.predict.evidence_3b import message_spans
+    from kvroute.translate.pair import chat_token_ids
+
+    tok, c = StubTokenizer(), _conv()
+    sdpa = _tiny("sdpa", 0.02)
+    history = [c.user_turns[0], {"role": "assistant", "content": c.reference[0]["content"]}]
+    hist_ids = chat_token_ids(tok, [{"role": "system", "content": c.system}, *history])
+    ids, uspans, qspans = message_spans(tok, c, c.prompt_messages(1, history))
+    with torch.no_grad():
+        cache = sdpa(torch.tensor([[*hist_ids, 5, 6, 7]]), use_cache=True).past_key_values
+    new = ids[len(hist_ids) :]
+    with pytest.raises(ValueError, match="past_len"):
+        question_unit_masses(sdpa, cache, new, len(hist_ids), qspans[-1], uspans)

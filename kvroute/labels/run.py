@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import re
 import statistics
 import sys
 import time
@@ -178,7 +179,22 @@ timed repeats (as all span finding is), so TTFT leaves out its ~1 ms.
 split's annotations (`kvroute.predict.evidence_model`, loaded from `evidence_model.path`): the same
 units, budget and previous assistant message, a learned order. Its features are BM25 scores, the
 unit's place relative to the previous answer and question, and the unit's shape; no annotation of
-the labelled conversation is read."""
+the labelled conversation is read.
+
+`split<P>` (added 2026-12-01, TODO.md #8) spends the same selector budget in three parts: the chat
+template's special tokens first (the translator's weak spot), then P% of the budget on the most
+recent tokens (the last answer and question), then the learned ranker's units (`predicted`) for the
+rest. See `LabelRunner.split_spans`."""
+
+SPLIT_RE = re.compile(r"split([0-9]+)")
+"""`recompute_split<P>`: P is the percent of the selector budget given to recency."""
+
+
+def needs_evidence_model(condition: str) -> bool:
+    """True if `condition` ranks the document with the learned evidence model: `predicted`, and every
+    `split<P>` but `split100`, which spends what the special tokens leave entirely on recency."""
+    parts = condition.removeprefix("recompute_").split("_") if condition.startswith("recompute_") else []
+    return any(p == "predicted" or ((m := SPLIT_RE.fullmatch(p)) and int(m.group(1)) < 100) for p in parts)
 
 
 def _lcp(ids: list[int], ref: list[int]) -> int:
@@ -450,6 +466,23 @@ class LabelRunner:
         """[a, b) runs of the selector budget's worth of document positions ranked highest for this
         turn: by BM25 (`retrieved`), or with `learned` by the evidence model trained on the train
         split's annotations (`predicted`). No annotation of THIS conversation is read."""
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        budget = self.selector_budget(len(hist_ids), lo)
+        chosen: dict[int, None] = {}
+        for i in self._ranked_doc_positions(conv, hist_ids, history, turn_idx, learned):
+            if len(chosen) >= budget:
+                break
+            chosen.setdefault(i)
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to retrieve")
+        return _runs(sorted(chosen))
+
+    def _ranked_doc_positions(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, learned: bool
+    ):
+        """The document's history positions in the ranker's order, unit by unit, best unit first:
+        BM25 (`learned=False`) or the learned evidence model. Positions in the resident prefix are
+        left out (the target holds them exactly). A position can repeat if two units overlap."""
         from kvroute.predict.evidence import rank
 
         last = next(
@@ -463,8 +496,6 @@ class LabelRunner:
         lo = len(self.shared_prefix_ids(conv)) or 1
         doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
         doc_a = max(doc_a, lo)
-        budget = self.selector_budget(len(hist_ids), lo)
-        chosen: set[int] = set()
         if learned:
             if self.evidence_model is None:
                 raise RuntimeError(f"{conv.conv_id}: recompute_predicted needs evidence_model.path")
@@ -473,12 +504,44 @@ class LabelRunner:
             ranked = rank(conv, turn_idx, prev=1, last_answer=last)
         for c0, c1 in ranked:
             a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
-            new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
-            chosen.update(new[: budget - len(chosen)])
-            if len(chosen) >= budget:
-                break
+            yield from (i for i in range(a, b) if doc_a <= i < doc_b)
+
+    def split_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, recent_pct: int
+    ) -> list[tuple[int, int]]:
+        """`recompute_split<P>` (TODO.md #8): one selector budget, spent in this order --
+          1. every special token of the chat template, newest first: the translator's weak spot
+             (on their own worth 6 points on ConvFinQA in the 2026-11-30 rebuild study);
+          2. P% of the budget on the most recent positions not yet taken (the previous answer and
+             question, which is why recency won at 64 tokens on ConvFinQA);
+          3. the learned evidence ranker's units, best first, for the rest;
+          4. if the document runs out first, more recency, so the budget is always spent in full.
+        The budget is `selector_budget`, the one `tail`, `predicted` and `rare` use, so all of them
+        compare token for token. P = 0 is special tokens + ranker; P = 100 is special tokens +
+        recency and reads no ranker. Positions in the resident prefix are never handed back."""
+        if not 0 <= recent_pct <= 100:
+            raise ValueError(f"split{recent_pct}: the recency share is a percent, 0 to 100")
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        H = len(hist_ids)
+        budget = self.selector_budget(H, floor)
+        special = self._special_ids()
+        chosen: dict[int, None] = {}
+
+        def take(positions, limit: int) -> None:
+            for i in positions:
+                if len(chosen) >= limit:
+                    return
+                if floor <= i < H:
+                    chosen.setdefault(i)
+
+        newest = range(H - 1, floor - 1, -1)
+        take((i for i in newest if hist_ids[i] in special), budget)
+        take(newest, min(budget, len(chosen) + math.ceil(recent_pct * budget / 100)))
+        if len(chosen) < budget and recent_pct < 100:
+            take(self._ranked_doc_positions(conv, hist_ids, history, turn_idx, learned=True), budget)
+        take(newest, budget)
         if not chosen:
-            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to retrieve")
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: nothing to recompute after the prefix")
         return _runs(sorted(chosen))
 
     def segment_spans(
@@ -529,6 +592,10 @@ class LabelRunner:
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
             spans = self.retrieved_spans(conv, hist_ids, history, turn_idx, learned=name == "predicted")
+        elif m := SPLIT_RE.fullmatch(name):
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.split_spans(conv, hist_ids, history, turn_idx, int(m.group(1)))
         elif name in EVIDENCE_SEGMENTS:
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
@@ -1570,7 +1637,7 @@ def main(argv=None) -> int:
         log.info("[run] %s", tr.summary())
 
     evidence_model = None
-    if any("predicted" in c.split("_") for c in conditions):
+    if any(needs_evidence_model(c) for c in conditions):
         from kvroute.predict.evidence_model import DEFAULT_PATH, EvidenceModel
 
         em_path = cfg.get_path("evidence_model.path", DEFAULT_PATH)

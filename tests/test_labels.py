@@ -1792,3 +1792,111 @@ def test_single_pass_rebuild_of_everything_is_cold(runner_and_conv):
     logits, *_ = runner.rebuild_one_pass(src_cache, conv, hist_ids, [(floor, len(hist_ids))], prompt_ids)
     cold, _, _ = runner._prefill(runner.pair.tgt, hist_ids + prompt_ids)
     assert torch.allclose(logits, cold, atol=1e-4)
+
+
+# ------------------------- recompute_split<P>: special tokens, then recency, then the ranker (#8)
+
+
+def test_split_conditions_are_valid_and_say_when_they_need_the_ranker():
+    from kvroute.labels.run import needs_evidence_model
+    from kvroute.schema import is_translating_condition
+
+    for c in ("recompute_split0", "recompute_split25", "recompute_split100", "recompute_split25_dialogue"):
+        rec = _rec(condition=c, translator="ridge_k8", translate_ms=1.0)
+        assert rec.condition_kind == "recompute" and is_translating_condition(c)
+        assert rec.segment == c[len("recompute_") :]
+    for bad in ("recompute_25", "recompute_split_25", "recompute_split25_"):
+        with pytest.raises(ValueError):
+            _rec(condition=bad, translator="ridge_k8", translate_ms=1.0)
+    assert needs_evidence_model("recompute_predicted") and needs_evidence_model("recompute_split0")
+    assert needs_evidence_model("recompute_split99_dialogue")
+    assert not needs_evidence_model("recompute_split100"), "all recency after the special tokens"
+    assert not any(needs_evidence_model(c) for c in ("cold", "recompute_tail", "recompute_rare", "hybrid_64"))
+
+
+def _split_setup(runner, extra):
+    conv, history, hist_ids, prompt_ids, _ = _setup_evidence(runner)
+    floor = len(runner.shared_prefix_ids(conv)) or 1
+    special = [i for i in range(floor, len(hist_ids)) if hist_ids[i] in runner._special_ids()]
+    runner.retrieval_tokens = len(special) + extra
+    runner.evidence_model = _LastUnitModel()
+    return conv, history, hist_ids, prompt_ids, floor, special
+
+
+@needs_torch
+def test_split_spends_the_budget_specials_then_recency_then_the_rankers_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, floor, special = _split_setup(runner, extra=6)
+    budget = runner.retrieval_tokens
+    spans = runner.segment_spans(conv, hist_ids, history, "split10", turn_idx=1)
+    got = {i for a, b in spans for i in range(a, b)}
+    assert len(got) == budget and min(got) >= floor, "exactly the budget, never the resident prefix"
+    assert set(special) <= got, "every special token first"
+    n_recent = -(-10 * budget // 100)  # ceil
+    newest = [i for i in range(len(hist_ids) - 1, floor - 1, -1) if i not in special]
+    assert set(newest[:n_recent]) <= got, "then the recency share"
+    c0, c1 = units(conv)[-1]  # _LastUnitModel ranks the document's last unit first
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    rest = got - set(special) - set(newest[:n_recent])
+    assert rest and all(i in top for i in rest), "the rest from the ranker's best unit"
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_split0_is_specials_plus_ranker_and_split100_needs_no_ranker(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, floor, special = _split_setup(runner, extra=3)
+    s0 = {
+        i for a, b in runner.segment_spans(conv, hist_ids, history, "split0", turn_idx=1) for i in range(a, b)
+    }
+    order = list(dict.fromkeys(runner._ranked_doc_positions(conv, hist_ids, history, 1, learned=True)))
+    assert s0 == set(special) | set([i for i in order if i not in special][:3])
+    runner.evidence_model = None  # split100 must not touch the ranker
+    s100 = {
+        i
+        for a, b in runner.segment_spans(conv, hist_ids, history, "split100", turn_idx=1)
+        for i in range(a, b)
+    }
+    newest = [i for i in range(len(hist_ids) - 1, floor - 1, -1) if i not in special]
+    assert s100 == set(special) | set(newest[:3])
+    with pytest.raises(RuntimeError, match="evidence_model"):
+        runner.segment_spans(conv, hist_ids, history, "split50", turn_idx=1)
+
+
+@needs_torch
+def test_run_turn_records_split_at_the_selectors_budget(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, prompt_ids, _, _ = _split_setup(runner, extra=4)
+    conds = ["cold", "recompute_tail", "recompute_split0", "recompute_split50"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert set(by) == set(conds)
+    n = runner.retrieval_tokens + len(prompt_ids)
+    assert by["recompute_tail"].prefill_tokens == by["recompute_split0"].prefill_tokens == n
+    assert by["recompute_split50"].prefill_tokens == n
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_split_rebuilds_the_same_in_one_pass(runner_and_conv):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, _, _ = _split_setup(runner, extra=4)
+    _, _, _, _, src_cache = _setup_evidence(runner)
+    got = {}
+    for single in (False, True):
+        runner.single_pass_rebuild = single
+        logits, _cache, past, _, _, n = runner.build_target_cache(
+            "recompute_split25", hist_ids, prompt_ids, src_cache, conv, 1, history
+        )
+        got[single] = (logits, past, n)
+    runner.single_pass_rebuild = False
+    runner.evidence_model = None
+    (l0, p0, n0), (l1, p1, n1) = got[False], got[True]
+    assert (p0, n0) == (p1, n1)
+    assert torch.allclose(l0, l1, atol=1e-4), (l0 - l1).abs().max()

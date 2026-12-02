@@ -25,6 +25,8 @@
 #              (rare20 also fits and runs the learned evidence ranker, predict/evidence_model.py)
 #              rare20_onepass: the same 20% selectors with the rebuild in one forward pass, for
 #              a fair TTFT (run with LIMIT_CFQ=20 LIMIT_CQA=10)
+#              split20 (TODO.md #8): one 20% budget split between the special tokens, recency and
+#              the learned ranker (recompute_split<P>), against tail and predicted; fits the ranker
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -42,8 +44,8 @@ mkdir -p logs
 exec > >(tee -a logs/runpod_rebuild.log) 2>&1
 
 STUDY="${STUDY:-recompute}"
-case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass) REPORT=$STUDY ;;
-  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20 or rare20_onepass"; exit 1 ;; esac
+case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass|split20) REPORT=$STUDY ;;
+  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20, rare20_onepass or split20"; exit 1 ;; esac
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -145,7 +147,7 @@ if [[ "$STUDY" == rare* ]]; then  # RaReCache's basis, once per map, then the pa
     echo "[rb] WARNING: the RaReCache fidelity check failed (logs/rb_rare_check.log); the study runs anyway"
   cat logs/rb_rare_check.log | grep -v '^\[' | tail -3
 fi
-if [[ "$STUDY" == rare20* ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
+if [[ "$STUDY" == rare20* || "$STUDY" == split* ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
   if [[ ! -f kvroute/data/predict/evidence_model.pkl ]]; then
     step evidence_model python -m kvroute.predict.evidence_model fit ||
       { echo "[rb] fitting the evidence model failed -- nothing else was run"; exit 1; }
@@ -193,6 +195,11 @@ elif [[ "$STUDY" == rare* ]]; then  # their selector against ours at one budget,
               --compare recompute_predicted:recompute_evidence
               --compare recompute_rare_dialogue:recompute_predicted_dialogue)
   fi
+elif [[ "$STUDY" == split* ]]; then  # the split budget against all-recency and all-ranker (TODO.md #8)
+  COMPARE=(--compare recompute_tail:recompute_split0 --compare recompute_tail:recompute_split25
+           --compare recompute_tail:recompute_split50 --compare recompute_predicted:recompute_split0
+           --compare recompute_predicted:recompute_split25 --compare recompute_predicted:recompute_split50
+           --compare recompute_tail:recompute_predicted --compare translated:recompute_special)
 elif [[ "$STUDY" == retrieved ]]; then  # BM25's choice against recency at 64 tokens, and the oracle
   COMPARE=(--compare hybrid_64:recompute_retrieved --compare translated:recompute_retrieved
            --compare recompute_retrieved:recompute_evidence

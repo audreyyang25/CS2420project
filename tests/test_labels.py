@@ -1754,12 +1754,15 @@ def test_predicted_spans_fill_the_budget_from_the_models_top_unit(runner_and_con
 
 
 @needs_torch
-@pytest.mark.parametrize("cond", ["recompute_evidence", "recompute_evidence_dialogue", "recompute_questions"])
+@pytest.mark.parametrize(
+    "cond", ["recompute_evidence", "recompute_evidence_dialogue", "recompute_questions", "recompute_attn"]
+)
 def test_single_pass_rebuild_matches_span_by_span(runner_and_conv, cond):
     import torch
 
     runner, _, _ = runner_and_conv
     conv, history, hist_ids, prompt_ids, src_cache = _setup_evidence(runner)
+    runner.attn_ranker = _ReversedRanker()
     spans = runner.segment_spans(conv, hist_ids, history, cond[len("recompute_") :], 1, src_cache)
     assert len(spans) >= 1
     got = {}
@@ -1792,3 +1795,131 @@ def test_single_pass_rebuild_of_everything_is_cold(runner_and_conv):
     logits, *_ = runner.rebuild_one_pass(src_cache, conv, hist_ids, [(floor, len(hist_ids))], prompt_ids)
     cold, _, _ = runner._prefill(runner.pair.tgt, hist_ids + prompt_ids)
     assert torch.allclose(logits, cold, atol=1e-4)
+
+
+# ------------------------------- recompute_attn: the 3B probe's attention, ranked by the attn ranker
+
+
+class _ReversedRanker:
+    """A stand-in AttnRanker that ranks the document's units in reverse order; it records what
+    it was given."""
+
+    def __init__(self):
+        self.calls = []
+
+    def rank(self, conv, t, last_answer, masses):
+        from kvroute.predict.evidence import units
+
+        self.calls.append((t, last_answer, masses.shape))
+        return list(reversed(units(conv)))
+
+
+class _MassRanker:
+    """A stand-in AttnRanker that ranks units by their total attention mass."""
+
+    def rank(self, conv, t, last_answer, masses):
+        from kvroute.predict.evidence import units
+
+        us, tot = units(conv), masses.sum((1, 2))
+        return [us[i] for i in sorted(range(len(us)), key=lambda i: (-tot[i], i))]
+
+
+@needs_torch
+def test_attn_spans_fill_the_budget_from_the_rankers_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.attn_ranker = ranker = _ReversedRanker()
+    spans = runner.segment_spans(conv, hist_ids, history, "attn", turn_idx=1, src_cache=src_cache)
+    covered = [i for a, b in spans for i in range(a, b)]
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(doc_a <= i < doc_b and i in top for i in covered)
+    # the 3B's own previous answer, and masses of [units, src layers, src query heads]
+    cfg = runner.pair.src.config
+    assert ranker.calls == [
+        (1, "revenue", (len(units(conv)), cfg.num_hidden_layers, cfg.num_attention_heads))
+    ]
+    # the source cache handed in is left as it was: the probe ran on a copy
+    assert src_cache.get_seq_length() == len(hist_ids)
+
+
+@needs_torch
+def test_attn_needs_a_ranker_and_a_source_cache(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    runner.attn_ranker = None
+    with pytest.raises(RuntimeError, match="attn_ranker"):
+        runner.segment_spans(conv, hist_ids, history, "attn", turn_idx=1, src_cache=src_cache)
+    runner._span_memo.clear()
+    runner.attn_ranker = _ReversedRanker()
+    with pytest.raises(RuntimeError, match="source cache"):
+        runner.segment_spans(conv, hist_ids, history, "attn", turn_idx=1, src_cache=None)
+
+
+@needs_torch
+def test_attn_reads_no_annotation_or_gold(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    runner.retrieval_tokens = 5
+    runner.attn_ranker = _MassRanker()
+    before = runner.attn_spans(conv, hist_ids, history, 1, src_cache)
+    conv.meta["evidence"] = [[], [[0, 3]]]
+    conv.reference = ["something", "else entirely"]
+    after = runner.attn_spans(conv, hist_ids, history, 1, src_cache)
+    assert before == after and sum(b - a for a, b in before) == 5
+
+
+@needs_torch
+def test_selector_time_is_added_to_ttft_only_with_the_flag(runner_and_conv, monkeypatch):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    now = [0.0]
+
+    def clock():  # 5 ms per reading
+        now[0] += 0.005
+        return now[0]
+
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    conds = ["cold", "recompute_tail"]
+    got = {}
+    for flag in (False, True):
+        runner.include_selector_time = flag
+        runner.__dict__.pop("_span_memo", None)  # created on first use
+        runner._selector_ms.clear()
+        recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+        got[flag] = {r.condition: r for r in recs}
+    assert "selector_ms" not in got[False]["recompute_tail"].features
+    assert "selector_ms" not in got[True]["cold"].features
+    sel = got[True]["recompute_tail"].features["selector_ms"]
+    assert sel == pytest.approx(5.0) and got[True]["recompute_tail"].ttft_ms >= sel
+    # quality is untouched by the flag
+    for c in conds:
+        assert got[True][c].output == got[False][c].output
+        assert got[True][c].kl_cold_vs_cond == got[False][c].kl_cold_vs_cond
+
+
+@needs_torch
+def test_the_pinned_date_reaches_every_rendering(runner_and_conv):
+    from kvroute.labels.run import LabelRunner
+
+    class Recording(StubTokenizer):
+        def __init__(self):
+            self.kws = []
+
+        def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=True, **kw):
+            self.kws.append(kw)
+            return super().apply_chat_template(messages, add_generation_prompt, tokenize, **kw)
+
+    runner, _, _ = runner_and_conv
+    conv = _conv_with_evidence()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    for date, want in (("26 Jul 2024", {"date_string": "26 Jul 2024"}), (None, {})):
+        runner.pair.tok = tok = Recording()
+        LabelRunner(runner.pair, None, date_string=date).split_prompt(conv, 1, history)
+        assert tok.kws and all(kw == want for kw in tok.kws)

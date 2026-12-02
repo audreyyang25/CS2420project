@@ -36,6 +36,12 @@ class AttnRanker:
         if conv.benchmark not in self.models:
             raise KeyError(f"no attn ranker for benchmark {conv.benchmark!r}; have {sorted(self.models)}")
         heads, trees = self.models[conv.benchmark]
+        n_units, n_feat = len(units(conv)), heads[0].n_features_in_  # the StandardScaler's width
+        if masses.ndim != 3 or masses.shape[0] != n_units or masses.shape[1] * masses.shape[2] != n_feat:
+            raise ValueError(
+                f"{conv.conv_id}: masses of shape {masses.shape}, expected [{n_units} units, layers x heads "
+                f"= {n_feat}] (wrong model or extraction)"
+            )
         # [U, layers, heads] -> [U, layers*heads], layer-major: the order Turn.attn is stored in
         h = heads.predict_proba(np.log(masses.reshape(masses.shape[0], -1).astype(np.float32) + EPS))[:, 1]
         x = np.asarray(turn_features(conv, t, last_answer), dtype=np.float32)

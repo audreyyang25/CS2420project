@@ -52,3 +52,18 @@ def test_an_unknown_benchmark_is_an_error(tmp_path):
     x.conv.benchmark = "quac"
     with pytest.raises(KeyError, match="quac"):
         ranker.scores(x.conv, x.t, None, _masses(x))
+
+
+def test_masses_of_the_wrong_shape_are_refused(tmp_path):
+    from kvroute.predict.attn_ranker import fit
+
+    train = _turns(tmp_path, range(20), "train")
+    ranker = fit({"coqa": train}, seed=0)
+    x = train[0]
+    m = _masses(x)
+    with pytest.raises(ValueError, match="wrong model or extraction"):
+        ranker.scores(x.conv, x.t, None, m[:, :, :-1])  # one head short per layer
+    with pytest.raises(ValueError, match="wrong model or extraction"):
+        ranker.scores(x.conv, x.t, None, m[:-1])  # one unit short
+    with pytest.raises(ValueError, match="wrong model or extraction"):
+        ranker.scores(x.conv, x.t, None, m.reshape(m.shape[0], -1))  # not [U, layers, heads]

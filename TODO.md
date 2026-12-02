@@ -1,7 +1,8 @@
 # TODO: question-aware selective recompute for translated KV caches
 
-Written 2026-12-01 (Audrey). Branch `evidence-recompute`. The results behind each line are in
-RESULTS.md (sections dated 2026-11-30 and 2026-12-01); the code map is in CLAUDE.md.
+Written 2026-12-01 (Audrey), updated 2026-12-02 with the 20% head-to-head and the one-pass timing.
+Branch `evidence-recompute`. The results behind each line are in RESULTS.md (sections dated
+2026-11-30 to 2026-12-02); the code map is in CLAUDE.md.
 
 ## Project focus
 
@@ -19,7 +20,18 @@ The main thing left to test is **which predictor of "what to rebuild" works best
 analysis is that predictor against RaReCache, against recency, and against a cold rebuild, on
 accuracy and on time to first token.
 
-## Done so far (Audrey, 2026-12-01; 3B → 8B, dev split, dedicated A40)
+## Where it stands (2026-12-02)
+
+At 20% of the history, **our ranker ties RaReCache, and no selector beats recency on accuracy**: all
+land 1–5 points from cold, and no paired difference is significant. Recency stays closest to cold's
+predictions (lowest KL). Rebuilt in one pass, every selector costs the same, 0.74–0.81× cold's time
+to first token, so **the selectors now compete on accuracy alone**. The annotated evidence at 2–5% of
+the history still beats every selector at 18% on CoQA/QuAC (by 3–9 points): the open problem is
+finding the evidence **precisely**, not rebuilding more of it. Rebuilding more than the evidence
+appears to hurt; a guess at why is that exactly rebuilt irrelevant text pulls the answer toward it,
+as the pointer check showed exact text does. Not tested.
+
+## Done so far (Audrey, 2026-12-01/02; 3B → 8B, dev split, dedicated A40)
 
 - **Evidence study** (with Ben's rebuild study as the base): rebuilding the annotated evidence beats
   random spans of the same size by 8–13 points and recency by 6–13 (CoQA/QuAC); on QuAC it beats
@@ -37,13 +49,21 @@ accuracy and on time to first token.
     each question and the previous answer, position relative to the previous answer, unit shape,
     question vagueness.
   - Offline it finds **0.81 / 0.55 / 0.33** of the evidence, against BM25's 0.43 / 0.40 / 0.18.
-  - On the GPU as `recompute_predicted`: running now.
+  - On the GPU at 20% (`recompute_predicted`): loss vs cold 3.7 / 0.9 / 4.8 points. Ties RaReCache
+    (−1.2 / +0.5 / −1.5) and recency (−2.5 / +2.9 / −2.1), none significant; significantly worse
+    KL than recency on all three, and significantly worse than BM25 on QuAC (−3.1).
 - **RaReCache reimplemented** (`translate/rare.py`; no code released): their rank-disagreement
   score, checked against the paper's definition by `tests/test_rare.py`.
-- **Running (pod `kvroute-rare20`):** `STUDY=rare20`. Every selector rebuilds 20% of the history:
-  RaReCache, the boosted trees, BM25, recency (`tail`), plus the annotated evidence, dialogue,
-  cold, translated and nohist, on the same 120 dev conversations. Copy results to
-  `kvroute/data/rare20_runpod_2026-12-01/`.
+- **20% head-to-head** (`STUDY=rare20`, 60 ConvFinQA + 30 CoQA + 30 QuAC): loss vs cold, points,
+  ConvFinQA / CoQA / QuAC: recency 1.2 / 3.8 / 2.7, BM25 6.7 / 1.9 / 1.7, ranker 3.7 / 0.9 / 4.8,
+  RaReCache 2.5 / 1.4 / 3.3, evidence (2–5%) 3.1 / −1.4 / −4.5. Adding every earlier turn to any
+  selector brings it within ~2.6 points of cold. Per-turn choice among the four is worth at most
+  +2.5 points (CoQA, by KL). Records in `kvroute/data/rare20_runpod_2026-12-01/`.
+- **Single-pass rebuild** (`rebuild.single_pass`, `STUDY=rare20_onepass`): every selector at 20%
+  reads 0.74 / 0.81 / 0.74× cold, identical to recency; selection costs 1–2 ms (inside the clock);
+  translation, 48–68 ms, is now the bigger cost. Quality matches the span-by-span run. Records in
+  `kvroute/data/onepass_runpod_2026-12-02/`.
+- **RaReCache check:** our reimplementation's layer overlap reads 0.46 where the paper gives 0.87.
 
 ## Next: other predictors of what to rebuild
 
@@ -54,7 +74,7 @@ Every predictor ranks the document's units (or tokens) for a turn and is scored 
 
 | # | Predictor | Trained on | Why try it | Cost at serving |
 |---|---|---|---|---|
-| 1 | **Gradient-boosted trees over hand-built features** | annotations | **done** | <1 ms, CPU |
+| 1 | **Gradient-boosted trees over hand-built features** | annotations | **done**: ties RaReCache and recency at 20% | <1 ms, CPU |
 | 2 | Trees + a dense-retriever score (bge / e5) and a cross-encoder score as extra features | annotations | adds paraphrase matching, which BM25 cannot do; the trees learn when to trust it | one embedding per turn; a cross-encoder is ~10s of ms |
 | 3 | A fine-tuned cross-encoder reading (question + recent dialogue, unit) | annotations | reads the words instead of scores of them | ~10s of ms per turn on GPU |
 | 4 | The 3B's own attention from the question to the document (ProphetKV-style), document tokens only | nothing (zero-shot) | ProphetKV (ICML 2026) works within one model at 20%; RaReCache says attention fails across models because of sink/template tokens. Restricting to document tokens tests that | one 3B pass over the question; the 3B cache is exact |
@@ -64,6 +84,19 @@ Every predictor ranks the document's units (or tokens) for a turn and is scored 
 | 8 | Split the budget: some recent tokens (the last answer, the template's special tokens) + some predicted units | none / tuned on train | recency won at 64 tokens on ConvFinQA partly because it covers special tokens, which the translator handles worst | as #1. **Built (Ben, 2026-12-01), not yet run on a GPU:** `recompute_split<P>` (special tokens first, then P% of the budget on recency, then the ranker); `STUDY=split20` runs split0/25/50 against `tail` and `predicted` at 20% |
 | 9 | A per-turn router choosing among selectors | dev records, cross-validated by conversation (train would score the ranker in-sample) | the headroom check shows 3–4 points if it can be predicted | <1 ms. **Built (Ben, 2026-12-01):** `python -m kvroute.predict.selector_router`, CPU, from records. A pilot on the 2026-11-30 records (unequal budgets) captured little; the real test is on the rare20 / split20 records |
 
+**Priority after the 20% run (2026-12-02).** Coverage is not the bottleneck: at 18% the ranker
+already holds much of the evidence and still loses to the evidence alone. So try **precision** first,
+and keep the tail, which recency shows carries the template tokens and the last answer:
+- **10. Small and precise:** rebuild only the ranker's top one or two units plus the recent tail
+  (#8 with the budget split fixed by the ranker). The union `recompute_predicted_tail` exists, but its
+  parts share one `selector` budget, so a per-part budget (top-k units for `predicted`) is a small code
+  change. Offline the top unit
+  is evidence 0.84 / 0.54 / 0.31 of the time. First thing to run.
+- **11. Rebuild only when confident:** size the rebuild from the ranker's score (a confident top unit
+  alone; a flat score falls back to recency). Also a per-turn quality signal for the router.
+- Then #6 (outcomes, which would learn to avoid distractors) and #4 (the 3B's attention, as a feature
+  of the trees). #2 and #3 mainly raise coverage, so they come later.
+
 Notes:
 - The trees never read the words; #2, #3 and #5 do.
 - #6 needs labels from the GPU: start with a small train subset.
@@ -71,16 +104,19 @@ Notes:
 
 ## Before the final analysis
 
-- [ ] **Rebuild scattered positions in one forward pass.** Every scattered span is currently its own
-      pass (`recompute_S` in `labels/run.py`), so the time to first token of every selector except
-      recency is an upper bound, 0.8–1.6× cold. Pass all selected positions together, with their
-      own position ids, on top of the translated cache, as `hybrid_N` does for one span. Without
-      this the time comparison is unfair to every selector, ours included.
-- [ ] Add the selector's own time to the time to first token: ranking, embedding, or the 3B
-      attention pass. CPU text ranking is ~1 ms today and is left out.
+- [x] **Rebuild scattered positions in one forward pass** (2026-12-02, `rebuild.single_pass`). Use
+      it for every new timing run.
+- [x] The selector's own time is in the time to first token: spans are chosen inside
+      `build_target_cache`, so inside the clock (1–2 ms for the trees and RaReCache). A selector that
+      needs a GPU pass (#3, #4) must stay inside it too.
+- [ ] Check the RaReCache reimplementation's layer overlap (0.46 vs the paper's 0.87) before calling
+      it their method.
 - [ ] **Final numbers on the test split**, in one run, after the predictor and the budget are
       chosen on dev. Nothing so far has run on test.
 - [ ] More conversations if the intervals stay wide: dev has 30–60 per benchmark.
+- [ ] A pair with a real capability gap (8B → 70B, FP8). The 3B and 8B score nearly the same here, so
+      loss against cold cannot show whether the 8B's extra ability survives translation; report the
+      share of the small → large gap retained there. KL and gold ΔNLL against cold are unaffected.
 
 ## Final analysis: what the paper reports
 

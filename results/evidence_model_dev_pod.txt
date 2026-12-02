@@ -1,0 +1,13 @@
+learned evidence ranker vs BM25 (same query); gain = learned - bm25 [95% CI, by conversation]
+convfinqa: 1841 turns, 691 conversations
+  top1           learned 0.844  bm25 0.470  gain +0.374 [+0.344, +0.405]
+  coverage_x1    learned 0.816  bm25 0.430  gain +0.386 [+0.358, +0.416]
+  coverage_x4    learned 0.936  bm25 0.572  gain +0.364 [+0.337, +0.391]
+coqa: 20043 turns, 1419 conversations
+  top1           learned 0.541  bm25 0.385  gain +0.156 [+0.148, +0.164]
+  coverage_x1    learned 0.548  bm25 0.403  gain +0.145 [+0.138, +0.152]
+  coverage_x4    learned 0.669  bm25 0.557  gain +0.112 [+0.106, +0.119]
+quac: 11656 turns, 2303 conversations
+  top1           learned 0.316  bm25 0.158  gain +0.158 [+0.148, +0.168]
+  coverage_x1    learned 0.333  bm25 0.180  gain +0.153 [+0.144, +0.163]
+  coverage_x4    learned 0.525  bm25 0.328  gain +0.196 [+0.185, +0.207]

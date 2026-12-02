@@ -1,0 +1,29 @@
+candidates: recompute_tail, recompute_rare, recompute_predicted, recompute_retrieved; the oracle chooses each turn by dnll
+
+convfinqa: 163 turns, 60 conversations; best fixed = recompute_tail; oracle picks recompute_tail 36%, recompute_rare 22%, recompute_predicted 23%, recompute_retrieved 19%
+                           drop (pts)        kl      dnll
+  recompute_tail                1.227     0.132    -0.111
+  recompute_rare                2.454     0.137     0.048
+  recompute_predicted           3.681     0.349    -0.069
+  recompute_retrieved           6.748     0.434     0.031
+  per-turn oracle              -3.067     0.197    -0.532
+  headroom (fixed - oracle): drop +4.294 [-0.578, +9.376]; kl -0.065 [-0.146, -0.001]; dnll +0.421 [+0.317, +0.534]
+
+coqa: 387 turns, 30 conversations; best fixed = recompute_retrieved; oracle picks recompute_tail 24%, recompute_rare 25%, recompute_predicted 29%, recompute_retrieved 21%
+                           drop (pts)        kl      dnll
+  recompute_tail                3.846     0.132    -0.044
+  recompute_rare                1.384     0.163    -0.059
+  recompute_predicted           0.909     0.181    -0.138
+  recompute_retrieved           1.899     0.171    -0.159
+  per-turn oracle              -3.289     0.155    -0.378
+  headroom (fixed - oracle): drop +5.187 [+3.201, +7.335]; kl +0.016 [-0.016, +0.054]; dnll +0.219 [+0.176, +0.270]
+
+quac: 196 turns, 30 conversations; best fixed = recompute_tail; oracle picks recompute_tail 45%, recompute_rare 24%, recompute_predicted 15%, recompute_retrieved 16%
+                           drop (pts)        kl      dnll
+  recompute_tail                2.730     0.078     0.012
+  recompute_rare                3.349     0.103     0.068
+  recompute_predicted           4.834     0.118     0.091
+  recompute_retrieved           1.703     0.120     0.083
+  per-turn oracle               0.006     0.088    -0.060
+  headroom (fixed - oracle): drop +2.725 [-0.168, +5.804]; kl -0.010 [-0.021, +0.001]; dnll +0.073 [+0.056, +0.094]
+

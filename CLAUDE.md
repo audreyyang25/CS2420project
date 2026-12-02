@@ -49,7 +49,8 @@ anything under `kvroute/`.
   needed. Compare parts per token rebuilt: every rebuilt span, and then the prompt, is its own
   forward pass (`hybrid_N` runs tail + prompt in one, and each pass of the 8B costs ~20 ms on an A40
   just to read the weights), so `recompute_S`'s TTFT is an upper bound. Even `recompute_dialogue`
-  reads 0.82× cold where `hybrid_64`, nearly the same tokens, reads 0.61×.
+  reads 0.82× cold where `hybrid_64`, nearly the same tokens, reads 0.61×. (Fixed 2026-12-02 by
+  `rebuild.single_pass: true`: see the one-pass bullet below.)
   Configs `labels_recompute_{convfinqa,convqa}` (3B → 8B, src rollout, dev; outside the router's
   globs); `python -m kvroute.labels.rebuild` puts every handoff on quality (accuracy, KL, ΔNLL, the
   share of the nohist → cold gap closed) against cost (share of the history rebuilt, TTFT vs cold).
@@ -86,13 +87,42 @@ anything under `kvroute/`.
   CoQA/QuAC, an upper bound. Configs `labels_retrieved_*`; `STUDY=retrieved bash runpod_rebuild.sh`
   (~3 h on an A40); reports `results/retrieved_2026-12-01.*`, `results/headroom_retrieved_*.txt`;
   records on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`).
-- **Built 2026-12-01, offline only: a ranker trained on the annotations** (`predict/evidence_model.py`;
+- **Built 2026-12-01: a ranker trained on the annotations** (`predict/evidence_model.py`;
   RESULTS.md). Gradient boosting over the document's units from pre-answer features (BM25 to each
   question and the previous answer, position relative to the previous answer, unit shape), one model
   per benchmark, fit on train. On dev it covers 0.81 / 0.55 / 0.33 of the evidence (ConvFinQA / CoQA /
   QuAC) against BM25's 0.43 / 0.40 / 0.18. `recompute_predicted` puts it on the GPU (config
-  `evidence_model.path`); it is in `labels_rare20_*`, and `STUDY=rare20` fits it on the pod first,
-  because scikit-learn pickles do not travel between versions.
+  `evidence_model.path`); `STUDY=rare20*` fits it on the pod first, because scikit-learn pickles do
+  not travel between versions.
+- **RaReCache's selector, reimplemented** (`kvroute/translate/rare.py`): Sarkar et al. 2026 (arXiv
+  2610.11358) Sec. 3.2 from the paper (no code released). A token's score is the part of its centred
+  predicted K/V outside the top-128 principal directions of the map's calibration predictions, summed
+  over layers and K/V. It reads only the translation, never the question or the target.
+  `tests/test_rare.py` checks it against the paper's long-form reduced-rank definition.
+  `recompute_rare` and `recompute_tail` (recency) share the selectors' budget (`selector.tokens` or
+  `selector.fraction`) with `recompute_retrieved` and `recompute_predicted`. `STUDY=rare*` fits the
+  basis first (stage with `STAGE_CALIB=1`); its `--check` read a layer-8-vs-24 overlap of **0.46
+  where the paper gives 0.87**, so call it "RaReCache as we read the paper".
+- **Done 2026-12-01 (A40, dev, 3B → 8B; RESULTS.md): every selector at 20% of the history.**
+  Recency, BM25, the ranker and RaReCache each rebuild 20% (`labels_rare20_*`; `STUDY=rare20`,
+  ~11 h for 60 ConvFinQA + 30 CoQA + 30 QuAC). Loss vs cold, points: recency 1.2 / 3.8 / 2.7, BM25
+  6.7 / 1.9 / 1.7, ranker 3.7 / 0.9 / 4.8, RaReCache 2.5 / 1.4 / 3.3 (ConvFinQA / CoQA / QuAC).
+  **The ranker ties RaReCache and no selector beats recency on accuracy** (no paired difference
+  significant); recency has the lowest KL on all three, significantly below the ranker's. The
+  annotated evidence at 2–5% still beats the ranker and RaReCache at 18% by 3–9 points on CoQA/QuAC,
+  so precision, not budget, is the gap. Per-turn choice among the four (`labels/headroom.py`) is worth
+  at most +2.5 (CoQA, by KL). Reports `results/rare20_2026-12-01.*`, `results/headroom_rare20_*.txt`;
+  records on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
+- **Done 2026-12-02 (A40; RESULTS.md): the single-pass rebuild and its timing.**
+  `rebuild.single_pass: true` (`LabelRunner.rebuild_one_pass`) rebuilds every selected position and
+  the prompt in **one** forward pass under an additive mask, then scatters the new KV into place; the
+  same cache as span by span (`tests/test_labels.py`), and on the GPU 95–98% identical outputs with
+  KL differences at the bf16 floor. TTFT at 20%: **0.74 / 0.81 / 0.74× cold for every selector**
+  (to 0.1 ms), translated 0.62 / 0.72 / 0.60; choosing the tokens costs 1–2 ms inside the clock;
+  translation (48–68 ms) is now the larger part. So the selectors differ only in accuracy. Configs
+  `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `results/rare20_onepass_2026-12-02.*`;
+  records on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`). Any new scattered
+  `recompute_S` timing should use `single_pass`.
 - **Built 2026-12-01 (Ben), TODO.md #8 and #9.** `recompute_split<P>` spends the selector budget on
   every special token first, then P% of it on recency, then the evidence ranker's units
   (`LabelRunner.split_spans`; a segment name may now end in a number, schema.CONDITION_RE).
@@ -103,16 +133,6 @@ anything under `kvroute/`.
   score) relative to the first from pre-answer inputs, cross-validated by conversation on dev (train
   would score the ranker in-sample), against the best fixed selector per benchmark and the oracle.
   A pilot on the 2026-11-30 records (unequal budgets) captured little; its real input is rare20 / split20.
-- **Built 2026-12-01, not yet run on a GPU: RaReCache's selector on our benchmarks.**
-  `kvroute/translate/rare.py` reimplements Sarkar et al. 2026 (arXiv 2610.11358) Sec. 3.2 from the paper
-  (no code released): a token's score is the part of its centred predicted K/V outside the top-128
-  principal directions of the map's calibration predictions, summed over layers and K/V. It reads
-  only the translation, never the question or the target. `tests/test_rare.py` checks it against
-  the paper's long-form reduced-rank definition. `recompute_rare` and `recompute_tail` (recency)
-  share the selectors' budget (`selector.tokens` or `selector.fraction`) with `recompute_retrieved`.
-  Configs `labels_rare_*` (64 tokens) and `labels_rare20_*` (20%); `STUDY=rare` or `rare20 bash
-  runpod_rebuild.sh` fits the basis first (stage with `STAGE_CALIB=1`), then `--check` reports the
-  share of its budget on special tokens and a layer-overlap figure the paper gives as 0.87.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

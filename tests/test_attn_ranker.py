@@ -67,3 +67,14 @@ def test_masses_of_the_wrong_shape_are_refused(tmp_path):
         ranker.scores(x.conv, x.t, None, m[:-1])  # one unit short
     with pytest.raises(ValueError, match="wrong model or extraction"):
         ranker.scores(x.conv, x.t, None, m.reshape(m.shape[0], -1))  # not [U, layers, heads]
+
+
+def test_n_features_is_the_heads_width(tmp_path):
+    from kvroute.predict.attn_ranker import fit
+
+    train = _turns(tmp_path, range(20), "train")
+    ranker = fit({"coqa": train}, seed=0)
+    m = _masses(train[0])
+    assert ranker.n_features("coqa") == m.shape[1] * m.shape[2]
+    with pytest.raises(KeyError, match="quac"):
+        ranker.n_features("quac")

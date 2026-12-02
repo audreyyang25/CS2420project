@@ -39,6 +39,7 @@ import statistics
 import sys
 import time
 import zlib
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -258,10 +259,14 @@ class LabelRunner:
         # A pinned date for the chat template (Llama 3.x stamps today's date into the system header
         # otherwise), passed to every rendering. None keeps the template's own default.
         self.date_string = date_string
-        # Add a selector's wall time (its first, untimed computation per turn) to the TTFT of its
-        # recompute_* records, and record it as features["selector_ms"]. Off: records unchanged.
+        # Add a selector's own compute (ranker / probe / scorer, CUDA-synchronised; boundaries and
+        # cache copies excluded) to the TTFT of its recompute_* records as features["selector_ms"],
+        # and keep the whole first computation as features["selection_total_ms"] (never added to
+        # TTFT). Off: records unchanged.
         self.include_selector_time = bool(include_selector_time)
-        self._selector_ms: dict = {}
+        self._selection_total_ms: dict = {}  # memo key -> the whole first segment_spans computation
+        self._selector_core_ms: dict = {}  # memo key -> that selector's own compute (unions: the sum)
+        self._core_key = None  # the memo key `_core_timer` charges, set by segment_spans
         # recompute_S in ONE forward pass (rebuild_one_pass) instead of one pass per span
         # (rebuild_spans). Same cache up to floating-point order; a TTFT a server could reach.
         self.single_pass_rebuild = bool(single_pass_rebuild)
@@ -453,7 +458,10 @@ class LabelRunner:
             )
         floor = len(self.shared_prefix_ids(conv)) or 1
         H = len(hist_ids)
-        chosen = select(scores(self.tr, self.rare_basis, src_cache, H), self.selector_budget(H, floor), floor)
+        with self._core_timer():
+            chosen = select(
+                scores(self.tr, self.rare_basis, src_cache, H), self.selector_budget(H, floor), floor
+            )
         if not chosen:
             raise RuntimeError(f"{conv.conv_id}: nothing to recompute after the resident prefix")
         return _runs(chosen)
@@ -487,9 +495,11 @@ class LabelRunner:
         if learned:
             if self.evidence_model is None:
                 raise RuntimeError(f"{conv.conv_id}: recompute_predicted needs evidence_model.path")
-            ranked = self.evidence_model.rank(conv, turn_idx, last)
+            with self._core_timer():
+                ranked = self.evidence_model.rank(conv, turn_idx, last)
         else:
-            ranked = rank(conv, turn_idx, prev=1, last_answer=last)
+            with self._core_timer():
+                ranked = rank(conv, turn_idx, prev=1, last_answer=last)
         for c0, c1 in ranked:
             a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
             new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
@@ -507,7 +517,7 @@ class LabelRunner:
         highest: the 3B (the source) runs this turn's prompt on a copy of its own history cache, its
         question->unit attention is recomputed (predict.attn_rows), and trees + learned heads rank
         the units (predict.attn_ranker). No annotation or gold answer of THIS conversation is read."""
-        from kvroute.predict.attn_rows import question_unit_masses
+        from kvroute.predict import attn_rows
         from kvroute.predict.evidence_3b import message_spans
 
         if self.attn_ranker is None or src_cache is None:
@@ -529,15 +539,22 @@ class LabelRunner:
             raise RuntimeError(
                 f"{conv.conv_id} turn {turn_idx}: no units, no question, or a misaligned rendering"
             )
-        masses = question_unit_masses(
-            self.pair.load("src"), self._prefix_copy_src(src_cache, H), prompt_ids, H, qspans[-1], uspans
-        )
+        model, cache = self.pair.load("src"), self._prefix_copy_src(src_cache, H)
+        # A shape, unit or benchmark the ranker cannot handle is this turn's failure, not the run's:
+        # as a RuntimeError `run_turn` logs it as a [skip] and labels the other conditions.
+        try:
+            with self._core_timer():
+                masses = attn_rows.question_unit_masses(model, cache, prompt_ids, H, qspans[-1], uspans)
+                ranked = self.attn_ranker.rank(conv, turn_idx, last, masses)
+        except (ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: attn selector: {e}") from e
+        del cache
         lo = len(self.shared_prefix_ids(conv)) or 1
         doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
         doc_a = max(doc_a, lo)
         budget = self.selector_budget(H, lo)
         chosen: set[int] = set()
-        for c0, c1 in self.attn_ranker.rank(conv, turn_idx, last, masses):
+        for c0, c1 in ranked:
             a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
             new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
             chosen.update(new[: budget - len(chosen)])
@@ -552,6 +569,22 @@ class LabelRunner:
         if self.dev.type == "cuda":
             torch.cuda.synchronize()
         return time.perf_counter()
+
+    @contextmanager
+    def _core_timer(self):
+        """Charge the enclosed block (a selector's own compute) to the memo key segment_spans is
+        computing, CUDA-synchronised. A no-op unless include_selector_time is on."""
+        key = self._core_key
+        if not self.include_selector_time or key is None:
+            yield
+            return
+        t0 = self._sync_clock()
+        try:
+            yield
+        finally:
+            self._selector_core_ms[key] = (
+                self._selector_core_ms.get(key, 0.0) + (self._sync_clock() - t0) * 1e3
+            )
 
     def segment_spans(
         self,
@@ -579,22 +612,48 @@ class LabelRunner:
 
         Remembered per turn: finding the boundaries re-renders the chat template, which must not be
         charged to TTFT. The first (warm-up) repeat computes them; the timed repeats reuse them.
+        With include_selector_time, each part's own compute (`_core_timer`) is kept per memo key
+        for `_one` to charge to TTFT (a union: the sum of its parts), and the whole first
+        computation as `selection_total_ms`.
         """
         memo = self.__dict__.setdefault("_span_memo", {})
         key = (conv.conv_id, len(hist_ids), turn_idx, name, self.shared_prefix_resident)
         if key in memo:
             return memo[key]
-        # The selection's own wall time, first computation only (later repeats read the memo):
-        # `_one` adds it to TTFT when include_selector_time is on. A union is timed as a whole.
+        # The whole first computation (later repeats read the memo), kept as selection_total_ms.
         t0 = self._sync_clock()
         if "_" in name:
             parts = [
                 self.segment_spans(conv, hist_ids, history, p, turn_idx, src_cache) for p in name.split("_")
             ]
             spans = _runs(sorted({i for ps in parts for a, b in ps for i in range(a, b)}))
-            self._selector_ms[key] = (self._sync_clock() - t0) * 1e3
+            self._selection_total_ms[key] = (self._sync_clock() - t0) * 1e3
+            # each part's own compute, recorded when it was computed (here or memoised earlier)
+            self._selector_core_ms[key] = sum(
+                self._selector_core_ms.get((*key[:3], p, key[4]), 0.0) for p in name.split("_")
+            )
             memo[key] = spans
             return spans
+        self._selector_core_ms[key] = 0.0  # stays 0 for selectors that run no model or ranker
+        self._core_key = key
+        try:
+            spans = self._segment_spans_uncached(conv, hist_ids, history, name, turn_idx, src_cache)
+        finally:
+            self._core_key = None
+        self._selection_total_ms[key] = (self._sync_clock() - t0) * 1e3
+        memo[key] = spans
+        return spans
+
+    def _segment_spans_uncached(
+        self,
+        conv: Conversation,
+        hist_ids: list[int],
+        history: list[dict],
+        name: str,
+        turn_idx: int | None,
+        src_cache,
+    ) -> list[tuple[int, int]]:
+        """`segment_spans` for one (non-union) name, without the memo."""
         if name == "rare":
             spans = self.rare_spans(conv, hist_ids, src_cache)
         elif name == "tail":  # recency at the selectors' budget: hybrid_N with N = selector_budget
@@ -625,8 +684,6 @@ class LabelRunner:
         spans = [(max(a, floor), b) for a, b in spans if b > max(a, floor)]
         if not spans:
             raise RuntimeError(f"{conv.conv_id}: segment {name!r} is empty here")
-        self._selector_ms[key] = (self._sync_clock() - t0) * 1e3
-        memo[key] = spans
         return spans
 
     def _message_spans(
@@ -1458,11 +1515,13 @@ class LabelRunner:
         extra = dict(extra_features or {})
         m = CONDITION_RE.match(cond)
         if self.include_selector_time and m and m.group("seg"):
-            # the selection ran once, in the first (warm-up) repeat; charge it to every timed one
+            # the selection ran once, in the first (warm-up) repeat; charge only the selector's own
+            # compute to every timed one. The whole computation is recorded, never added to TTFT.
             key = (conv.conv_id, len(hist_ids), turn_idx, m.group("seg"), self.shared_prefix_resident)
-            sel_ms = float(self._selector_ms.get(key, 0.0))
+            sel_ms = float(self._selector_core_ms.get(key, 0.0))
             ttft_ms += sel_ms
             extra["selector_ms"] = sel_ms
+            extra["selection_total_ms"] = float(self._selection_total_ms.get(key, 0.0))
 
         ids, text = self._greedy(self.pair.tgt, logits, cache, past_len, self.max_new_tokens)
         assert ids[0] == first
@@ -1545,6 +1604,26 @@ def timing_note(warmup: int, repeats: int) -> str:
     if repeats == 1 and warmup == 0:
         return "single shot, no warmup"
     return f"median of {repeats} after {warmup} warmup"
+
+
+def check_attn_ranker(ranker, benchmarks, src_n_layers: int, src_n_heads: int) -> None:
+    """Refuse, before any labelling, a ranker that lacks one of the run's benchmarks or was fitted
+    on attention of another width than the source model's layers x heads (e.g. on the 3B, for a
+    *_down pair whose source is the 8B). SystemExit names what is wrong."""
+    missing = [b for b in benchmarks if b not in ranker.models]
+    if missing:
+        raise SystemExit(
+            f"recompute_attn: the attn ranker has no model for {missing}; it has {sorted(ranker.models)}"
+        )
+    want = int(src_n_layers) * int(src_n_heads)
+    for b in benchmarks:
+        got = ranker.n_features(b)
+        if got != want:
+            raise SystemExit(
+                f"recompute_attn: the attn ranker for {b!r} was fitted on {got} attention features, but "
+                f"the source model has {src_n_layers} layers x {src_n_heads} heads = {want}; refit it "
+                "on this pair's source model"
+            )
 
 
 def iter_conversations(benchmarks, split, limit, jsonl_path=None):
@@ -1692,6 +1771,11 @@ def main(argv=None) -> int:
             )
         attn_ranker = AttnRanker.load(ar_path)
         log.info("[run] attn ranker from %s (%s)", ar_path, attn_ranker.meta)
+        src_cfg = pair.load("src").config  # already loaded by ModelPair; idempotent
+        src_cfg = getattr(src_cfg, "text_config", None) or src_cfg
+        check_attn_ranker(
+            attn_ranker, cfg["benchmarks"], src_cfg.num_hidden_layers, src_cfg.num_attention_heads
+        )
     rare_basis = None
     if any("rare" in c.split("_") for c in conditions):
         from kvroute.translate.rare import RareBasis

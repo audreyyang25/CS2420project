@@ -32,6 +32,12 @@ class AttnRanker:
     def __init__(self, models: dict, meta: dict):
         self.models, self.meta = models, meta  # bench -> (heads_lr, trees)
 
+    def n_features(self, bench: str) -> int:
+        """The attention width the heads were fitted on: layers x heads of the probe model."""
+        if bench not in self.models:
+            raise KeyError(f"no attn ranker for benchmark {bench!r}; have {sorted(self.models)}")
+        return int(self.models[bench][0][0].n_features_in_)  # the StandardScaler's width
+
     def scores(self, conv, t: int, last_answer, masses: np.ndarray) -> np.ndarray:
         if conv.benchmark not in self.models:
             raise KeyError(f"no attn ranker for benchmark {conv.benchmark!r}; have {sorted(self.models)}")

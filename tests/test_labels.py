@@ -1890,14 +1890,16 @@ def test_selector_time_is_added_to_ttft_only_with_the_flag(runner_and_conv, monk
     got = {}
     for flag in (False, True):
         runner.include_selector_time = flag
-        runner.__dict__.pop("_span_memo", None)  # created on first use
-        runner._selector_ms.clear()
+        _reset_selection(runner)
         recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
         got[flag] = {r.condition: r for r in recs}
-    assert "selector_ms" not in got[False]["recompute_tail"].features
-    assert "selector_ms" not in got[True]["cold"].features
-    sel = got[True]["recompute_tail"].features["selector_ms"]
-    assert sel == pytest.approx(5.0) and got[True]["recompute_tail"].ttft_ms >= sel
+    for k in ("selector_ms", "selection_total_ms"):
+        assert k not in got[False]["recompute_tail"].features
+        assert k not in got[True]["cold"].features
+    # `tail` runs no model or ranker: nothing is charged to TTFT, but the whole computation
+    # (boundaries, two clock readings = 5 ms) is kept for the record
+    feats = got[True]["recompute_tail"].features
+    assert feats["selector_ms"] == 0.0 and feats["selection_total_ms"] == pytest.approx(5.0)
     # quality is untouched by the flag
     for c in conds:
         assert got[True][c].output == got[False][c].output
@@ -1923,3 +1925,188 @@ def test_the_pinned_date_reaches_every_rendering(runner_and_conv):
         runner.pair.tok = tok = Recording()
         LabelRunner(runner.pair, None, date_string=date).split_prompt(conv, 1, history)
         assert tok.kws and all(kw == want for kw in tok.kws)
+
+
+def _reset_selection(runner):
+    runner.__dict__.pop("_span_memo", None)  # created on first use
+    runner._selection_total_ms.clear()
+    runner._selector_core_ms.clear()
+
+
+class _Clock:
+    """A stub clock that moves only when a stand-in selector says so."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def spend(self, ms):
+        self.now += ms / 1e3
+
+
+class _FrozenTime:
+    """`time` for run.py with a clock that never moves: every measured wall time is 0."""
+
+    @staticmethod
+    def perf_counter():
+        return 0.0
+
+
+@needs_torch
+def test_selector_ms_is_the_rankers_own_compute_added_once_to_ttft(runner_and_conv, monkeypatch):
+    import kvroute.labels.run as run_mod
+    import kvroute.predict.evidence as evidence
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+
+    class Timed(_LastUnitModel):
+        def rank(self, conv, t, last_answer=None):
+            clock.spend(7.0)
+            return super().rank(conv, t, last_answer)
+
+    bm25 = evidence.rank
+
+    def timed_bm25(*a, **kw):
+        clock.spend(3.0)
+        return bm25(*a, **kw)
+
+    monkeypatch.setattr(evidence, "rank", timed_bm25)
+    runner.evidence_model = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", "recompute_predicted", "recompute_predicted_tail", "recompute_retrieved_predicted"]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert set(recs) == set(conds)
+    # every other wall time is 0 under the frozen clock, so TTFT is exactly the selector's time
+    assert recs["cold"].ttft_ms == 0.0
+    assert recs["recompute_predicted"].features["selector_ms"] == pytest.approx(7.0)
+    assert recs["recompute_predicted"].ttft_ms == pytest.approx(7.0)
+    # a union sums its parts' own compute, even a part memoised by an earlier condition
+    assert recs["recompute_predicted_tail"].features["selector_ms"] == pytest.approx(7.0)
+    assert recs["recompute_predicted_tail"].ttft_ms == pytest.approx(7.0)
+    assert recs["recompute_retrieved_predicted"].features["selector_ms"] == pytest.approx(10.0)
+    assert recs["recompute_retrieved_predicted"].ttft_ms == pytest.approx(10.0)
+    # the whole first computation, kept for the record and never added to TTFT
+    assert recs["recompute_predicted"].features["selection_total_ms"] == pytest.approx(7.0)
+
+
+@needs_torch
+def test_attn_selector_ms_times_the_probe_and_the_ranker(runner_and_conv, monkeypatch):
+    import kvroute.labels.run as run_mod
+    import kvroute.predict.attn_rows as attn_rows
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+    masses = attn_rows.question_unit_masses
+
+    def timed_masses(*a, **kw):
+        clock.spend(2.0)
+        return masses(*a, **kw)
+
+    monkeypatch.setattr(attn_rows, "question_unit_masses", timed_masses)
+    copy = runner._prefix_copy_src
+
+    def timed_copy(*a, **kw):  # the cache copy is not the selector's compute
+        clock.spend(100.0)
+        return copy(*a, **kw)
+
+    monkeypatch.setattr(runner, "_prefix_copy_src", timed_copy)
+
+    class Timed(_ReversedRanker):
+        def rank(self, conv, t, last_answer, masses):
+            clock.spend(5.0)
+            return super().rank(conv, t, last_answer, masses)
+
+    runner.attn_ranker = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", "recompute_attn"]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert recs["recompute_attn"].features["selector_ms"] == pytest.approx(7.0)
+    assert recs["recompute_attn"].ttft_ms == pytest.approx(7.0)
+    assert recs["recompute_attn"].features["selection_total_ms"] == pytest.approx(107.0)
+
+
+# ------------------------------- robustness: a bad attn turn is a skip; a mismatched ranker fails fast
+
+
+@needs_torch
+@pytest.mark.parametrize("exc", [ValueError, KeyError, IndexError])
+def test_an_attn_ranker_failure_is_a_skip_not_an_abort(runner_and_conv, exc):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer, masses):
+            raise exc("masses of the wrong shape")
+
+    runner.attn_ranker = Broken()
+    conds = ["cold", "recompute_tail", "recompute_attn"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == {"cold", "recompute_tail"}
+
+
+@needs_torch
+def test_attn_selector_errors_name_the_turn(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer, masses):
+            raise KeyError("no attn ranker for benchmark 'stub'")
+
+    runner.attn_ranker = Broken()
+    with pytest.raises(RuntimeError, match=r"ev1 turn 1: attn selector: .*stub"):
+        runner.attn_spans(conv, hist_ids, history, 1, src_cache)
+
+
+class _WidthRanker:
+    def __init__(self, widths):
+        self.models = dict.fromkeys(widths)
+        self._w = widths
+
+    def n_features(self, bench):
+        return self._w[bench]
+
+
+@needs_torch
+def test_check_attn_ranker_accepts_a_matching_ranker():
+    from kvroute.labels.run import check_attn_ranker
+
+    check_attn_ranker(_WidthRanker({"coqa": 28 * 24, "quac": 28 * 24}), ["coqa", "quac"], 28, 24)
+
+
+@needs_torch
+def test_check_attn_ranker_refuses_a_missing_benchmark():
+    from kvroute.labels.run import check_attn_ranker
+
+    with pytest.raises(SystemExit, match="quac"):
+        check_attn_ranker(_WidthRanker({"coqa": 28 * 24}), ["coqa", "quac"], 28, 24)
+
+
+@needs_torch
+def test_check_attn_ranker_refuses_a_ranker_fitted_on_another_model():
+    from kvroute.labels.run import check_attn_ranker
+
+    # fitted on the 3B (28 x 24), run with the 8B (32 x 32) as the source, as in a *_down pair
+    with pytest.raises(SystemExit, match=r"672.*1024"):
+        check_attn_ranker(_WidthRanker({"coqa": 28 * 24}), ["coqa"], 32, 32)

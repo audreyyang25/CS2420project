@@ -69,11 +69,14 @@ def gold_messages(conv) -> list[dict]:
     return msgs
 
 
-def token_spans(
-    tok, conv, date_string: str | None = None
+def message_spans(
+    tok, conv, msgs: list[dict], date_string: str | None = None
 ) -> tuple[list[int], list[tuple[int, int]], list[tuple[int, int]]]:
-    """(ids, unit spans, question spans): the gold rendering's token ids, and [a, b) positions of
-    every document unit (`predict.evidence.units`) and of every question's content.
+    """(ids, unit spans, question spans) for any rendering of `conv`: `msgs` is the system message
+    followed by user/assistant messages (`gold_messages`, or `conv.prompt_messages(t, history)` in
+    the labelling harness). `ids` is `msgs` rendered without a generation prompt; unit spans are the
+    [a, b) positions of every document unit (`predict.evidence.units`); question spans are one
+    [a, b) per user message's content, in order.
 
     Boundaries are found as `LabelRunner.system_char_pos` finds them: the longest common token
     prefix of the full rendering and a rendering cut at the boundary, so a BPE merge across a
@@ -82,7 +85,6 @@ def token_spans(
     from kvroute.translate.pair import chat_token_ids
 
     kw = {} if date_string is None else {"date_string": date_string}
-    msgs = gold_messages(conv)
     ids = chat_token_ids(tok, msgs, **kw)
 
     def render_system(text: str) -> list[int]:
@@ -98,10 +100,11 @@ def token_spans(
     for c0, c1 in units(conv):
         a = min(at(c0), content_end - 1)
         uspans.append((a, max(min(at(c1), content_end), a + 1)))
-    head = 1 if conv.system else 0
     qspans = []
-    for t in range(conv.n_turns):
-        prefix, q = msgs[: head + 2 * t], msgs[head + 2 * t]["content"]
+    for i, m in enumerate(msgs):
+        if m.get("role") != "user":
+            continue
+        prefix, q = msgs[:i], m["content"]
         a = _lcp(chat_token_ids(tok, [*prefix, {"role": "user", "content": ""}], **kw), ids)
         b = _lcp(
             chat_token_ids(tok, [*prefix, {"role": "user", "content": q}], **kw),
@@ -109,6 +112,14 @@ def token_spans(
         )
         qspans.append((a, max(b, a + 1)))
     return ids, uspans, qspans
+
+
+def token_spans(
+    tok, conv, date_string: str | None = None
+) -> tuple[list[int], list[tuple[int, int]], list[tuple[int, int]]]:
+    """(ids, unit spans, question spans) of the gold rendering (`gold_messages`); see
+    `message_spans`."""
+    return message_spans(tok, conv, gold_messages(conv), date_string)
 
 
 def _needs_attn_flag() -> bool:

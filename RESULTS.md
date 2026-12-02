@@ -677,10 +677,32 @@ Cold accuracy: 57.7 / 66.7 / 40.1. Paired by turn, score gain of b over a [95% C
 - **The annotated evidence, at a tenth of the budget, still beats every selector at 18%** on CoQA and QuAC (by 3–9 points against the ranker and RaReCache). So the exact spans are worth more than a large budget around them, and the ranker, which covers 0.55 / 0.33 of that evidence offline, does not recover it. Why a superset of most of the evidence does worse than the evidence alone is not yet explained; the pointer analysis (exact text pulls the answer to itself) suggests rebuilding many non-evidence spans exactly also pulls the answer toward them. A hypothesis, not tested.
 - **Adding the dialogue makes the choice moot.** Every `_dialogue` union is within ~2.6 points of cold with KL 0.04–0.09, at 23–45% rebuilt.
 - **Per-turn headroom** (`results/headroom_rare20_{kl,dnll}.txt`, candidates tail, rare, predicted, retrieved): choosing by KL, the best fixed strategy is recency on all three benchmarks, and the oracle's score headroom is +1.8 [−1.4, 5.3] / **+2.5** [0.2, 4.8] / −1.3 [−4.5, 1.8]. Choosing by gold ΔNLL (an upper bound, it reads the answer): +4.3 / **+5.2** [3.2, 7.3] / +2.7. So a per-turn choice between selectors is worth at most a few points, mainly on CoQA.
-- **TTFT here is not a result.** These runs rebuild span by span (one forward pass per span), so scattered selections read 1.2–1.8× cold (ranker, BM25) and 14–20× cold (RaReCache, which picks single tokens). The single-pass rebuild (`labels_rare20_onepass_*`, `rebuild.single_pass`) runs next; until it does, only recency's 0.9–1.1× is a fair TTFT.
+- **TTFT from this run is not a result.** It rebuilt span by span (one forward pass per span), so scattered selections read 1.2–1.8× cold (ranker, BM25) and 14–20× cold (RaReCache, which picks single tokens). The single-pass timing is in the next section.
 - **Our RaReCache reimplementation differs from the paper in one check:** the overlap of its top 30% between layers 8 and 24 is 0.46 against the paper's 0.87 (`rb_rare_check.log`, ConvFinQA). It puts none of its budget on chat special tokens (2.1% of the history). Treat `recompute_rare` as "RaReCache as we read the paper", not their numbers.
 
 **Caveats.** Dev only; 30–60 conversations per benchmark; one seed. Evidence turns: 163 / 378 / 162 (turns without annotations are dropped). Reports: `results/rare20_2026-12-01.{csv,json}`, `results/headroom_rare20_{kl,dnll}.txt`, `results/evidence_model_dev_pod.txt` (the ranker's offline check, refit on the pod with sklearn 1.9.1; it matches the laptop's to two decimals). The records and logs are on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
+
+## Time to first token at 20%, rebuilt in one pass (2026-12-02)
+
+`labels_rare20_onepass_*` rebuild every selection in **one** forward pass of the target (`rebuild.single_pass: true`; `LabelRunner.rebuild_one_pass`): the selected history positions and the prompt go through together, under an additive mask that lets each attend to the translated positions before it and to the rebuilt ones at or before it, then the new KV is scattered back into place. It is the same cache as rebuilding span by span (`tests/test_labels.py`). A40, dev, 3B → 8B, the first 20 ConvFinQA and 10 each of CoQA and QuAC conversations of the rare20 run, timings the median of 5 after 2 warmup.
+
+**Quality matches the span-by-span run.** On all 1,831 matching records, 95–98% of outputs are identical, the median |ΔKL| is 0.001–0.003 (the bf16 noise floor) and the mean score difference is under 0.01. So the rare20 accuracy above stands, and these timings belong to it. (This subset's own accuracy table, in `results/rare20_onepass_2026-12-02.*`, is noisier than rare20's; quote rare20's.)
+
+TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, median history 908 tokens):
+
+| condition | ConvFinQA | CoQA | QuAC | ConvFinQA ms: translate + prefill |
+|---|---|---|---|---|
+| cold | 1.00 | 1.00 | 1.00 | 0 + 173 |
+| translated | 0.62 | 0.72 | 0.60 | 65 + 40 |
+| annotated evidence (2–6%) | 0.64 | 0.75 | 0.63 | 65 + 46 |
+| recency, BM25, ranker, RaReCache (18%) | **0.74** | **0.81** | **0.74** | 66 + 61 |
+
+- **In one pass, every selector costs the same as recency** (128.6 ms on ConvFinQA for all four, to the tenth of a millisecond): what is rebuilt costs the same as long as the count is the same. Span by span, RaReCache's scattered single tokens had read 14–20× cold.
+- **Selection is inside the clock and costs ~1–2 ms** (`ttft − translate − prefill`; the spans are chosen inside `build_target_cache`): the ranker's BM25 and trees, and RaReCache's scores, are negligible here.
+- **Translation is now the larger part:** 48–68 ms, more than the 40–61 ms of prefill it saves over. The 18% rebuild adds only ~20 ms over `translated`. A faster translator (fewer bytes moved, fused per layer) is where the remaining time is.
+- **The saving grows with history length,** and these histories are short (600–930 tokens): cold here is 120–185 ms.
+
+Report: `results/rare20_onepass_2026-12-02.{csv,json}`. The records are on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`).
 
 ## Reproduce
 
@@ -708,4 +730,5 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Evidence retrieval, offline | On a laptop: `python -m kvroute.predict.evidence --split dev --mult 1 --out results/evidence_retrieval_dev_x1` (and `--mult 4`) |
 | BM25 vs recency on the GPU | On a 48 GB pod: `STUDY=retrieved bash runpod_rebuild.sh` (branch `evidence-recompute`). Then, on a laptop, with `R=kvroute/data/retrieved_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.rebuild "$R/labels_retrieved_*.src.jsonl" --out results/retrieved_2026-12-01 --compare hybrid_64:recompute_retrieved --compare recompute_retrieved:recompute_evidence`, and `python -m kvroute.labels.headroom "$R/labels_retrieved_*.src.jsonl" --candidates hybrid_64,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
 | Selectors at 20% (recency, BM25, ranker, RaReCache) | On a 48 GB pod: `STUDY=rare20 bash runpod_rebuild.sh` (branch `evidence-recompute`; fits the RaReCache basis and the ranker first). The report is in its log and `rare20.{csv,json}`. Headroom, on a laptop, with `R=kvroute/data/rare20_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.headroom $R/labels_rare20_convfinqa.src.jsonl $R/labels_rare20_convqa.src.jsonl --candidates recompute_tail,recompute_rare,recompute_predicted,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
+| One-pass timing at 20% | On a 48 GB pod: `STUDY=rare20_onepass bash runpod_rebuild.sh` (~1 h on an A40 at its defaults: 20 ConvFinQA, 10 CoQA, 10 QuAC) |
 | Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev` (and `--no-answer --out results/evidence_model_dev_noanswer`); needs scikit-learn |

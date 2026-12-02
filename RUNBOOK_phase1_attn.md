@@ -45,6 +45,7 @@ ln -s /workspace/results/logs logs
 ln -s /workspace/results/recompute kvroute/data/recompute
 ln -s /workspace/results/predict kvroute/data/predict
 ln -s /workspace/results/evidence_3b kvroute/data/evidence_3b
+echo logs >> .git/info/exclude && git status --porcelain   # must print nothing: a stray file would mark every record git_dirty
 mkdir -p kvroute/data/translators && cp -r /workspace/translators/primary_ridge_k8 kvroute/data/translators/
 export HF_HOME=/workspace/hf HF_HUB_OFFLINE=1
 ```
@@ -52,11 +53,11 @@ export HF_HOME=/workspace/hf HF_HUB_OFFLINE=1
 ## 5. Run (pod, inside tmux)
 
 ```sh
-STOP_POD=0 HOLD_MIN=0 STUDY=attn05 bash runpod_rebuild.sh && STOP_POD=0 HOLD_MIN=0 STUDY=attn20 bash runpod_rebuild.sh
+STOP_POD=0 HOLD_MIN=0 STUDY=attn05 bash runpod_rebuild.sh; STOP_POD=1 HOLD_MIN=60 MAX_HOURS=7 STUDY=attn20 bash runpod_rebuild.sh
 ```
 
-`runpod_rebuild.sh` runs, per study: preflight, the CPU suite, the evidence model and the attn ranker
-(fitted once: 3B train features ~4 min, then the fits), a 5-conversation smoke run, labelling, the report.
+`;` (not `&&`) so a failed step in attn05 cannot keep attn20 from running. attn20 stops the pod itself 60 minutes after it ends (time to copy results; a stop keeps `/workspace`), or at 7 hours. `runpod_rebuild.sh` runs, per study: preflight, the CPU suite, the evidence model and the attn ranker
+(fitted once: 3B train features ~4 min, then the fits), a 5-conversation smoke run (it stops the study if `recompute_attn` recorded nothing), labelling, the report.
 Progress: `tail -f logs/runpod_rebuild.log` in a second tmux window (Ctrl+B, C). Each step's output is in
 `logs/rb_<step>.log`. If interrupted, rerun the same command: everything resumes.
 
@@ -65,7 +66,7 @@ Progress: `tail -f logs/runpod_rebuild.log` in a second tmux window (Ctrl+B, C).
 Pod:
 
 ```sh
-cd /workspace/results && tar -cf attn_results.tar recompute logs predict/*.txt predict/*.json 2>/dev/null; runpodctl send attn_results.tar
+cd /workspace/results && tar -cf attn_results.tar recompute logs evidence_3b/_runs.jsonl $(ls evidence_3b/*/*/_skipped.json 2>/dev/null); runpodctl send attn_results.tar
 ```
 
 Laptop: `runpodctl receive <code>`. The reports are `recompute/attn05.{csv,json}` and `recompute/attn20.{csv,json}`.

@@ -171,7 +171,7 @@ smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that t
   python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run
 }
 step smoke smoke || { echo "[rb] the smoke run failed -- see logs/rb_smoke.log; nothing else was run"; exit 1; }
-STUDY="$STUDY" python - <<'PY'
+STUDY="$STUDY" python - <<'PY' || { echo "[rb] stopping: the smoke check failed"; exit 1; }
 import collections, glob, json, os
 from kvroute.config import load_config
 seen = collections.Counter()
@@ -185,6 +185,11 @@ missing = [c for c in load_config(f"labels_{os.environ['STUDY']}_convfinqa")["co
 if missing:
     print("[rb] not recorded in the smoke run (skipped on every turn; hybrid_N longer than the histories is"
           " expected, anything else is worth a look in logs/rb_smoke.log):", missing)
+# attn studies exist to measure recompute_attn: if the smoke run recorded none, every turn was a [skip]
+# (alignment, ranker and out-of-memory errors are per-turn skips), so stop before a night of nothing.
+if os.environ["STUDY"].startswith("attn") and not seen.get("recompute_attn"):
+    print("[rb] recompute_attn has no smoke records: every turn was skipped -- see logs/rb_smoke.log")
+    raise SystemExit(1)
 PY
 
 label() { python -m kvroute.labels.run --config "$1" --rollout src --split dev --limit "$2"; }

@@ -18,6 +18,10 @@ per conversation (`<out>/<split>/<benchmark>/<conv>.npz`):
   h_unit[u, k, :]           the unit's mean hidden state at `layers[k]`
   h_q[t, k, :]              the question's mean hidden state at `layers[k]`
   unit_tokens, units, n_tokens, layers, conv_id
+Rendering pins the chat template's date (`date_string`, from the config): Llama 3.2 otherwise
+stamps today's date into the system header, so spans would shift at midnight and features would
+depend on the day they were extracted.
+The base model runs (`model.model`), not the LM head: no logits over the vocabulary at every position.
 Only document units are scored: the instruction, the template's special tokens and the dialogue
 never are, so the attention sinks RaReCache blames for cross-model attention failing are left out.
 """
@@ -65,7 +69,9 @@ def gold_messages(conv) -> list[dict]:
     return msgs
 
 
-def token_spans(tok, conv) -> tuple[list[int], list[tuple[int, int]], list[tuple[int, int]]]:
+def token_spans(
+    tok, conv, date_string: str | None = None
+) -> tuple[list[int], list[tuple[int, int]], list[tuple[int, int]]]:
     """(ids, unit spans, question spans): the gold rendering's token ids, and [a, b) positions of
     every document unit (`predict.evidence.units`) and of every question's content.
 
@@ -75,11 +81,12 @@ def token_spans(tok, conv) -> tuple[list[int], list[tuple[int, int]], list[tuple
     and the same question followed by a sentinel part."""
     from kvroute.translate.pair import chat_token_ids
 
+    kw = {} if date_string is None else {"date_string": date_string}
     msgs = gold_messages(conv)
-    ids = chat_token_ids(tok, msgs)
+    ids = chat_token_ids(tok, msgs, **kw)
 
     def render_system(text: str) -> list[int]:
-        return chat_token_ids(tok, [{"role": "system", "content": text}])
+        return chat_token_ids(tok, [{"role": "system", "content": text}], **kw)
 
     def at(c: int) -> int:
         return _lcp(render_system(conv.system[:c]), ids)
@@ -95,10 +102,10 @@ def token_spans(tok, conv) -> tuple[list[int], list[tuple[int, int]], list[tuple
     qspans = []
     for t in range(conv.n_turns):
         prefix, q = msgs[: head + 2 * t], msgs[head + 2 * t]["content"]
-        a = _lcp(chat_token_ids(tok, [*prefix, {"role": "user", "content": ""}]), ids)
+        a = _lcp(chat_token_ids(tok, [*prefix, {"role": "user", "content": ""}], **kw), ids)
         b = _lcp(
-            chat_token_ids(tok, [*prefix, {"role": "user", "content": q}]),
-            chat_token_ids(tok, [*prefix, {"role": "user", "content": q + SENTINEL}]),
+            chat_token_ids(tok, [*prefix, {"role": "user", "content": q}], **kw),
+            chat_token_ids(tok, [*prefix, {"role": "user", "content": q + SENTINEL}], **kw),
         )
         qspans.append((a, max(b, a + 1)))
     return ids, uspans, qspans
@@ -112,7 +119,9 @@ def _needs_attn_flag() -> bool:
     return int(transformers.__version__.split(".")[0]) < 5
 
 
-def extract_conversation(model, tok, conv, layers: tuple[int, ...]) -> dict[str, np.ndarray]:
+def extract_conversation(
+    model, tok, conv, layers: tuple[int, ...], date_string: str | None = None
+) -> dict[str, np.ndarray]:
     """One forward pass over `conv`'s gold rendering; see the module docstring for what is kept.
 
     Full attention for every layer would not fit beside a 3B in 16 GB, so a forward hook on each
@@ -120,7 +129,7 @@ def extract_conversation(model, tok, conv, layers: tuple[int, ...]) -> dict[str,
     `None` on in their place."""
     import torch
 
-    ids, uspans, qspans = token_spans(tok, conv)
+    ids, uspans, qspans = token_spans(tok, conv, date_string)
     dev = next(model.parameters()).device
     L, U, T = len(ids), len(uspans), len(qspans)
     M = torch.zeros(L, U, device=dev)
@@ -147,7 +156,9 @@ def extract_conversation(model, tok, conv, layers: tuple[int, ...]) -> dict[str,
     try:
         with torch.no_grad():
             kw = {"output_attentions": True} if _needs_attn_flag() else {}
-            out = model(torch.tensor([ids], device=dev), output_hidden_states=True, use_cache=False, **kw)
+            out = model.model(
+                torch.tensor([ids], device=dev), output_hidden_states=True, use_cache=False, **kw
+            )
     finally:
         for h in handles:
             h.remove()
@@ -224,6 +235,8 @@ def extract_split(
     if limit is None and split == "train":
         limit = cfg["train_limit"]
     layers = tuple(int(x) for x in cfg["layers"])
+    date_string = cfg.get("date_string")
+    date_kw = {} if date_string is None else {"date_string": date_string}
     stats = {}
     for bench in benchmarks:
         d = feature_dir(cfg, split, bench)
@@ -240,14 +253,14 @@ def extract_split(
             p = d / f"{safe_name(conv.conv_id)}.npz"
             if p.exists() or conv.conv_id in skipped_ids:
                 continue
-            n = len(chat_token_ids(tok, gold_messages(conv)))
+            n = len(chat_token_ids(tok, gold_messages(conv), **date_kw))
             reason = "no units" if not units(conv) else f"{n} tokens" if n > cfg["max_tokens"] else None
             if reason:
                 skips.append([conv.conv_id, reason])
                 skipped_ids.add(conv.conv_id)
                 _write_json_atomic(skip_path, skips)
                 continue
-            arrays = extract_conversation(model, tok, conv, layers)
+            arrays = extract_conversation(model, tok, conv, layers, date_string)
             tmp = p.with_name(p.stem + ".tmp.npz")
             prov = {}
             if provenance is not None:

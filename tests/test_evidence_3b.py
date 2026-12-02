@@ -267,3 +267,53 @@ def test_provenance_is_embedded_in_every_file(tmp_path, monkeypatch):
     z = np.load(f)
     assert str(z["git_sha"]) == "abc" and str(z["config_sha256"]) == "def"
     assert z["git_dirty"].dtype == np.bool_ and not bool(z["git_dirty"])
+
+
+def test_every_render_in_token_spans_receives_the_date_string():
+    from kvroute.predict.evidence_3b import token_spans
+
+    class Rec(StubTokenizer):
+        def __init__(self):
+            self.calls = []
+
+        def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=True, **kw):
+            self.calls.append(kw)
+            return super().apply_chat_template(messages, add_generation_prompt, tokenize)
+
+    tok = Rec()
+    token_spans(tok, _conv(), date_string="26 Jul 2024")
+    assert len(tok.calls) > 5 and all(kw == {"date_string": "26 Jul 2024"} for kw in tok.calls)
+    tok = Rec()
+    token_spans(tok, _conv())
+    assert all(kw == {} for kw in tok.calls)
+
+
+def test_pinned_date_appears_in_the_real_rendering_and_spans_still_hold():
+    transformers = pytest.importorskip("transformers")
+    try:
+        tok = transformers.AutoTokenizer.from_pretrained("meta-llama/Llama-3.2-3B-Instruct")
+    except Exception as exc:
+        pytest.skip(f"Llama tokenizer unavailable: {exc}")
+    import datetime
+
+    from kvroute.predict.evidence_3b import token_spans
+
+    c = _conv()
+    ids, uspans, qspans = token_spans(tok, c, date_string="26 Jul 2024")
+    text = tok.decode(ids)
+    assert "26 Jul 2024" in text
+    today = datetime.date.today().strftime("%d %b %Y")
+    assert today not in text
+    for (c0, c1), (a, b) in zip(units(c), uspans, strict=True):
+        assert c.system[c0:c1].strip(" .:\n")[:10] in tok.decode(ids[a:b])
+    for t, (a, b) in enumerate(qspans):
+        assert c.user_turns[t]["content"].strip(" ?")[:8] in tok.decode(ids[a:b])
+
+
+def test_extract_conversation_never_runs_the_lm_head():
+    from kvroute.predict.evidence_3b import extract_conversation
+
+    model, calls = _eager_tiny(), []
+    model.lm_head.register_forward_hook(lambda *a: calls.append(1))
+    extract_conversation(model, StubTokenizer(), _conv(), layers=(1, 2))
+    assert calls == []

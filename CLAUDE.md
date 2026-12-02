@@ -93,6 +93,16 @@ anything under `kvroute/`.
   QuAC) against BM25's 0.43 / 0.40 / 0.18. `recompute_predicted` puts it on the GPU (config
   `evidence_model.path`); it is in `labels_rare20_*`, and `STUDY=rare20` fits it on the pod first,
   because scikit-learn pickles do not travel between versions.
+- **Built 2026-12-01 (Ben), TODO.md #8 and #9.** `recompute_split<P>` spends the selector budget on
+  every special token first, then P% of it on recency, then the evidence ranker's units
+  (`LabelRunner.split_spans`; a segment name may now end in a number, schema.CONDITION_RE).
+  `STUDY=split20 bash runpod_rebuild.sh` runs split0/25/50 against `tail` and `predicted` at 20%, on
+  rare20's conversations and in one forward pass, so `tail`/`predicted` there also check the one-pass
+  path against rare20's numbers; not yet run. `python -m kvroute.predict.selector_router` (CPU, from
+  records) learns which selector to use per turn: it predicts each candidate's gold NLL (or KL, or
+  score) relative to the first from pre-answer inputs, cross-validated by conversation on dev (train
+  would score the ranker in-sample), against the best fixed selector per benchmark and the oracle.
+  A pilot on the 2026-11-30 records (unequal budgets) captured little; its real input is rare20 / split20.
 - **Built 2026-12-01, not yet run on a GPU: RaReCache's selector on our benchmarks.**
   `kvroute/translate/rare.py` reimplements Sarkar et al. 2026 (arXiv 2610.11358) Sec. 3.2 from the paper
   (no code released): a token's score is the part of its centred predicted K/V outside the top-128
@@ -688,7 +698,9 @@ kvroute/
                    validate.py (exhibit T1), gap_probe.py (capability gap on gold history,
                    vLLM; --rescore), gap.py (the same on a downgrade's own-history records),
                    rebuild.py (how much / which part of a translated cache to rebuild)
-  predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
+  predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features),
+                   evidence.py / evidence_model.py (what to rebuild), selector_router.py (#9:
+                   which selector, per turn)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),

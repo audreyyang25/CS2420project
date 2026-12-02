@@ -61,8 +61,8 @@ Every predictor ranks the document's units (or tokens) for a turn and is scored 
 | 5 | A linear probe on the 3B's hidden states for each unit | annotations | the source model already "knows" what the question needs; cheap to read off its own cache | negligible |
 | 6 | Trained on **outcomes** instead of annotations: which unit's rebuild lowers KL / gold NLL most | GPU labels (per-unit ablation on a train subset) | targets accuracy directly, not human judgement; costs GPU time to label | as for the model chosen |
 | 7 | Relevance × translation error: our ranker's score times RaReCache's score | annotations + calibration | rebuild what is both needed **and** badly translated | both |
-| 8 | Split the budget: some recent tokens (the last answer, the template's special tokens) + some predicted units | none / tuned on train | recency won at 64 tokens on ConvFinQA partly because it covers special tokens, which the translator handles worst | as #1 |
-| 9 | A per-turn router choosing among selectors | GPU labels on train | the headroom check shows 3–4 points if it can be predicted | <1 ms |
+| 8 | Split the budget: some recent tokens (the last answer, the template's special tokens) + some predicted units | none / tuned on train | recency won at 64 tokens on ConvFinQA partly because it covers special tokens, which the translator handles worst | as #1. **Built (Ben, 2026-12-01), not yet run on a GPU:** `recompute_split<P>` (special tokens first, then P% of the budget on recency, then the ranker); `STUDY=split20` runs split0/25/50 against `tail` and `predicted` at 20% |
+| 9 | A per-turn router choosing among selectors | dev records, cross-validated by conversation (train would score the ranker in-sample) | the headroom check shows 3–4 points if it can be predicted | <1 ms. **Built (Ben, 2026-12-01):** `python -m kvroute.predict.selector_router`, CPU, from records. A pilot on the 2026-11-30 records (unequal budgets) captured little; the real test is on the rare20 / split20 records |
 
 Notes:
 - The trees never read the words; #2, #3 and #5 do.

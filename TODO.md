@@ -119,7 +119,10 @@ Notes:
 - [ ] Check the RaReCache reimplementation's layer overlap (0.46 vs the paper's 0.87) before calling
       it their method.
 - [ ] **Final numbers on the test split**, in one run, after the predictor and the budget are
-      chosen on dev. Nothing so far has run on test.
+      chosen on dev. Nothing so far has run on test. **Set up 2026-12-02:** `STUDY=test05` and
+      `STUDY=test20` (`labels_test{05,20}_*`, `RUNBOOK_test.md`): recency, the trees, RaReCache and the
+      3B's attention at 5% and 20%, selection inside TTFT, plus the evidence at 5% and split25 at 20%.
+      Dev did not pick a winner, so test reports them all. Not yet run.
 - [ ] More conversations if the intervals stay wide: dev has 30–60 per benchmark.
 - [ ] A pair with a real capability gap (8B → 70B, FP8). The 3B and 8B score nearly the same here, so
       loss against cold cannot show whether the 8B's extra ability survives translation; report the

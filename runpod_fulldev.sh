@@ -29,15 +29,31 @@ stop_pod() {
   runpodctl pod stop "$RUNPOD_POD_ID" 2>/dev/null || runpodctl stop pod "$RUNPOD_POD_ID" 2>/dev/null ||
     echo "[fd] WARNING: could not stop the pod -- stop it from the console"
 }
-WATCHDOG=""
-cleanup() { [[ -n "$WATCHDOG" ]] && kill "$WATCHDOG" 2>/dev/null; stop_pod; }
+echo "[fd] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) shard=$SHARD/$NSHARD smoke=$SMOKE"
+ok=0; WATCHDOG=""; CLEANED=0
+# Every exit path from here on (a failed pre-check, a failed step, a signal, the MAX_HOURS watchdog)
+# runs this once: log the end line the poller parses, hold so results can be copied, then stop the pod.
+cleanup() {
+  [[ "$CLEANED" == 1 ]] && return 0
+  CLEANED=1; trap - EXIT
+  echo "[fd] $(date '+%F %T')  end  shard=$SHARD (all steps ok: $ok)"
+  if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 && ! -e logs/.maxhours ]]; then
+    echo "[fd] $(date '+%F %T')  holding $HOLD_MIN min before the stop (touch logs/KEEP_POD to keep the pod)"
+    sleep $((HOLD_MIN * 60))
+  fi
+  [[ -n "$WATCHDOG" ]] && kill "$WATCHDOG" 2>/dev/null
+  stop_pod
+}
 trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+rm -f logs/.maxhours
 if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
-  ( sleep $((MAX_HOURS * 3600)); echo "[fd] MAX_HOURS reached"; stop_pod ) &
+  MAIN=$$
+  ( sleep $((MAX_HOURS * 3600)); echo "[fd] MAX_HOURS reached"; touch logs/.maxhours
+    pkill -TERM -P "$MAIN" -v -x "tee|bash|sleep" 2>/dev/null;  # the running step, not the log tee or this subshell
+    kill -TERM "$MAIN" ) &
   WATCHDOG=$!
 fi
-
-echo "[fd] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) shard=$SHARD/$NSHARD smoke=$SMOKE"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
 nvidia-smi --query-gpu=name --format=csv,noheader | grep -q A40 || { echo "[fd] not an A40: TTFTs would not compare"; exit 1; }
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || echo "[fd] WARNING: dirty tree; records will say git_dirty: true"
@@ -86,9 +102,4 @@ fi
 ok=1
 step convfinqa python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
 step convqa python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
-echo "[fd] $(date '+%F %T')  end  shard=$SHARD (all steps ok: $ok)"
-if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 ]]; then
-  echo "[fd] $(date '+%F %T')  holding $HOLD_MIN min before the stop (touch logs/KEEP_POD to keep the pod)"
-  sleep $((HOLD_MIN * 60))
-fi
 [[ "$ok" == 1 ]]

@@ -52,6 +52,14 @@ as the pointer check showed exact text does. Not tested.
   - On the GPU at 20% (`recompute_predicted`): loss vs cold 3.7 / 0.9 / 4.8 points. Ties RaReCache
     (−1.2 / +0.5 / −1.5) and recency (−2.5 / +2.9 / −2.1), none significant; significantly worse
     KL than recency on all three, and significantly worse than BM25 on QuAC (−3.1).
+- **Predictors #2 and #3, offline** (Wency, 2026-12-02; `predict/evidence_neural.py`, on a laptop).
+  Coverage of the evidence on all of dev, ConvFinQA / CoQA / QuAC. The baseline is #1's trees fit
+  on the same half of train, 0.78 / 0.54 / 0.32:
+  - #2, trees + dense + zero-shot cross-encoder: 0.80 / 0.68 / 0.36.
+  - #3, the fine-tuned cross-encoder alone: 0.78 / 0.75 / 0.34.
+  - **#3 as a feature of the trees: 0.84 / 0.76 / 0.42**, the best ranker so far.
+  - Not on the GPU yet: neither is a `recompute_*` condition, and the cross-encoder's time per
+    turn is not measured.
 - **RaReCache reimplemented** (`translate/rare.py`; no code released): their rank-disagreement
   score, checked against the paper's definition by `tests/test_rare.py`.
 - **20% head-to-head** (`STUDY=rare20`, 60 ConvFinQA + 30 CoQA + 30 QuAC): loss vs cold, points,
@@ -75,8 +83,8 @@ Every predictor ranks the document's units (or tokens) for a turn and is scored 
 | # | Predictor | Trained on | Why try it | Cost at serving |
 |---|---|---|---|---|
 | 1 | **Gradient-boosted trees over hand-built features** | annotations | **done**: ties RaReCache and recency at 20% | <1 ms, CPU |
-| 2 | Trees + a dense-retriever score (bge / e5) and a cross-encoder score as extra features | annotations | adds paraphrase matching, which BM25 cannot do; the trees learn when to trust it | one embedding per turn; a cross-encoder is ~10s of ms |
-| 3 | A fine-tuned cross-encoder reading (question + recent dialogue, unit) | annotations | reads the words instead of scores of them | ~10s of ms per turn on GPU |
+| 2 | Trees + a dense-retriever score (bge / e5) and a cross-encoder score as extra features | annotations | **done offline (see above); not on the GPU.** adds paraphrase matching, which BM25 cannot do; the trees learn when to trust it | one embedding per turn; a cross-encoder is ~10s of ms |
+| 3 | A fine-tuned cross-encoder reading (question + recent dialogue, unit) | annotations | **done offline (see above); not on the GPU.** reads the words instead of scores of them | ~10s of ms per turn on GPU |
 | 4 | The 3B's own attention from the question to the document (ProphetKV-style), document tokens only | nothing (zero-shot) | ProphetKV (ICML 2026) works within one model at 20%; RaReCache says attention fails across models because of sink/template tokens. Restricting to document tokens tests that | one 3B pass over the question; the 3B cache is exact |
 | 5 | A linear probe on the 3B's hidden states for each unit | annotations | the source model already "knows" what the question needs; cheap to read off its own cache | negligible |
 | 6 | Trained on **outcomes** instead of annotations: which unit's rebuild lowers KL / gold NLL most | GPU labels (per-unit ablation on a train subset) | targets accuracy directly, not human judgement; costs GPU time to label | as for the model chosen |

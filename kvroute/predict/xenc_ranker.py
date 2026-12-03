@@ -47,15 +47,44 @@ def _columns(base, dense_q, dense_ctx, xft, turn) -> np.ndarray:
     )
 
 
+def _save_dense(name: str, out_dir) -> None:
+    """Write the dense encoder (tokenizer + model) into `out_dir`, so the archive carries it: the pods
+    run offline (`HF_HUB_OFFLINE=1`) and have no copy of `name` in their hub cache."""
+    tok, model = en._from_pretrained("encoder", name)
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(out_dir)
+    tok.save_pretrained(out_dir)
+
+
+def _relative(d, root: Path, what: str) -> str:
+    try:
+        return str(Path(d).resolve().relative_to(root.resolve()))
+    except ValueError:
+        raise ValueError(
+            f"{d}: the {what} must sit under the pickle's folder ({root}) so the archive is relocatable"
+        ) from None
+
+
 class XencRanker:
-    def __init__(self, trees: dict, xft_dirs: dict, meta: dict, dense: str = en.DENSE):
-        self.trees, self.xft_dirs, self.meta, self.dense = trees, xft_dirs, meta, dense
+    def __init__(self, trees: dict, xft_dirs: dict, meta: dict, dense: str):
+        """`dense` is the folder of the dense encoder (saved by `fit` under the pickle's folder)."""
+        self.trees, self.xft_dirs, self.meta, self.dense = trees, xft_dirs, meta, str(dense)
         # (benchmark, conv_id, sha1 of the document) -> [U, d]: a server indexes the document once
         self._unit_vecs: OrderedDict = OrderedDict()
 
     @property
     def models(self) -> dict:
         return self.trees
+
+    def warm(self) -> None:
+        """Load every model and run each once, so neither a missing model nor a lazy load (or the
+        first CUDA kernels) lands inside a timed turn. `labels/run.py` calls it once at startup; an
+        OSError here means a model folder is missing or broken."""
+        en.load_encoder(self.dense)
+        en.embed(["warm up"], self.dense)
+        for d in self.xft_dirs.values():
+            en.load_cross(d)
+            en.cross_scores(d, ["warm up"], ["warm up"])
 
     def prepare(self, conv) -> None:
         """Embed `conv`'s units once. Called outside the selector's timed compute."""
@@ -100,22 +129,15 @@ class XencRanker:
     def save(self, path) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        rel = {}
-        for b, d in self.xft_dirs.items():
-            try:
-                rel[b] = str(Path(d).resolve().relative_to(path.parent.resolve()))
-            except ValueError:
-                raise ValueError(
-                    f"{d}: the fine-tuned models must sit under the pickle's folder ({path.parent}) "
-                    "so the archive is relocatable"
-                ) from None
+        rel = {b: _relative(d, path.parent, "fine-tuned models") for b, d in self.xft_dirs.items()}
+        dense = _relative(self.dense, path.parent, "dense encoder")
         with open(path, "wb") as f:
             pickle.dump(
                 {
                     "trees": self.trees,
                     "xft_dirs": rel,
                     "meta": self.meta,
-                    "dense": self.dense,
+                    "dense": dense,
                     "features": [*FEATURES, *COLUMNS[1:]],
                 },
                 f,
@@ -132,7 +154,10 @@ class XencRanker:
         for b, p in dirs.items():
             if not (Path(p) / "config.json").exists():
                 raise FileNotFoundError(f"{path}: the fine-tuned cross-encoder for {b!r} is missing at {p}")
-        return cls(d["trees"], dirs, d["meta"], d.get("dense", en.DENSE))
+        dense = path.parent / d["dense"]
+        if not (dense / "config.json").exists():
+            raise FileNotFoundError(f"{path}: the dense encoder is missing at {dense}")
+        return cls(d["trees"], dirs, d["meta"], str(dense))
 
 
 def fit(
@@ -144,6 +169,12 @@ def fit(
 
     out_dir = Path(out_dir)
     trees, dirs, meta = {}, {}, {}
+    dense = out_dir / "dense"
+    if (dense / "config.json").exists():
+        log.info("[xenc_ranker] reusing the dense encoder at %s", dense)
+    else:
+        log.info("[xenc_ranker] saving the dense encoder %s to %s", en.DENSE, dense)
+        _save_dense(en.DENSE, dense)
     for bench, train in convs_by_bench.items():
         A = en.capped([c for c in train if en.part(c.conv_id) == "A"], limit_a)
         B = en.capped([c for c in train if en.part(c.conv_id) == "B"], limit_b)
@@ -173,7 +204,7 @@ def fit(
             log.info("[xenc_ranker] %s: fine-tuning on part A (%d conversations)", bench, len(A))
             en.finetune(dA, ft, epochs=epochs, seed=seed)
             stamp.write_text(json.dumps(want))
-        dn = en.dense_scores(dB)
+        dn = en.dense_scores(dB, str(dense))
         xf = en.xenc_scores(dB, str(ft), "tagged")
         X = _columns(dB["X"], dn["q"], dn["ctx"], xf, dB["turn"])
         trees[bench] = en._fit_trees(X, dB["y"], seed)
@@ -191,7 +222,7 @@ def fit(
             "previous_answer_live": "the history's own",
         }
         log.info("[xenc_ranker] %s: %s", bench, meta[bench])
-    return XencRanker(trees, dirs, meta)
+    return XencRanker(trees, dirs, meta, str(dense))
 
 
 def main(argv=None) -> int:

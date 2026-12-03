@@ -47,7 +47,9 @@ the features and the fine-tune.
   2 epochs, 8 negatives per turn, lr 2e-5) on part A; on part B compute the dense
   (`BAAI/bge-small-en-v1.5`) and fine-tuned cross-encoder features and fit the trees on Audrey's
   features + those groups (`evidence_neural`'s `trees_xft` columns: base, dense, xft). Same caps and seed as Wency's run. Writes one folder
-  per benchmark: the fine-tuned model, and a pickle of the trees with their feature list and meta.
+  per benchmark: the fine-tuned model, and a pickle of the trees with their feature list and meta;
+  and the dense encoder itself, saved into `dense/` beside the pickle, because the pods run offline
+  and have no hub copy of it.
 - **At switch time**, inside `build_target_cache` and so inside TTFT, timed as
   `features.selector_ms`:
   1. build the query (`evidence_neural.queries`) from the previous question, the history's own
@@ -60,7 +62,8 @@ the features and the fine-tune.
      `selection_total_ms`, never hidden;
   4. the trees rank the units; the top units are rebuilt up to the 20% budget.
 - The two models (bge-small and the fine-tuned MiniLM, ~200 MB) load once per process onto the
-  labelling GPU.
+  labelling GPU, at startup (`XencRanker.warm`, called by `labels/run.py` before any turn): a missing
+  model stops the shard there, and no load or first CUDA kernel is charged to a timed turn.
 - Refuses a benchmark it has no model for, or a model whose feature list differs (fail fast, as
   `AttnRanker`).
 

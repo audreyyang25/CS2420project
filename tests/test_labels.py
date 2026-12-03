@@ -2430,3 +2430,24 @@ def test_check_xenc_ranker_refuses_a_missing_benchmark():
     check_xenc_ranker(R(), ["coqa"])
     with pytest.raises(SystemExit, match="quac"):
         check_xenc_ranker(R(), ["coqa", "quac"])
+
+
+def test_warm_xenc_ranker_turns_a_model_that_cannot_load_into_a_startup_exit():
+    """A missing or broken model stops the shard before labelling, not on its first xenc turn."""
+    from kvroute.labels.run import warm_xenc_ranker
+
+    class Ok:
+        warmed = 0
+
+        def warm(self):
+            self.warmed += 1
+
+    class Broken:
+        def warm(self):
+            raise OSError("/workspace/models/xenc/dense is not a model folder")
+
+    ok = Ok()
+    warm_xenc_ranker(ok, "x.pkl")
+    assert ok.warmed == 1
+    with pytest.raises(SystemExit, match=r"cannot load.*dense is not a model folder"):
+        warm_xenc_ranker(Broken(), "x.pkl")

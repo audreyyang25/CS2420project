@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -32,11 +33,19 @@ def _fake_finetune(data, out_dir, **kw):
     (Path(out_dir) / "config.json").write_text("{}")
 
 
+def _fake_save_dense(name, out_dir):
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    (Path(out_dir) / "config.json").write_text(json.dumps({"saved_from": name}))
+
+
 @pytest.fixture
 def fakes(monkeypatch):
+    import kvroute.predict.xenc_ranker as xr
+
     monkeypatch.setattr(en, "embed", _fake_embed)
     monkeypatch.setattr(en, "cross_scores", _fake_cross)
     monkeypatch.setattr(en, "finetune", _fake_finetune)
+    monkeypatch.setattr(xr, "_save_dense", _fake_save_dense)
 
 
 def _fit(tmp_path, n=60):
@@ -193,3 +202,114 @@ def test_a_ranker_written_with_another_feature_list_is_refused(fakes, tmp_path):
     p.write_bytes(pickle.dumps(d))
     with pytest.raises(ValueError, match="feature list"):
         XencRanker.load(p)
+
+
+# ------------------------------------------- the dense encoder ships in the archive; warm() at startup
+
+
+def test_fit_saves_the_dense_encoder_under_the_out_dir_and_uses_it(fakes, tmp_path, monkeypatch):
+    import kvroute.predict.xenc_ranker as xr
+
+    saved, used = [], []
+    monkeypatch.setattr(xr, "_save_dense", lambda n, d: saved.append(n) or _fake_save_dense(n, d))
+    monkeypatch.setattr(en, "embed", lambda texts, m=en.DENSE, *a, **k: used.append(m) or _fake_embed(texts))
+    ranker = _fit(tmp_path, n=20)
+    dense = tmp_path / "xenc" / "dense"
+    assert saved == [en.DENSE] and (dense / "config.json").exists()
+    assert Path(ranker.dense) == dense and used and set(used) == {str(dense)}
+    _fit(tmp_path, n=20)
+    assert saved == [en.DENSE], "already saved (it has a config.json): not saved again"
+
+
+def test_save_load_relocates_the_dense_dir_and_features_embed_with_it(fakes, tmp_path, monkeypatch):
+    from kvroute.predict.xenc_ranker import XencRanker
+
+    ranker = _fit(tmp_path, n=20)
+    ranker.save(tmp_path / "xenc" / "xenc_ranker.pkl")
+    moved = tmp_path / "moved"
+    (tmp_path / "xenc").rename(moved)
+    back = XencRanker.load(moved / "xenc_ranker.pkl")
+    assert Path(back.dense) == moved / "dense"
+    used = []
+    monkeypatch.setattr(en, "embed", lambda texts, m=en.DENSE, *a, **k: used.append(m) or _fake_embed(texts))
+    back.features(_conv(405), 2, "fact 3")
+    assert used and set(used) == {back.dense}
+
+
+def test_load_refuses_a_missing_dense_dir(fakes, tmp_path):
+    import shutil
+
+    from kvroute.predict.xenc_ranker import XencRanker
+
+    ranker = _fit(tmp_path, n=20)
+    ranker.save(tmp_path / "xenc" / "xenc_ranker.pkl")
+    shutil.rmtree(tmp_path / "xenc" / "dense")
+    with pytest.raises(FileNotFoundError, match="dense"):
+        XencRanker.load(tmp_path / "xenc" / "xenc_ranker.pkl")
+
+
+def test_a_dense_dir_outside_the_pickle_folder_is_refused(fakes, tmp_path):
+    ranker = _fit(tmp_path, n=20)
+    ranker.xft_dirs = {}
+    ranker.dense = str(tmp_path / "elsewhere" / "dense")
+    with pytest.raises(ValueError, match="under the pickle"):
+        ranker.save(tmp_path / "xenc" / "xenc_ranker.pkl")
+
+
+class _Tok:
+    def __call__(self, *a, **k):
+        return {}
+
+
+@pytest.fixture
+def counted_loaders(fakes, monkeypatch):
+    """Real load_encoder / load_cross (cached), over a counted fake `_from_pretrained`; embed and
+    cross_scores go through the loaders as the real ones do."""
+    loads = []
+    monkeypatch.setattr(
+        en, "_from_pretrained", lambda kind, name: loads.append((kind, name)) or (_Tok(), None)
+    )
+    monkeypatch.setattr(en, "device", lambda: "cpu")
+
+    def embed(texts, model_name=en.DENSE, *a, **k):
+        en.load_encoder(model_name)
+        return _fake_embed(texts)
+
+    def cross(model, left, right, *a, **k):
+        en.load_cross(model)
+        return _fake_cross(model, left, right)
+
+    monkeypatch.setattr(en, "embed", embed)
+    monkeypatch.setattr(en, "cross_scores", cross)
+    en.load_encoder.cache_clear()
+    en.load_cross.cache_clear()
+    yield loads
+    en.load_encoder.cache_clear()
+    en.load_cross.cache_clear()
+
+
+def test_warm_loads_every_model_once_and_rank_loads_nothing(counted_loaders, tmp_path):
+    ranker = _fit(tmp_path, n=20)
+    counted_loaders.clear()
+    en.load_encoder.cache_clear()
+    en.load_cross.cache_clear()
+    ranker.warm()
+    assert sorted(counted_loaders) == sorted(
+        [("encoder", ranker.dense), *(("cross", d) for d in ranker.xft_dirs.values())]
+    )
+    n = len(counted_loaders)
+    c = _conv(406)
+    ranker.prepare(c)
+    ranker.rank(c, 2, "fact 3")
+    assert len(counted_loaders) == n, "after warm(), a timed rank loads no model"
+
+
+def test_warm_raises_when_a_model_cannot_load(fakes, tmp_path, monkeypatch):
+    ranker = _fit(tmp_path, n=20)
+
+    def broken(name):
+        raise OSError(f"{name} is not a model folder")
+
+    monkeypatch.setattr(en, "load_encoder", broken)
+    with pytest.raises(OSError, match="not a model folder"):
+        ranker.warm()

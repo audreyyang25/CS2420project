@@ -1785,6 +1785,17 @@ def check_xenc_ranker(ranker, benchmarks) -> None:
         )
 
 
+def warm_xenc_ranker(ranker, path) -> None:
+    """Load and run every model of the cross-encoder ranker once, before any labelling: a missing or
+    broken model (an OSError from transformers, e.g. offline with no local copy) stops the shard here
+    with a clear message instead of on its first xenc turn, and no lazy load or first CUDA kernel is
+    charged to a timed turn's TTFT."""
+    try:
+        ranker.warm()
+    except Exception as e:
+        raise SystemExit(f"recompute_xenc: the xenc ranker at {path} cannot load its models: {e}") from e
+
+
 def check_attn_ranker(ranker, benchmarks, src_n_layers: int, src_n_heads: int) -> None:
     """Refuse, before any labelling, a ranker that lacks one of the run's benchmarks or was fitted
     on attention of another width than the source model's layers x heads (e.g. on the 3B, for a
@@ -1969,6 +1980,8 @@ def main(argv=None) -> int:
         xenc_ranker = XencRanker.load(xr_path)
         log.info("[run] xenc ranker from %s (%s)", xr_path, xenc_ranker.meta)
         check_xenc_ranker(xenc_ranker, cfg["benchmarks"])
+        warm_xenc_ranker(xenc_ranker, xr_path)
+        log.info("[run] xenc ranker warmed (dense %s; cross-encoders loaded)", xenc_ranker.dense)
     rare_basis = None
     if any("rare" in c.split("_") for c in conditions):
         from kvroute.translate.rare import RareBasis

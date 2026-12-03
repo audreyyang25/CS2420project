@@ -36,16 +36,20 @@ ok=0; WATCHDOG=""; CLEANED=0
 cleanup() {
   [[ "$CLEANED" == 1 ]] && return 0
   CLEANED=1; trap - EXIT
+  # A signal during cleanup ends only the hold: a foreground sleep would defer it, and exit 143 would
+  # then skip stop_pod. Set before the end line so no signal reaches the exit path before this.
+  trap 'echo "[fd] $(date "+%F %T")  hold interrupted"' TERM INT HUP
   echo "[fd] $(date '+%F %T')  end  shard=$SHARD (all steps ok: $ok)"
   if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 && ! -e logs/.maxhours ]]; then
     echo "[fd] $(date '+%F %T')  holding $HOLD_MIN min before the stop (touch logs/KEEP_POD to keep the pod)"
-    sleep $((HOLD_MIN * 60))
+    sleep $((HOLD_MIN * 60)) & wait $!
+    kill $! 2>/dev/null  # an interrupted wait leaves the sleep running; it would hold the tee pipe open
   fi
   [[ -n "$WATCHDOG" ]] && kill "$WATCHDOG" 2>/dev/null
   stop_pod
 }
 trap cleanup EXIT
-trap 'exit 143' TERM INT HUP
+trap 'ok=0; exit 143' TERM INT HUP
 rm -f logs/.maxhours
 if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
   MAIN=$$

@@ -2317,6 +2317,7 @@ def test_precise_is_specials_plus_recent_plus_the_top_units(runner_and_conv, nam
         if max(doc_a, floor) <= i < doc_b
     }
     assert got == special | recent | top
+    assert top - (special | recent), "the top-unit part must add positions of its own"
     assert min(got) >= floor
     runner.xenc_ranker = runner.evidence_model = None
 
@@ -2349,6 +2350,57 @@ def test_xenc_selector_ms_times_the_ranking_not_the_unit_embedding(runner_and_co
     runner.xenc_ranker = stub
     runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
     key = (conv.conv_id, len(hist_ids), 1, "xenc", runner.shared_prefix_resident)
+    assert runner._selector_core_ms[key] == pytest.approx(5.0)
+    assert runner._selection_total_ms[key] == pytest.approx(300.0)
+    runner.xenc_ranker = None
+
+
+@needs_torch
+@pytest.mark.parametrize("sel", ["precisetrees", "predicted"])
+def test_a_trees_ranker_error_names_the_turn(runner_and_conv, sel):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer):
+            raise KeyError("no trees for benchmark 'stub'")
+
+    runner.evidence_model = Broken()
+    with pytest.raises(RuntimeError, match=r"ev1 turn 1: .*selector: .*stub"):
+        runner.segment_spans(conv, hist_ids, history, sel, turn_idx=1)
+    runner.evidence_model = None
+
+
+@needs_torch
+@pytest.mark.parametrize("exc", [ValueError, KeyError, IndexError])
+def test_a_trees_ranker_failure_is_a_skip_not_an_abort(runner_and_conv, exc):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer):
+            raise exc("unseen benchmark")
+
+    runner.evidence_model = Broken()
+    conds = ["cold", "recompute_tail", "recompute_precisetrees"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == {"cold", "recompute_tail"}
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_precisexenc_selector_ms_times_only_the_ranking(runner_and_conv, monkeypatch):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.precise_top_units, runner.precise_recent_tokens = 1, 3
+    runner.include_selector_time = True
+    clock = iter([0.0, 0.1, 0.105, 0.3])
+    monkeypatch.setattr(runner, "_sync_clock", lambda: next(clock))
+    runner.xenc_ranker = _XencStub()
+    runner.segment_spans(conv, hist_ids, history, "precisexenc", turn_idx=1)
+    key = (conv.conv_id, len(hist_ids), 1, "precisexenc", runner.shared_prefix_resident)
     assert runner._selector_core_ms[key] == pytest.approx(5.0)
     assert runner._selection_total_ms[key] == pytest.approx(300.0)
     runner.xenc_ranker = None

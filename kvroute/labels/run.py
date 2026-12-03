@@ -538,25 +538,19 @@ class LabelRunner:
         left out (the target holds them exactly). A position can repeat if two units overlap."""
         from kvroute.predict.evidence import rank
 
-        last = next(
-            (
-                m.get("content")
-                for m in reversed(history)
-                if isinstance(m, dict) and m.get("role") == "assistant"
-            ),
-            None,
-        )
-        lo = len(self.shared_prefix_ids(conv)) or 1
-        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
-        doc_a = max(doc_a, lo)
+        last = self._last_assistant(history)
+        doc_a, doc_b = self._doc_bounds(conv, hist_ids)
         if learned:
             if self.evidence_model is None:
                 raise RuntimeError(f"{conv.conv_id}: recompute_predicted needs evidence_model.path")
-            with self._core_timer():
-                ranked = self.evidence_model.rank(conv, turn_idx, last)
+            name, ranker = "predicted", lambda: self.evidence_model.rank(conv, turn_idx, last)
         else:
+            name, ranker = "retrieved", lambda: rank(conv, turn_idx, prev=1, last_answer=last)
+        try:
             with self._core_timer():
-                ranked = rank(conv, turn_idx, prev=1, last_answer=last)
+                ranked = ranker()
+        except (ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: {name} selector: {e}") from e
         for c0, c1 in ranked:
             a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
             yield from (i for i in range(a, b) if doc_a <= i < doc_b)
@@ -623,12 +617,19 @@ class LabelRunner:
         except (ValueError, KeyError, IndexError) as e:
             raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: xenc selector: {e}") from e
 
-    def _unit_positions(self, conv: Conversation, hist_ids: list[int], unit) -> list[int]:
+    def _doc_bounds(self, conv: Conversation, hist_ids: list[int]) -> tuple[int, int]:
+        """[lo, hi) of the document in the history: after the resident prefix, inside the system message."""
         lo = len(self.shared_prefix_ids(conv)) or 1
         doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
+        return max(doc_a, lo), doc_b
+
+    def _unit_positions(
+        self, conv: Conversation, hist_ids: list[int], unit, bounds: tuple[int, int]
+    ) -> list[int]:
+        doc_a, doc_b = bounds
         a = self.system_char_pos(conv, hist_ids, unit[0])
         b = self.system_char_pos(conv, hist_ids, unit[1])
-        return [i for i in range(a, b) if max(doc_a, lo) <= i < doc_b]
+        return [i for i in range(a, b) if doc_a <= i < doc_b]
 
     def xenc_spans(
         self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int
@@ -638,8 +639,9 @@ class LabelRunner:
         lo = len(self.shared_prefix_ids(conv)) or 1
         budget = self.selector_budget(len(hist_ids), lo)
         chosen: set[int] = set()
+        bounds = self._doc_bounds(conv, hist_ids)
         for unit in self._xenc_ranked(conv, history, turn_idx):
-            new = [i for i in self._unit_positions(conv, hist_ids, unit) if i not in chosen]
+            new = [i for i in self._unit_positions(conv, hist_ids, unit, bounds) if i not in chosen]
             chosen.update(new[: budget - len(chosen)])
             if len(chosen) >= budget:
                 break
@@ -662,10 +664,14 @@ class LabelRunner:
         else:
             if self.evidence_model is None:
                 raise RuntimeError(f"{conv.conv_id}: recompute_precisetrees needs evidence_model.path")
-            with self._core_timer():
-                ranked = self.evidence_model.rank(conv, turn_idx, self._last_assistant(history))
+            try:
+                with self._core_timer():
+                    ranked = self.evidence_model.rank(conv, turn_idx, self._last_assistant(history))
+            except (ValueError, KeyError, IndexError) as e:
+                raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: precisetrees selector: {e}") from e
+        bounds = self._doc_bounds(conv, hist_ids)
         for unit in ranked[: self.precise_top_units]:
-            chosen.update(self._unit_positions(conv, hist_ids, unit))
+            chosen.update(self._unit_positions(conv, hist_ids, unit, bounds))
         if not chosen:
             raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: nothing to recompute after the prefix")
         return _runs(sorted(chosen))
@@ -682,14 +688,7 @@ class LabelRunner:
 
         if self.attn_ranker is None or src_cache is None:
             raise RuntimeError(f"{conv.conv_id}: recompute_attn needs attn_ranker.path and a source cache")
-        last = next(
-            (
-                m.get("content")
-                for m in reversed(history)
-                if isinstance(m, dict) and m.get("role") == "assistant"
-            ),
-            None,
-        )
+        last = self._last_assistant(history)
         _, prompt_ids = self.split_prompt(conv, turn_idx, history)
         ids, uspans, qspans = message_spans(
             self.pair.tok, conv, conv.prompt_messages(turn_idx, history), self.date_string
@@ -710,8 +709,7 @@ class LabelRunner:
             raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: attn selector: {e}") from e
         del cache
         lo = len(self.shared_prefix_ids(conv)) or 1
-        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
-        doc_a = max(doc_a, lo)
+        doc_a, doc_b = self._doc_bounds(conv, hist_ids)
         budget = self.selector_budget(H, lo)
         chosen: set[int] = set()
         for c0, c1 in ranked:

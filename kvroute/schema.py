@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 CONDITION_RE = re.compile(
     r"^(?:warm|cold|translated|text|nohist"
     r"|(?P<kind>hybrid|resume)_(?P<n>[1-9][0-9]*)"
-    r"|recompute_(?P<seg>[a-z]+(?:_[a-z]+)*))$"
+    r"|recompute_(?P<seg>[a-z]+[0-9]*(?:_[a-z]+[0-9]*)*))$"
 )
 """Allowed values of `TurnRecord.condition`, the handoff used to give the target model the history.
 
@@ -57,6 +57,9 @@ recompute_S translate the history, but let the target recompute segment S of it,
             lengths, placed at random elsewhere in the document: evidence's floor) and `recent`
             (the same number of tokens at the end of the history: evidence's recency rival).
             Parts joined by `_` are their union: `recompute_evidence_dialogue`.
+            A part may end in a number, its parameter (added 2026-12-01): `split25` spends one
+            token budget on the special tokens, then 25% of it on the most recent tokens, then the
+            learned ranker's evidence. A part must start with a letter: `evidence_64` is invalid.
             labels/run.py's `segment_spans` turns S into history positions.
 
 `N` is carried in the string, as in the turn-record schema, and read back via `.gap_n`; `S` via

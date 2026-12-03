@@ -27,7 +27,22 @@ MODELS=(
 # STAGE_70B=0 skips the ~71 GB 70B: for a pod or machine that only runs the 3B/8B pairs.
 # (STAGE_CALIB=0, further down, skips the UltraChat calibration texts the same way.)
 [[ "${STAGE_70B:-1}" == 1 ]] && MODELS+=(RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8)
+# A complete model is NEVER downloaded again, and a broken one is deleted and fetched into an empty
+# folder. Twice on Runpod's /workspace (2026-11-30, 2026-12-01), `hf download` run over a cache that
+# was already complete (it reported 0 bytes to fetch) left every file of both models EMPTY, Xet off
+# or not; a fresh download into an empty folder wrote them correctly both times. The mechanism is
+# not established, so the rule is: never touch a good cache.
+HUB="${HF_HUB_CACHE:-$HF_HOME/hub}"
 for m in "${MODELS[@]}"; do
+  if python -m kvroute.check_staged "$m" >/dev/null 2>&1; then
+    echo "[stage] $m: already complete here, not downloading it again"
+    continue
+  fi
+  dir="$HUB/models--${m//\//--}"
+  if [[ -d "$dir" ]]; then
+    echo "[stage] $m: incomplete or broken here -- deleting $dir and downloading it fresh"
+    rm -rf "$dir"
+  fi
   echo "[stage] $m"
   hf download "$m" --exclude "original/*" >/dev/null
 done

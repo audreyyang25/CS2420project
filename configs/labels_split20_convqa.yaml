@@ -1,0 +1,24 @@
+# Experiment: split one 20% budget between the special tokens, recency and the learned ranker, on
+# CoQA and QuAC (TODO.md #8, 2026-12-01). The same study as labels_split20_convfinqa.yaml; see it for
+# what the conditions mean. On CoQA the special tokens are ~8% of the history (many short turns), so
+# at 20% they take a large share of the budget before recency and the ranker get any.
+#
+#   python -m kvroute.labels.run --config labels_split20_convqa --rollout src --split dev --limit 30
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_predicted, recompute_special,
+             recompute_split0, recompute_split25, recompute_split50, nohist]
+rebuild: {single_pass: true}   # every recompute_S in ONE forward pass: the TTFT a server would see
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+selector: {fraction: 0.2}   # as labels_rare20_*: every selector rebuilds 20% of the history
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}   # as labels_recompute_convqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_split20_convqa.jsonl

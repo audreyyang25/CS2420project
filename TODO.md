@@ -60,7 +60,8 @@ as the pointer check showed exact text does. Not tested.
   selector brings it within ~2.6 points of cold. Per-turn choice among the four is worth at most
   +2.5 points (CoQA, by KL). Records in `kvroute/data/rare20_runpod_2026-12-01/`.
 - **Single-pass rebuild** (`rebuild.single_pass`, `STUDY=rare20_onepass`): every selector at 20%
-  reads 0.74 / 0.81 / 0.74× cold, identical to recency; selection costs 1–2 ms (inside the clock);
+  reads 0.74 / 0.81 / 0.74× cold, identical to recency; these times exclude choosing the tokens (`segment_spans` memoises the spans in the first
+  warm-up; the timed repeats reuse them), so selection is still to be timed;
   translation, 48–68 ms, is now the bigger cost. Quality matches the span-by-span run. Records in
   `kvroute/data/onepass_runpod_2026-12-02/`.
 - **RaReCache check:** our reimplementation's layer overlap reads 0.46 where the paper gives 0.87.
@@ -106,9 +107,12 @@ Notes:
 
 - [x] **Rebuild scattered positions in one forward pass** (2026-12-02, `rebuild.single_pass`). Use
       it for every new timing run.
-- [x] The selector's own time is in the time to first token: spans are chosen inside
-      `build_target_cache`, so inside the clock (1–2 ms for the trees and RaReCache). A selector that
-      needs a GPU pass (#3, #4) must stay inside it too.
+- [ ] Time the selectors themselves. They are NOT in the time to first token: `segment_spans`
+      memoises the spans per turn, the first warm-up repeat computes them and the timed repeats
+      reuse them. The 1–2 ms left in `ttft − translate − prefill` is the first decode step and
+      overhead, not selection. Measure BM25, the trees and RaReCache's score (a second pass of the
+      map) per turn; a selector that needs a GPU pass (#3, #4: the cross-encoder, the 3B prefill)
+      has to be timed on the GPU and reported beside the TTFT.
 - [ ] Check the RaReCache reimplementation's layer overlap (0.46 vs the paper's 0.87) before calling
       it their method.
 - [ ] **Final numbers on the test split**, in one run, after the predictor and the budget are

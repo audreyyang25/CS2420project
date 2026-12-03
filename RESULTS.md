@@ -698,7 +698,7 @@ TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, media
 | recency, BM25, ranker, RaReCache (18%) | **0.74** | **0.81** | **0.74** | 66 + 61 |
 
 - **In one pass, every selector costs the same as recency** (128.6 ms on ConvFinQA for all four, to the tenth of a millisecond): what is rebuilt costs the same as long as the count is the same. Span by span, RaReCache's scattered single tokens had read 14–20× cold.
-- **Selection is inside the clock and costs ~1–2 ms** (`ttft − translate − prefill`; the spans are chosen inside `build_target_cache`): the ranker's BM25 and trees, and RaReCache's scores, are negligible here.
+- **Selection is NOT in these times** (corrected 2026-12-02). `segment_spans` memoises the chosen spans per turn: the first warm-up repeat computes them and the five timed repeats reuse them. The ~1–2 ms in `ttft − translate − prefill` is the first decode step and overhead, not selection. BM25, the trees and RaReCache's score (a second pass of the map) are still to be timed on their own; recency costs nothing to choose.
 - **Translation is now the larger part:** 48–68 ms, more than the 40–61 ms of prefill it saves over. The 18% rebuild adds only ~20 ms over `translated`. A faster translator (fewer bytes moved, fused per layer) is where the remaining time is.
 - **The saving grows with history length,** and these histories are short (600–930 tokens): cold here is 120–185 ms.
 

@@ -1,6 +1,7 @@
 # TODO: question-aware selective recompute for translated KV caches
 
-Written 2026-12-01 (Audrey), updated 2026-12-02 with the 20% head-to-head and the one-pass timing.
+Written 2026-12-01 (Audrey), updated 2026-12-02 with the 20% head-to-head and the one-pass timing,
+and (Ben) with the split budget (#8) and the per-turn selector router (#9).
 Branch `evidence-recompute`. The results behind each line are in RESULTS.md (sections dated
 2026-11-30 to 2026-12-02); the code map is in CLAUDE.md.
 
@@ -23,8 +24,10 @@ accuracy and on time to first token.
 ## Where it stands (2026-12-02)
 
 At 20% of the history, **our ranker ties RaReCache, and no selector beats recency on accuracy**: all
-land 1–5 points from cold, and no paired difference is significant. Recency stays closest to cold's
-predictions (lowest KL). Rebuilt in one pass, every selector costs the same, 0.74–0.81× cold's time
+land 1–5 points from cold, and no paired difference is significant. Of those four, recency stays
+closest to cold's predictions (lowest KL); spending the budget on the template's special tokens first,
+then recency, then the ranker (#8, `split25` / `split50`) is closer still, but no more accurate. A per-turn router
+choosing among selectors (#9) captures nothing, so the paper uses a fixed selector. Rebuilt in one pass, every selector costs the same, 0.74–0.81× cold's time
 to first token, so **the selectors now compete on accuracy alone**. The annotated evidence at 2–5% of
 the history still beats every selector at 18% on CoQA/QuAC (by 3–9 points): the open problem is
 finding the evidence **precisely**, not rebuilding more of it. Rebuilding more than the evidence
@@ -89,8 +92,8 @@ Every predictor ranks the document's units (or tokens) for a turn and is scored 
 | 5 | A linear probe on the 3B's hidden states for each unit | annotations | the source model already "knows" what the question needs; cheap to read off its own cache | negligible |
 | 6 | Trained on **outcomes** instead of annotations: which unit's rebuild lowers KL / gold NLL most | GPU labels (per-unit ablation on a train subset) | targets accuracy directly, not human judgement; costs GPU time to label | as for the model chosen |
 | 7 | Relevance × translation error: our ranker's score times RaReCache's score | annotations + calibration | rebuild what is both needed **and** badly translated | both |
-| 8 | Split the budget: some recent tokens (the last answer, the template's special tokens) + some predicted units | none / tuned on train | recency won at 64 tokens on ConvFinQA partly because it covers special tokens, which the translator handles worst | as #1 |
-| 9 | A per-turn router choosing among selectors | GPU labels on train | the headroom check shows 3–4 points if it can be predicted | <1 ms |
+| 8 | Split the budget: some recent tokens (the last answer, the template's special tokens) + some predicted units | none / tuned on train | recency won at 64 tokens on ConvFinQA partly because it covers special tokens, which the translator handles worst | as #1. **Done (Ben, 2026-12-02, `STUDY=split20`):** `recompute_split<P>` (special tokens first, then P% of the budget on recency, then the ranker). No split beats recency on accuracy; `split25` / `split50` have the lowest KL of any 20% selector (0.07 / 0.13 / 0.07), significantly below recency's on ConvFinQA only and below the ranker's on all three. About half of the ranker's KL gap to recency is the special tokens |
+| 9 | A per-turn router choosing among selectors | dev records, cross-validated by conversation (train would score the ranker in-sample) | the headroom check shows 3–4 points if it can be predicted | <1 ms. **Done (Ben, 2026-12-02):** `python -m kvroute.predict.selector_router`, CPU, from records. On split20's five selectors it beats the best fixed selector on its own target in 1 of 18 runs and loses in 2 (score / KL / gold ΔNLL × ridge / trees × 3 benchmarks): it captures **nothing**. The oracle's accuracy headroom (+7 to +15 points) is mostly greedy-decoding flips no pre-answer input predicts. Not yet run on rare20's records (RaReCache, BM25), which are on Audrey's laptop |
 
 **Priority after the 20% run (2026-12-02).** Coverage is not the bottleneck: at 18% the ranker
 already holds much of the evidence and still loses to the evidence alone. So try **precision** first,

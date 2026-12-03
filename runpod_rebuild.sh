@@ -27,6 +27,8 @@
 #              a fair TTFT (run with LIMIT_CFQ=20 LIMIT_CQA=10)
 #              attn05 / attn20: the 3B probe's selector (recompute_attn) against recency and the trees at
 #              5% / 20% of the history; fits the evidence model and the attn ranker first if missing
+#              split20 (TODO.md #8): one 20% budget split between the special tokens, recency and
+#              the learned ranker (recompute_split<P>), against tail and predicted; fits the ranker
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -36,16 +38,39 @@
 #              unattended pod cannot bill all night   default 8; 0 = off
 #   `touch logs/KEEP_POD` keeps the pod up past either stop (it then bills until you stop it).
 #
-# Outputs go to kvroute/data/recompute/; the pod steps link it into /workspace so it survives the
+# Outputs go to kvroute/data/recompute/; on Runpod the script links it into /workspace so it survives the
 # stop. stop_pod is runpod_gap_probe.sh's (and runpod_queue.sh's): keep them in step.
 set -uo pipefail
 cd "$(dirname "$0")"
+# On a Runpod pod, the layout CLAUDE.md asks for ("Pods: code and venv on /root") is made here where it
+# is missing: models in $WORKSPACE/hf, translators from $WORKSPACE/kv/translators, records and logs in
+# $WORKSPACE/results so they survive a stop. 2026-12-02: a run started without the links and without
+# HF_HOME failed its preflight, and the stop that followed wiped the container disk (code, venv).
+# Nothing that exists is replaced. WORKSPACE overrides /workspace (tests).
+WORKSPACE="${WORKSPACE:-/workspace}"
+SETUP_NOTES=()
+if [[ -n "${RUNPOD_POD_ID:-}" && -d "$WORKSPACE" ]]; then
+  if [[ -z "${HF_HOME:-}" && -d "$WORKSPACE/hf" ]]; then
+    export HF_HOME="$WORKSPACE/hf"; SETUP_NOTES+=("HF_HOME was unset: using $HF_HOME")
+  fi
+  if [[ ! -e kvroute/data/translators && -d "$WORKSPACE/kv/translators" ]]; then
+    ln -s "$WORKSPACE/kv/translators" kvroute/data/translators
+    SETUP_NOTES+=("linked kvroute/data/translators -> $WORKSPACE/kv/translators")
+  fi
+  mkdir -p "$WORKSPACE/results/recompute" "$WORKSPACE/results/logs"
+  for spec in "kvroute/data/recompute:$WORKSPACE/results/recompute" "logs:$WORKSPACE/results/logs"; do
+    if [[ ! -e "${spec%%:*}" ]]; then
+      ln -s "${spec#*:}" "${spec%%:*}"; SETUP_NOTES+=("linked ${spec%%:*} -> ${spec#*:}")
+    fi
+  done
+fi
 mkdir -p logs
 exec > >(tee -a logs/runpod_rebuild.log) 2>&1
+for note in "${SETUP_NOTES[@]+"${SETUP_NOTES[@]}"}"; do echo "[rb] $note"; done
 
 STUDY="${STUDY:-recompute}"
-case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass|attn05|attn20) REPORT=$STUDY ;;
-  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20, rare20_onepass, attn05 or attn20"; exit 1 ;; esac
+case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass|attn05|attn20|split20) REPORT=$STUDY ;;
+  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20, rare20_onepass, attn05, attn20 or split20"; exit 1 ;; esac
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -83,7 +108,11 @@ stop_pod() {
         -d '{"action":"stop"}' >/dev/null; } ||
     echo "[rb] WARNING: could not stop the pod -- it is still billing; stop it from the console"
 }
-trap stop_pod EXIT
+on_exit() {  # the backstop timer dies with this run, so it can never stop a later one
+  [[ -n "${WATCHDOG:-}" ]] && kill "$WATCHDOG" 2>/dev/null
+  stop_pod
+}
+trap on_exit EXIT
 
 # logs/ lives on /workspace, so a KEEP_POD from an earlier run on the same volume survives into this
 # one and would keep the pod up all night unnoticed (2026-11-30: the pilot's). It is only meant for
@@ -91,11 +120,6 @@ trap stop_pod EXIT
 if [[ -e logs/KEEP_POD ]]; then
   rm -f logs/KEEP_POD
   echo "[rb] removed a logs/KEEP_POD left by an earlier run (touch it again during this run's hold to keep the pod)"
-fi
-
-if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
-  # The backstop: whatever the steps do, the pod stops after MAX_HOURS. Dies with the pod otherwise.
-  ( sleep $((MAX_HOURS * 3600)); echo "[rb] $(date '+%F %T')  MAX_HOURS=$MAX_HOURS reached"; stop_pod ) &
 fi
 
 preflight() {
@@ -114,6 +138,14 @@ preflight() {
   # every model file read back (2026-11-30: empty files on /workspace passed staging, then failed here)
   python -m kvroute.check_staged llama-3.2-3b llama-3.1-8b || ok=0
   mkdir -p "$OUT"
+  if [[ -n "${RUNPOD_POD_ID:-}" ]]; then  # records and logs must outlive the stop
+    for d in "$OUT" logs; do
+      case "$(realpath -m "$d")" in
+        "$(realpath -m "$WORKSPACE")"/*) ;;
+        *) echo "[rb] $d is on the container disk, which the stop at the end wipes: link it into $WORKSPACE"; ok=0 ;;
+      esac
+    done
+  fi
   if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
     if runpodctl pod get "$RUNPOD_POD_ID" >/dev/null 2>&1 || runpodctl get pod "$RUNPOD_POD_ID" >/dev/null 2>&1; then
       echo "[rb] runpodctl can see this pod, so the stop at the end should work"
@@ -131,7 +163,30 @@ echo "[rb] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) STUDY=$STU
 [[ -n "$(git status --porcelain --untracked-files=no)" ]] &&
   echo "[rb] WARNING: working tree is dirty; every record will say git_dirty: true"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
-preflight || { echo "[rb] preflight failed -- nothing was run"; exit 1; }
+if ! preflight; then
+  # Seconds after the start, so whoever started it is at the terminal: leave the pod up to fix and
+  # rerun. A stop here would wipe the container disk -- the code and the venv (2026-12-02).
+  echo "[rb] preflight failed -- nothing was run. The pod is NOT stopped: fix the lines above and rerun,"
+  echo "[rb] or stop the pod from the console."
+  trap - EXIT
+  exit 1
+fi
+
+if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
+  # The backstop: whatever the steps do, the pod stops after MAX_HOURS. Started only once the run
+  # really starts, and killed when it exits (on_exit), so a timer from a failed run never lingers.
+  # Cancelled with TERM, it takes its own `sleep` down too: an orphaned sleep could not stop the pod,
+  # but it would hold the log's pipe open for hours.
+  (
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    sleep $((MAX_HOURS * 3600)) >/dev/null 2>&1 &
+    nap=$!
+    wait "$nap" || exit 0
+    echo "[rb] $(date '+%F %T')  MAX_HOURS=$MAX_HOURS reached"
+    stop_pod
+  ) &
+  WATCHDOG=$!
+fi
 
 step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || {
   echo "[rb] CPU tests fail on this environment -- fix that first; nothing else was run"
@@ -147,7 +202,7 @@ if [[ "$STUDY" == rare* ]]; then  # RaReCache's basis, once per map, then the pa
     echo "[rb] WARNING: the RaReCache fidelity check failed (logs/rb_rare_check.log); the study runs anyway"
   cat logs/rb_rare_check.log | grep -v '^\[' | tail -3
 fi
-if [[ "$STUDY" == rare20* ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
+if [[ "$STUDY" == rare20* || "$STUDY" == split* ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
   if [[ ! -f kvroute/data/predict/evidence_model.pkl ]]; then
     step evidence_model python -m kvroute.predict.evidence_model fit ||
       { echo "[rb] fitting the evidence model failed -- nothing else was run"; exit 1; }
@@ -212,6 +267,11 @@ elif [[ "$STUDY" == rare* ]]; then  # their selector against ours at one budget,
               --compare recompute_predicted:recompute_evidence
               --compare recompute_rare_dialogue:recompute_predicted_dialogue)
   fi
+elif [[ "$STUDY" == split* ]]; then  # the split budget against all-recency and all-ranker (TODO.md #8)
+  COMPARE=(--compare recompute_tail:recompute_split0 --compare recompute_tail:recompute_split25
+           --compare recompute_tail:recompute_split50 --compare recompute_predicted:recompute_split0
+           --compare recompute_predicted:recompute_split25 --compare recompute_predicted:recompute_split50
+           --compare recompute_tail:recompute_predicted --compare translated:recompute_special)
 elif [[ "$STUDY" == retrieved ]]; then  # BM25's choice against recency at 64 tokens, and the oracle
   COMPARE=(--compare hybrid_64:recompute_retrieved --compare translated:recompute_retrieved
            --compare recompute_retrieved:recompute_evidence

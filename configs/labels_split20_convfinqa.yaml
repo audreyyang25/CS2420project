@@ -1,0 +1,33 @@
+# Experiment: split one 20% budget between the special tokens, recency and the learned ranker
+# (TODO.md #8, 2026-12-01). `recompute_split<P>` spends the selector budget on every special token of
+# the chat template first (the translator's weak spot: worth 6 points on ConvFinQA alone in the
+# 2026-11-30 rebuild study), then P% of the budget on the most recent tokens, then the evidence
+# ranker's units (`predicted`) for the rest. Against `tail` (all recency) and `predicted` (all
+# ranker) at the same budget: does mixing beat both? `recompute_special` (every special token, no
+# budget) says what the special tokens alone are worth here.
+#
+# The same budget (selector.fraction 0.2) and the same dev conversations (the first LIMIT of the
+# split) as labels_rare20_*, so its records pair turn by turn with RaReCache's. Rebuilt in one
+# forward pass, so TTFT is the fair one; `tail` and `predicted` are rerun here and should match the
+# rare20 run's quality fields up to floating-point order -- the first GPU check of the one-pass path.
+#
+#   STUDY=split20 bash runpod_rebuild.sh            # fits the evidence ranker on the pod first
+#   python -m kvroute.labels.run --config labels_split20_convfinqa --rollout src --split dev --limit 60
+defaults: base
+benchmarks: [convfinqa]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_predicted, recompute_special,
+             recompute_split0, recompute_split25, recompute_split50, nohist]
+rebuild: {single_pass: true}   # every recompute_S in ONE forward pass: the TTFT a server would see
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+selector: {fraction: 0.2}   # as labels_rare20_*: every selector rebuilds 20% of the history
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 128, temperature: 0.0}   # as labels_recompute_convfinqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_split20_convfinqa.jsonl

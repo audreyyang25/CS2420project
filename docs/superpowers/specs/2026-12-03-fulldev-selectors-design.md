@@ -15,11 +15,11 @@ benchmark, and no paired difference against recency was significant.
 | # | decision | why |
 |---|---|---|
 | D1 | **One budget, 20%** (`selector.fraction: 0.2`) | every earlier selector result (rare20, split20, attn20) is at 20%, so the run compares directly; two budgets would cost ~65% more |
-| D2 | **Conditions (10):** cold, translated, `recompute_evidence` (ceiling), `recompute_tail` (recency), `recompute_predicted` (Audrey's trees), `recompute_split25` (Ben), `recompute_attn` (Katherine), `recompute_xenc` (new), `recompute_precise_xenc` (new), `recompute_precise_trees` (new) | every selector the team has built, plus the two references; `nohist` is left out (it adds a decode per turn and is not needed to choose a selector) |
+| D2 | **Conditions (10):** cold, translated, `recompute_evidence` (ceiling), `recompute_tail` (recency), `recompute_predicted` (Audrey's trees), `recompute_split25` (Ben), `recompute_attn` (Katherine), `recompute_xenc` (new), `recompute_precisexenc` (new), `recompute_precisetrees` (new) | every selector the team has built, plus the two references; `nohist` is left out (it adds a decode per turn and is not needed to choose a selector) |
 | D3 | **`recompute_xenc` = Wency's #3, "fine-tuned cross-encoder inside the trees", run live** | the best offline ranker (coverage 0.840 / 0.759 / 0.418; top unit is evidence 0.88 / 0.76 / 0.40) and never yet run on the GPU |
 | D4 | **The cross-encoder's query uses the 3B's own previous answer**, never the gold one; its time is inside TTFT | the two things this run measures and an offline lookup table could not: realistic inputs and serving cost |
-| D5 | **New selector "small and precise", `recompute_precise_<ranker>`:** the chat template's special tokens + the last 64 history tokens + the ranker's **top 2** units, no percentage budget | the evidence at 2–5% of the history beats every selector at 18%, so test precision over size; the recorded `rebuilt` share shows what it costs |
-| D6 | **The ranker of "small and precise" is a setting**; run both `xenc` and `trees` (`predicted`) | xenc is the most precise ranker, the trees have no new dependency; both cost one condition (~12 A40-h, ~$5, ~1.5 h on 8 pods) and answer whether ranker quality matters at this size; if the xenc work slips, `precise_trees` still runs |
+| D5 | **New selector "small and precise", `recompute_precise<ranker>`:** the chat template's special tokens + the last 64 history tokens + the ranker's **top 2** units, no percentage budget | the evidence at 2–5% of the history beats every selector at 18%, so test precision over size; the recorded `rebuilt` share shows what it costs |
+| D6 | **The ranker of "small and precise" is a setting**; run both, `recompute_precisexenc` and `recompute_precisetrees` (Audrey's trees, as `predicted`). Named with no `_` because `_` joins union parts in a condition name (`recompute_evidence_dialogue`); the ranker sits in the name like Ben's `split25` | xenc is the most precise ranker, the trees have no new dependency; both cost one condition (~12 A40-h, ~$5, ~1.5 h on 8 pods) and answer whether ranker quality matters at this size; if the xenc work slips, `precisetrees` still runs |
 | D7 | **Fit every model once, on Katherine's laptop, and copy one archive to every pod** | fastest (no pod waits ~1 h on a fit; the 3B train features are already on the laptop) and quality is unchanged: the laptop's versions match `pod-constraints.txt` exactly (scikit-learn 1.9.1, torch 2.14.0, transformers 5.22.2, numpy 2.3.5), and every shard uses identical models. MPS vs CUDA can differ in the last digits of the fine-tune; that changes nothing about its quality, and no pod refits |
 | D8 | **8 A40 pods, `--shard i/8`**, all A40 | ~125 A40-h → ~15–16 h wall-clock, ~$50. One GPU type, or TTFTs are not comparable |
 | D9 | **Orchestrated from Katherine's Mac** (Claude deploys, watches, collects, reruns failed shards); each pod stops itself when done | as the 2026-12-02 overnight run, times 8; a dead shard is noticed and rerun the same night. The Mac must stay awake |
@@ -45,26 +45,29 @@ the features and the fine-tune.
 - **Fit** (`python -m kvroute.predict.xenc_ranker fit`): per benchmark, as Wency's #3: split train
   by `evidence_neural.part`; fine-tune the cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`,
   2 epochs, 8 negatives per turn, lr 2e-5) on part A; on part B compute the dense
-  (`BAAI/bge-small-en-v1.5`), zero-shot cross-encoder and fine-tuned cross-encoder features and fit
-  the trees (Audrey's features + those groups). Same caps and seed as Wency's run. Writes one folder
+  (`BAAI/bge-small-en-v1.5`) and fine-tuned cross-encoder features and fit the trees on Audrey's
+  features + those groups (`evidence_neural`'s `trees_xft` columns: base, dense, xft). Same caps and seed as Wency's run. Writes one folder
   per benchmark: the fine-tuned model, and a pickle of the trees with their feature list and meta.
 - **At switch time**, inside `build_target_cache` and so inside TTFT, timed as
   `features.selector_ms`:
   1. build the query (`evidence_neural.queries`) from the previous question, the history's own
      previous assistant message (the 3B's answer) and this question;
-  2. score every unit with the fine-tuned and the zero-shot cross-encoder;
+  2. score every unit with the fine-tuned cross-encoder (#3's trees read Audrey's features, the dense
+     cosines and the fine-tuned scores, `evidence_neural`'s `trees_xft`; the zero-shot cross-encoder
+     is not among them, so it is not loaded);
   3. embed the query with bge-small; the units' embeddings are computed once per conversation and
      reused (a server indexes the document once), and that first computation is recorded in
      `selection_total_ms`, never hidden;
   4. the trees rank the units; the top units are rebuilt up to the 20% budget.
-- The three models (~250 MB) load once per process onto the labelling GPU.
+- The two models (bge-small and the fine-tuned MiniLM, ~200 MB) load once per process onto the
+  labelling GPU.
 - Refuses a benchmark it has no model for, or a model whose feature list differs (fail fast, as
   `AttnRanker`).
 
-### `recompute_precise_<ranker>` (in `labels/run.py`)
+### `recompute_precisexenc` / `recompute_precisetrees` (in `labels/run.py`)
 
 Rebuilds, in one pass: every special token of the chat template, the last 64 history tokens, and
-the top 2 units of `<ranker>` (`xenc` or `predicted`). No `selector.fraction`; the record's
+the top 2 units of the ranker (`xenc`, or Audrey's trees as `predicted` uses them). No `selector.fraction`; the record's
 `rebuilt` share says what it came to. Reuses Ben's split-selector code for the special-token and
 recency parts. The two constants are config fields (`precise: {top_units: 2, recent_tokens: 64}`).
 
@@ -73,7 +76,7 @@ recency parts. The two constants are config fields (`precise: {top_units: 2, rec
 One script, `fit_fulldev_models.sh` at the repo root (beside the `runpod_*.sh` scripts), on the laptop, from this branch,
 clean tree:
 - `python -m kvroute.predict.evidence_model fit` → `evidence_model.pkl` (`predicted`, `split25`,
-  `precise_trees`);
+  `precisetrees`);
 - `python -m kvroute.predict.attn_ranker fit` → `attn_ranker.pkl` (from the 3B train features
   already in `kvroute/data/evidence_3b/train`, extracted 2026-12-02 at `3739036`);
 - `python -m kvroute.predict.xenc_ranker fit` → `xenc/<benchmark>/`.
@@ -106,7 +109,7 @@ mismatch, a missing file, or a model that fails to load.
 CPU tests (tiny models, no download):
 - `xenc_ranker`: fit and rank on synthetic conversations; the query reads the history's own previous
   answer, never gold; a wrong-benchmark or wrong-feature model is refused.
-- `recompute_precise_<ranker>` selects exactly the special tokens + the last 64 tokens + the top 2
+- `recompute_precisexenc` / `recompute_precisetrees` select exactly the special tokens + the last 64 tokens + the top 2
   units, with either ranker, and needs no `selector.fraction`.
 - The manifest check catches a missing or altered file.
 

@@ -126,3 +126,19 @@ def test_cli_exit_codes(tmp_path, capsys):
     assert "[manifest]" in capsys.readouterr().out
     assert main(["verify", str(tmp_path), str(tmp_path / "missing.json")]) == 1
     assert main([]) == 2
+
+
+def test_a_local_version_suffix_is_ignored_but_the_public_version_is_not(tmp_path, monkeypatch):
+    """Pods report torch `2.14.0+cu130` where the laptop reports `2.14.0`: same public version."""
+    import kvroute.manifest as mm
+
+    laptop = {**dict.fromkeys(mm.PINNED, "1.0"), "torch": "2.14.0"}
+    monkeypatch.setattr(mm, "versions", lambda: laptop)
+    mf = _written(tmp_path)
+    assert json.loads(mf.read_text())["versions"]["torch"] == "2.14.0", "the raw string is recorded"
+    monkeypatch.setattr(mm, "versions", lambda: {**laptop, "torch": "2.14.0+cu130"})
+    assert verify_manifest(tmp_path, mf) == []
+    _edit(mf, lambda m: m["versions"].update(torch="2.13.0"))
+    assert any("torch" in p for p in verify_manifest(tmp_path, mf))
+    _edit(mf, lambda m: m["versions"].update(torch="2.14.0+cu126", sklearn="1.0+local"))
+    assert verify_manifest(tmp_path, mf) == []

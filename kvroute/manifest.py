@@ -37,6 +37,12 @@ def versions() -> dict:
     return out
 
 
+def public(version: str | None) -> str | None:
+    """The PEP 440 public version: `2.14.0+cu130` -> `2.14.0`. A local suffix names a build (the CUDA
+    wheel on a pod, the CPU wheel on a laptop), not a different release, so it is not compared."""
+    return None if version is None else str(version).split("+", 1)[0]
+
+
 def _norm(root: Path, rel: str) -> str:
     """The normalised relative path, or ValueError if absolute or outside the root."""
     if Path(rel).is_absolute():
@@ -92,7 +98,7 @@ def verify_manifest(root: Path, manifest: Path) -> list[str]:
             problems.append(f"manifest has no version for {name}")
     for name, want in want_v.items():
         have = here.get(name)
-        if want is None or have is None or want != have:
+        if want is None or have is None or public(want) != public(have):
             problems.append(f"version mismatch: {name} {have} here, {want} where the models were fitted")
     seen: set[str] = set()
     for rel, digest in files.items():

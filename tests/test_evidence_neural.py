@@ -1,0 +1,71 @@
+"""predict.evidence_neural: the parts that need no torch (rows, the A/B cut, features, scoring)."""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from kvroute.predict.evidence import _gold, units
+from kvroute.predict.evidence_model import dataset
+from kvroute.predict.evidence_neural import (
+    capped,
+    collect,
+    evaluate,
+    group_features,
+    part,
+    queries,
+    summarise,
+)
+from tests.test_evidence_model import _conv
+
+np = pytest.importorskip("numpy")
+
+
+def test_collect_matches_the_trees_dataset_row_for_row():
+    convs = [_conv(i) for i in range(6)]
+    d = collect(convs)
+    X, y, _ = dataset(convs)
+    assert d["X"] == X and d["y"] == y
+    assert len(d["text"]) == len(d["turn"]) == len(y)
+    for t in d["turns"]:
+        a, b = t["rows"]
+        assert b - a == len(t["units"]) and set(d["turn"][a:b]) == {d["turns"].index(t)}
+        assert d["text"][a:b] == [t["conv"].system[u0:u1] for u0, u1 in t["units"]]
+
+
+def test_queries_never_read_the_annotation_or_this_turns_answer():
+    c = _conv(0)
+    d = copy.deepcopy(c)
+    d.meta["evidence"] = [[], [], []]
+    d.reference = ["x", "y", "z"]
+    assert queries(c, 1, "fact 0") == queries(d, 1, "fact 0")
+    q = queries(c, 2, "A" * 1000)
+    assert _gold(c, 2) not in q["ctx"], "this turn's answer is never in the query"
+    assert len(q["ctx"]) < 500, "the previous answer is capped"
+
+
+def test_the_train_cut_is_fixed_and_disjoint():
+    ids = [f"conv-{i}" for i in range(400)]
+    cut = [part(i) for i in ids]
+    assert cut == [part(i) for i in ids] and 150 < cut.count("A") < 250
+    convs = [_conv(i) for i in range(20)]
+    assert [c.conv_id for c in capped(convs, 5)] == [c.conv_id for c in capped(convs[::-1], 5)]
+
+
+def test_group_features_rank_within_the_turn_only():
+    f = group_features([3.0, 1.0, 2.0, 10.0, 30.0], [0, 0, 0, 1, 1])
+    assert f[:, 0].tolist() == [3.0, 1.0, 2.0, 10.0, 30.0]
+    assert f[:, 1].tolist() == [0.0, -2.0, -1.0, -20.0, 0.0]
+    assert f[:, 2].tolist() == [1.0, 0.0, 0.5, 0.0, 1.0]
+
+
+def test_evaluate_scores_a_perfect_and_a_reversed_ranker():
+    d = collect([_conv(i) for i in range(8)])
+    y = np.asarray(d["y"], dtype=float)
+    rows = evaluate(d, {"good": y, "bad": -y})
+    assert all(r["good_top1"] and r["good_coverage_x1"] == 1.0 for r in rows)
+    assert not any(r["bad_top1"] for r in rows)
+    s = summarise(rows, ["good", "bad"], "good")[0]
+    assert s["bad_coverage_x1_gain"] < 0 and "good_coverage_x1_gain" not in s
+    assert len(units(d["turns"][0]["conv"])) == 8

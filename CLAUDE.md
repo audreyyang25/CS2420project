@@ -94,6 +94,13 @@ anything under `kvroute/`.
   QuAC) against BM25's 0.43 / 0.40 / 0.18. `recompute_predicted` puts it on the GPU (config
   `evidence_model.path`); `STUDY=rare20*` fits it on the pod first, because scikit-learn pickles do
   not travel between versions.
+- **Built 2026-12-02, offline only: rankers that read the words** (`predict/evidence_neural.py`;
+  RESULTS.md; TODO.md's predictors #2 and #3). #2 gives the trees a dense-retriever cosine and a
+  zero-shot cross-encoder score per unit; #3 fine-tunes that cross-encoder on the train annotations
+  and is ranked alone or as a feature of the trees. Train is cut in two by a hash of the conv_id:
+  part A fine-tunes, part B fits the trees. On dev, #3 inside the trees covers 0.84 / 0.76 / 0.42 of
+  the evidence against 0.78 / 0.54 / 0.32 for the trees on the same half. Not a `recompute_*`
+  condition yet. Needs torch and transformers; it ran on a laptop (MPS) in about an hour.
 - **RaReCache's selector, reimplemented** (`kvroute/translate/rare.py`): Sarkar et al. 2026 (arXiv
   2610.11358) Sec. 3.2 from the paper (no code released). A token's score is the part of its centred
   predicted K/V outside the top-128 principal directions of the map's calibration predictions, summed
@@ -728,7 +735,8 @@ kvroute/
                    rebuild.py (how much / which part of a translated cache to rebuild)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features),
                    evidence.py / evidence_model.py (what to rebuild), selector_router.py (#9:
-                   which selector, per turn)
+                   which selector, per turn), evidence_neural.py (#2, #3: dense,
+                   cross-encoder)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),

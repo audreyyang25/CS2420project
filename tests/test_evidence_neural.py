@@ -92,6 +92,8 @@ def test_dense_and_xenc_scores_are_built_on_embed_and_cross_scores(monkeypatch):
         uv = fake_embed(d["text"][a:b])
         qv = fake_embed([en.DENSE_QUERY_PREFIX + t["queries"]["q"]])[0]
         assert np.allclose(dn["q"][a:b], uv @ qv)
+        cv = fake_embed([en.DENSE_QUERY_PREFIX + t["queries"]["ctx"]])[0]
+        assert np.allclose(dn["ctx"][a:b], uv @ cv)
     xs = en.xenc_scores(d, "some/model", "tagged")
     left = [d["turns"][i]["queries"]["tagged"] for i in d["turn"]]
     assert np.allclose(xs, fake_cross("some/model", left, d["text"]))
@@ -111,3 +113,31 @@ def test_model_loaders_are_cached(monkeypatch):
     assert calls == [("encoder", "m"), ("cross", "x")]
     en.load_encoder.cache_clear()
     en.load_cross.cache_clear()
+
+
+def test_a_finetune_save_clears_the_cross_encoder_cache(monkeypatch):
+    import kvroute.predict.evidence_neural as en
+
+    loads = []
+    monkeypatch.setattr(en, "_from_pretrained", lambda kind, name: loads.append(name) or (object(), object()))
+
+    class Fake:
+        def __init__(self):
+            self.saved = []
+
+        def save_pretrained(self, path):
+            self.saved.append(path)
+
+    net, tok = Fake(), Fake()
+    en.load_cross.cache_clear()
+    try:
+        en.load_cross("d")
+        en.load_cross("d")
+        assert loads == ["d"], "the second load is served from the cache"
+        en._save_finetuned(net, tok, "d")
+        assert net.saved == ["d"] and tok.saved == ["d"]
+        en.load_cross("d")
+        assert loads == ["d", "d"], "after a save the folder is read again, not served stale"
+    finally:
+        en.load_cross.cache_clear()
+        en.load_encoder.cache_clear()

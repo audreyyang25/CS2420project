@@ -328,8 +328,15 @@ def finetune(
                 avg = running / 500
                 log.info("[neural]   step %d / %d  loss %.4f  (%.1f steps/s)", step, steps, avg, rate)
                 running = 0.0
+    _save_finetuned(net, tok, out_dir)
+
+
+def _save_finetuned(net, tok, out_dir) -> None:
+    """Write a fine-tuned cross-encoder folder, then drop the cached copy: `load_cross` is keyed by
+    the folder path, so a process that had loaded that folder before would keep the old weights."""
     net.save_pretrained(out_dir)
     tok.save_pretrained(out_dir)
+    load_cross.cache_clear()
 
 
 # -------------------------------------------------------------------------------------- scoring

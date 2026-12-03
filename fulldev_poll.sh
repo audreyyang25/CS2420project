@@ -10,7 +10,8 @@
 # Bash 3.2 (the Mac's /bin/bash): no associative arrays, no mapfile.
 set -uo pipefail
 POLL_S="${POLL_S:-600}"; DEST="${DEST:-$HOME/fulldev_results}"; LOST_AFTER="${LOST_AFTER:-18}"
-LOG=/workspace/results/logs/runpod_fulldev.log
+# pod k = shard k writes only /workspace/results/shard<k>/ on the shared volume
+log_path() { echo "/workspace/results/shard$1/logs/runpod_fulldev.log"; }
 
 # latest_run: stdin = the pod's whole log (appended across reruns); prints only what follows the LAST begin line.
 latest_run() { awk '/\] .*  begin  /{n=0} {buf[++n]=$0} END{for(i=1;i<=n;i++) print buf[i]}'; }
@@ -32,12 +33,12 @@ STATE=(); BEGIN=(); UNREACH=(); SEEN=(); PRINTED=()
 # fetch_log k host port: the pod's log on stdout; non-zero only if the pod cannot be reached (a missing
 # log is an empty one). mirror k host port: copy the pod's results home. Both replaced in offline checks.
 fetch_log() {
-  ssh -o BatchMode=yes -o ConnectTimeout=20 -p "$3" -i "$HOME/.ssh/id_rsa" "root@$2" "cat $LOG 2>/dev/null; true"
+  ssh -o BatchMode=yes -o ConnectTimeout=20 -p "$3" -i "$HOME/.ssh/id_rsa" "root@$2" "cat $(log_path "$1") 2>/dev/null; true"
 }
 mirror() {
   mkdir -p "$DEST/shard$1"
   rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=20 -p $3 -i $HOME/.ssh/id_rsa" \
-    "root@$2:/workspace/results/" "$DEST/shard$1/" || echo "$(date -u +%H:%MZ) !! shard $1 rsync failed"
+    "root@$2:/workspace/results/shard$1/" "$DEST/shard$1/" || echo "$(date -u +%H:%MZ) !! shard $1 rsync failed"
 }
 
 # poll_shard k host port: one poll of shard k; updates the arrays and prints what changed.

@@ -1,0 +1,69 @@
+# Runbook: the budget sweep on dev (sweep02 → sweep20)
+
+Written 2026-12-03 (Audrey). Same pod recipe as `RUNBOOK_test.md`, which worked as written.
+
+The question: **at how small a budget does each selector still match RaReCache at 20%?** A smaller
+budget is less recompute and a lower time to first token. Every selector, at 2%, 5%, 10% and 20% of the
+history, rebuilt in one pass, with each selector's own compute **inside** the time to first token
+(`timing.include_selector: true`), so the comparison is fair:
+
+| selector | condition | what its time covers |
+|---|---|---|
+| recency | `recompute_tail` | nothing to choose |
+| trees (ours) | `recompute_predicted` | features + gradient boosting over the document's units |
+| RaReCache | `recompute_rare` | its residual scores over the translated cache |
+| 3B attention | `recompute_attn` | the 3B's attention features + the trees |
+| cross-encoder (Wency's #3) | `recompute_xenc` | bge-small embeddings + the fine-tuned MiniLM cross-encoder + the trees, **every document unit re-encoded each turn** (an upper bound: a server would embed a document once) |
+
+Plus `cold` and `translated` as references. 60 ConvFinQA, 30 CoQA and 30 QuAC **dev** conversations,
+3B → 8B, src rollout; configs `labels_sweep{02,05,10,20}_{convfinqa,convqa}`. Dev, not test: test has
+been read once already (`results/test{05,20}_2026-12-03.*`), and choosing a budget belongs on dev.
+
+Rough time on an A40: ~2 h setup and fits (RaReCache's basis, the trees, the attn ranker, and the
+cross-encoder fine-tune, new), then ~2–2.5 h per study. **~10–11 h, about $6–7.**
+
+## 1. On the laptop: pack
+
+```sh
+cd /Users/audreyyang/CS2420project
+git bundle create /tmp/evidence-recompute.bundle evidence-recompute
+tar -cf /tmp/sweep_pod.tar -C /tmp evidence-recompute.bundle \
+    -C /Users/audreyyang/CS2420project/kvroute/data translators/primary_ridge_k8
+```
+
+## 2–4. Pod, transfer, setup
+
+As `RUNBOOK_test.md` §2–4 (A40 Secure Cloud, PyTorch template, container disk 60 GB, volume 60 GB;
+`sweep_pod.tar` in place of `test_pod.tar`). `stage_models.sh` now also stages the two encoders
+(`STAGE_ENCODERS=1` by default): `BAAI/bge-small-en-v1.5` and `cross-encoder/ms-marco-MiniLM-L-6-v2`.
+Keep `STAGE_CALIB=1` for RaReCache's basis.
+
+## 5. Run (pod, inside tmux)
+
+```sh
+STOP_POD=0 HOLD_MIN=0 STUDY=sweep02 bash runpod_rebuild.sh; STOP_POD=0 HOLD_MIN=0 STUDY=sweep05 bash runpod_rebuild.sh; STOP_POD=0 HOLD_MIN=0 STUDY=sweep10 bash runpod_rebuild.sh; STOP_POD=1 HOLD_MIN=60 MAX_HOURS=8 STUDY=sweep20 bash runpod_rebuild.sh
+```
+
+- sweep02 fits everything once (the cross-encoder fine-tune is the new step: `logs/rb_xenc_ranker.log`);
+  the later studies reuse the fits.
+- The smoke run must show a `recompute_xenc` record with a `selector_ms`, or the study stops.
+- Progress: `tail -f logs/runpod_rebuild.log`. Rerun the same command to resume.
+
+## 6. Bring results back, read them, terminate
+
+Pod: `cd /workspace/results && tar -cf sweep_results.tar recompute logs; runpodctl send sweep_results.tar`.
+Laptop: `runpodctl receive <code>` into `kvroute/data/sweep_runpod_<date>/`, then
+
+```sh
+R=kvroute/data/sweep_runpod_<date>/recompute
+python -m kvroute.labels.budget \
+  --study sweep02="$R/labels_sweep02_*.src.jsonl" --study sweep05="$R/labels_sweep05_*.src.jsonl" \
+  --study sweep10="$R/labels_sweep10_*.src.jsonl" --study sweep20="$R/labels_sweep20_*.src.jsonl" \
+  --compare recompute_rare@sweep20:recompute_predicted@sweep05 \
+  --compare recompute_rare@sweep20:recompute_predicted@sweep10 \
+  --compare recompute_rare@sweep20:recompute_xenc@sweep05 \
+  --compare recompute_rare@sweep20:recompute_attn@sweep05 \
+  --out results/budget_dev_<date>
+```
+
+Then **Terminate** the pod (not Stop).

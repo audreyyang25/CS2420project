@@ -2218,3 +2218,56 @@ def test_split_rebuilds_the_same_in_one_pass(runner_and_conv):
     (l0, p0, n0), (l1, p1, n1) = got[False], got[True]
     assert (p0, n0) == (p1, n1)
     assert torch.allclose(l0, l1, atol=1e-4), (l0 - l1).abs().max()
+
+
+# ------------------------------- recompute_xenc: the cross-encoder ranker's choice, timed in TTFT
+
+
+@needs_torch
+def test_xenc_spans_fill_the_budget_from_the_rankers_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.xenc_ranker = _LastUnitModel()
+    _reset_selection(runner)
+    spans = runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(i in top for i in covered)
+    runner.xenc_ranker = None
+    _reset_selection(runner)
+    with pytest.raises(RuntimeError, match="xenc_ranker"):
+        runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+
+
+@needs_torch
+def test_xenc_selector_ms_is_the_rankers_time_and_is_in_ttft(runner_and_conv, monkeypatch):
+    import kvroute.labels.run as run_mod
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+
+    class Timed(_LastUnitModel):
+        def rank(self, conv, t, last_answer=None):
+            clock.spend(9.0)
+            return super().rank(conv, t, last_answer)
+
+    runner.xenc_ranker = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", "recompute_xenc"]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert recs["recompute_xenc"].features["selector_ms"] == pytest.approx(9.0)
+    assert recs["recompute_xenc"].ttft_ms == pytest.approx(9.0)
+    runner.include_selector_time = False
+    runner.xenc_ranker = None

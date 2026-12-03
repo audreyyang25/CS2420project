@@ -265,6 +265,7 @@ class LabelRunner:
         evidence_model=None,
         single_pass_rebuild: bool = False,
         attn_ranker=None,
+        xenc_ranker=None,
         date_string: str | None = None,
         include_selector_time: bool = False,
     ):
@@ -272,6 +273,9 @@ class LabelRunner:
         # recompute_attn's ranker (kvroute.predict.attn_ranker.AttnRanker): trees + learned heads
         # over the 3B's own question->unit attention, recomputed at each turn.
         self.attn_ranker = attn_ranker
+        # recompute_xenc's ranker (kvroute.predict.xenc_ranker.XencRanker): trees over the evidence
+        # model's features plus a fine-tuned cross-encoder's and a dense encoder's scores, per turn.
+        self.xenc_ranker = xenc_ranker
         # A pinned date for the chat template (Llama 3.x stamps today's date into the system header
         # otherwise), passed to every rendering. None keeps the template's own default.
         self.date_string = date_string
@@ -488,11 +492,12 @@ class LabelRunner:
         hist_ids: list[int],
         history: list[dict],
         turn_idx: int,
-        learned: bool = False,
+        learned: bool | str = False,
     ) -> list[tuple[int, int]]:
         """[a, b) runs of the selector budget's worth of document positions ranked highest for this
         turn: by BM25 (`retrieved`), or with `learned` by the evidence model trained on the train
-        split's annotations (`predicted`). No annotation of THIS conversation is read."""
+        split's annotations (`predicted`), or with `learned="xenc"` by the cross-encoder ranker
+        (`xenc`). No annotation of THIS conversation is read."""
         lo = len(self.shared_prefix_ids(conv)) or 1
         budget = self.selector_budget(len(hist_ids), lo)
         chosen: dict[int, None] = {}
@@ -505,7 +510,7 @@ class LabelRunner:
         return _runs(sorted(chosen))
 
     def _ranked_doc_positions(
-        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, learned: bool
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, learned: bool | str
     ):
         """The document's history positions in the ranker's order, unit by unit, best unit first:
         BM25 (`learned=False`) or the learned evidence model. Positions in the resident prefix are
@@ -523,7 +528,12 @@ class LabelRunner:
         lo = len(self.shared_prefix_ids(conv)) or 1
         doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
         doc_a = max(doc_a, lo)
-        if learned:
+        if learned == "xenc":
+            if self.xenc_ranker is None:
+                raise RuntimeError(f"{conv.conv_id}: recompute_xenc needs xenc_ranker.path")
+            with self._core_timer():
+                ranked = self.xenc_ranker.rank(conv, turn_idx, last)
+        elif learned:
             if self.evidence_model is None:
                 raise RuntimeError(f"{conv.conv_id}: recompute_predicted needs evidence_model.path")
             with self._core_timer():
@@ -723,10 +733,11 @@ class LabelRunner:
             floor = len(self.shared_prefix_ids(conv)) or 1
             n = self.selector_budget(len(hist_ids), floor)
             spans = [(max(floor, len(hist_ids) - n), len(hist_ids))]
-        elif name in ("retrieved", "predicted"):
+        elif name in ("retrieved", "predicted", "xenc"):
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
-            spans = self.retrieved_spans(conv, hist_ids, history, turn_idx, learned=name == "predicted")
+            learned = {"retrieved": False, "predicted": True, "xenc": "xenc"}[name]
+            spans = self.retrieved_spans(conv, hist_ids, history, turn_idx, learned=learned)
         elif name == "attn":
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment 'attn' needs the turn index")
@@ -1843,6 +1854,23 @@ def main(argv=None) -> int:
         check_attn_ranker(
             attn_ranker, cfg["benchmarks"], src_cfg.num_hidden_layers, src_cfg.num_attention_heads
         )
+    xenc_ranker = None
+    if any("xenc" in c.split("_") for c in conditions):
+        from kvroute.predict.xenc_ranker import DEFAULT_PATH as XR_PATH
+        from kvroute.predict.xenc_ranker import XencRanker
+
+        xr_path = cfg.get_path("xenc_ranker.path", XR_PATH)
+        if not Path(xr_path).exists():
+            raise SystemExit(
+                f"recompute_xenc needs the ranker at {xr_path!r}; fit it with "
+                "python -m kvroute.predict.xenc_ranker fit"
+            )
+        xenc_ranker = XencRanker.load(xr_path).to(pair.device)
+        missing = sorted(set(cfg["benchmarks"]) - set(xenc_ranker.models))
+        if missing:
+            raise SystemExit(f"recompute_xenc: the xenc ranker has no model for {missing}")
+        xenc_ranker.warm(cfg["benchmarks"])  # load the encoders before anything is timed
+        log.info("[run] xenc ranker from %s (%s)", xr_path, xenc_ranker.meta)
     rare_basis = None
     if any("rare" in c.split("_") for c in conditions):
         from kvroute.translate.rare import RareBasis
@@ -1876,6 +1904,7 @@ def main(argv=None) -> int:
         evidence_model=evidence_model,
         single_pass_rebuild=bool(cfg.get_path("rebuild.single_pass", False)),
         attn_ranker=attn_ranker,
+        xenc_ranker=xenc_ranker,
         date_string=cfg.get("date_string"),
         include_selector_time=bool(cfg.get_path("timing.include_selector", False)),
     )

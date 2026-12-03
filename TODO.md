@@ -130,7 +130,13 @@ Notes:
       chosen on dev. Nothing so far has run on test. **Set up 2026-12-02:** `STUDY=test05` and
       `STUDY=test20` (`labels_test{05,20}_*`, `RUNBOOK_test.md`): recency, the trees, RaReCache and the
       3B's attention at 5% and 20%, selection inside TTFT, plus the evidence at 5% and split25 at 20%.
-      Dev did not pick a winner, so test reports them all. Not yet run.
+      Dev did not pick a winner, so test reports them all. **Ran 2026-12-03** (`results/test{05,20}_2026-12-03.*`): the trees at 5% match RaReCache at 20%
+      on accuracy (no paired difference significant) at 45–88 ms lower TTFT; the 3B's attention at 5%
+      beats RaReCache at 20% on QuAC (+3.4 [0.5, 6.5]).
+- [ ] **The budget sweep on dev** (set up 2026-12-03, `RUNBOOK_sweep.md`): every selector, Wency's
+      cross-encoder (`recompute_xenc`, `predict/xenc_ranker.py`) included and timed inside TTFT, at
+      2 / 5 / 10 / 20% (`STUDY=sweep{02,05,10,20}`). Read with `python -m kvroute.labels.budget`:
+      the smallest budget at which each selector matches RaReCache at 20%. Not yet run.
 - [ ] More conversations if the intervals stay wide: dev has 30–60 per benchmark.
 - [ ] A pair with a real capability gap (8B → 70B, FP8). The 3B and 8B score nearly the same here, so
       loss against cold cannot show whether the 8B's extra ability survives translation; report the

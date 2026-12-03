@@ -17,3 +17,4 @@ logs/
 # pod transfer archives: git bundles and translator tarballs
 *.bundle
 *.tar
+fulldev_models.tgz

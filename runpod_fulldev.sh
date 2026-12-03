@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# One shard of the full-dev selector run on one A40 pod (spec section 4). Setup as CLAUDE.md
+# "Pods: code and venv on /root"; fulldev_models.tgz unpacked at the repo root by fulldev_deploy.sh.
+#
+#   SHARD=3 bash runpod_fulldev.sh            # shard 3 of 8; SMOKE=1 on the first pod only
+# Resumable: rerun the same command; finished records are skipped.
+set -uo pipefail
+cd "$(dirname "$0")"
+mkdir -p logs
+exec > >(tee -a logs/runpod_fulldev.log) 2>&1
+SHARD="${SHARD:?set SHARD=0..7}"; NSHARD="${NSHARD:-8}"; SMOKE="${SMOKE:-0}"
+STOP_POD="${STOP_POD:-$([[ -n "${RUNPOD_POD_ID:-}" ]] && echo 1 || echo 0)}"
+MAX_HOURS="${MAX_HOURS:-24}"
+export HF_HUB_OFFLINE=1
+# stop_pod and step: as runpod_rebuild.sh (keep them in step)
+step() {
+  local name=$1; shift
+  echo "[fd] $(date '+%F %T')  start  $name"
+  if "$@" >"logs/fd_$name.log" 2>&1; then echo "[fd] $(date '+%F %T')  done   $name"
+  else local rc=$?; echo "[fd] $(date '+%F %T')  FAILED $name (exit $rc) -- see logs/fd_$name.log"; return "$rc"; fi
+}
+stop_pod() {
+  [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" ]] || return 0
+  [[ -e logs/KEEP_POD ]] && { echo "[fd] logs/KEEP_POD: NOT stopping"; return 0; }
+  echo "[fd] $(date '+%F %T')  stopping pod $RUNPOD_POD_ID"; sync
+  runpodctl pod stop "$RUNPOD_POD_ID" 2>/dev/null || runpodctl stop pod "$RUNPOD_POD_ID" 2>/dev/null ||
+    echo "[fd] WARNING: could not stop the pod -- stop it from the console"
+}
+trap stop_pod EXIT
+[[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]] &&
+  ( sleep $((MAX_HOURS * 3600)); echo "[fd] MAX_HOURS reached"; stop_pod ) &
+
+echo "[fd] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) shard=$SHARD/$NSHARD smoke=$SMOKE"
+nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
+nvidia-smi --query-gpu=name --format=csv,noheader | grep -q A40 || { echo "[fd] not an A40: TTFTs would not compare"; exit 1; }
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || echo "[fd] WARNING: dirty tree; records will say git_dirty: true"
+python -m kvroute.check_staged llama-3.2-3b llama-3.1-8b || exit 1
+[[ -f kvroute/data/translators/primary_ridge_k8/ridge.json ]] || { echo "[fd] translator missing"; exit 1; }
+python -m kvroute.manifest verify kvroute/data/predict kvroute/data/predict/MANIFEST.json ||
+  { echo "[fd] the model archive does not verify -- nothing was run"; exit 1; }
+step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || { echo "[fd] CPU tests fail here"; exit 1; }
+
+if [[ "$SMOKE" == 1 ]]; then
+  step smoke python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --dry-run ||
+    { echo "[fd] smoke failed"; exit 1; }
+  python - <<'PY' || { echo "[fd] stopping: the smoke check failed"; exit 1; }
+import collections, glob, json
+from kvroute.config import load_config
+seen, sel = collections.Counter(), collections.defaultdict(list)
+for p in glob.glob("kvroute/data/recompute/labels_fulldev_convfinqa.src*.dryrun.jsonl"):
+    for line in open(p, encoding="utf-8"):
+        o = json.loads(line)
+        if "_meta" in o:
+            continue
+        seen[o["condition"]] += 1
+        if o["condition"].startswith("recompute_") and o["condition"] != "recompute_evidence":
+            sel[o["condition"]].append((o.get("features") or {}).get("selector_ms"))
+print("[fd] smoke records per condition:", dict(sorted(seen.items())))
+missing = [c for c in load_config("labels_fulldev_convfinqa")["conditions"] if not seen.get(c)]
+nosel = [c for c, v in sel.items() if any(x is None for x in v)]
+print("[fd] missing:", missing, "| no selector_ms:", nosel)
+raise SystemExit(1 if missing or nosel else 0)
+PY
+fi
+
+ok=1
+step convfinqa python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
+step convqa python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
+echo "[fd] $(date '+%F %T')  end  shard=$SHARD (all steps ok: $ok)"
+[[ "$ok" == 1 ]]

@@ -68,6 +68,9 @@ PODID="${RUNPOD_POD_ID:-$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | sed -n 's
 APIKEY="${RUNPOD_API_KEY:-$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | sed -n 's/^RUNPOD_API_KEY=//p' || true)}"
 if [[ -n "$PODID" ]]; then echo "pod id: $PODID"
 else echo "WARNING: no RUNPOD_POD_ID found: this pod will not stop itself; stop it from the console"; fi
+# the files on the volume must match their SHA256SUMS (the Mac-side check compared only the sums file)
+( cd /workspace/deploy && sha256sum -c --quiet SHA256SUMS ) || {
+  echo "ABORT: /workspace/deploy files do not match SHA256SUMS (corrupt or half-written); rerun fulldev_stage.sh"; exit 1; }
 cd /root
 [[ -d CS2420project ]] || git clone -q -b fulldev-selectors /workspace/deploy/fulldev.bundle CS2420project
 cd CS2420project && git fetch -q /workspace/deploy/fulldev.bundle fulldev-selectors && git checkout -q FETCH_HEAD
@@ -76,7 +79,7 @@ mkdir -p "$RES/logs" "$RES/recompute" kvroute/data/translators
 [[ -e logs || -L logs ]] || ln -s "$RES/logs" logs
 [[ -e kvroute/data/recompute || -L kvroute/data/recompute ]] || ln -s "$RES/recompute" kvroute/data/recompute
 [[ -e kvroute/data/bench || -L kvroute/data/bench ]] || ln -s /workspace/bench kvroute/data/bench
-[[ -e kvroute/data/translators/primary_ridge_k8 ]] || ln -s /workspace/translators/primary_ridge_k8 kvroute/data/translators/primary_ridge_k8
+[[ -e kvroute/data/translators/primary_ridge_k8 || -L kvroute/data/translators/primary_ridge_k8 ]] || ln -s /workspace/translators/primary_ridge_k8 kvroute/data/translators/primary_ridge_k8
 grep -qx logs .git/info/exclude || echo logs >> .git/info/exclude
 [[ -f /root/venv/bin/activate ]] || HF_HOME=/workspace/hf KVROUTE_ENV=/root/venv bash setup_cluster.sh > "$RES/logs/setup.log" 2>&1
 # ids and key go through a private file, not the tmux command line (visible in ps)

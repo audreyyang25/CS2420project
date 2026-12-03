@@ -124,6 +124,8 @@ Notes:
       overhead, not selection. Measure BM25, the trees and RaReCache's score (a second pass of the
       map) per turn; a selector that needs a GPU pass (#3, #4: the cross-encoder, the 3B prefill)
       has to be timed on the GPU and reported beside the TTFT.
+- [x] RaReCache's selection time no longer charges a second pass of the map (2026-12-03; RESULTS.md):
+      the test20 RaReCache TTFTs with selection (1.14–1.21× cold) are overstated, remeasured by the sweep.
 - [ ] Check the RaReCache reimplementation's layer overlap (0.46 vs the paper's 0.87) before calling
       it their method.
 - [ ] **Final numbers on the test split**, in one run, after the predictor and the budget are

@@ -148,3 +148,39 @@ def test_a_fraction_budget_scales_with_the_history(tiny):
     runner.selector_fraction = None
     runner.retrieval_tokens = 64
     assert runner.selector_budget(history_tokens=110, floor=10) == 64
+
+
+@needs_torch
+def test_rare_selector_time_excludes_the_maps_predictions(tiny, monkeypatch):
+    """Only the scoring is charged: the map's predictions are the translation, billed already."""
+    from test_labels import _setup_evidence
+
+    _, tr, basis, runner, _ = tiny
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    src_cache = _cache(runner.pair.src, hist_ids)
+    inside = {"timer": False, "leaks": 0}
+    orig = tr.content_predictions
+
+    def spy(*a, **kw):
+        for item in orig(*a, **kw):
+            inside["leaks"] += inside["timer"]  # a prediction computed while the clock runs
+            yield item
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def timer():
+        inside["timer"] = True
+        try:
+            yield
+        finally:
+            inside["timer"] = False
+
+    monkeypatch.setattr(tr, "content_predictions", spy)
+    monkeypatch.setattr(runner, "_core_timer", timer)
+    from kvroute.translate.rare import scores
+
+    untimed = scores(tr, basis, src_cache, len(hist_ids))
+    runner.segment_spans(conv, hist_ids, history, "rare", turn_idx=1, src_cache=src_cache)
+    assert inside["leaks"] == 0
+    assert scores(tr, basis, src_cache, len(hist_ids), timer=timer).equal(untimed)

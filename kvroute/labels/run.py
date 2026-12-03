@@ -478,10 +478,11 @@ class LabelRunner:
             )
         floor = len(self.shared_prefix_ids(conv)) or 1
         H = len(hist_ids)
+        # Only the scoring is charged: the map's predictions are the translation itself, which
+        # translate_ms already bills (see kvroute.translate.rare.scores).
+        s = scores(self.tr, self.rare_basis, src_cache, H, timer=self._core_timer)
         with self._core_timer():
-            chosen = select(
-                scores(self.tr, self.rare_basis, src_cache, H), self.selector_budget(H, floor), floor
-            )
+            chosen = select(s, self.selector_budget(H, floor), floor)
         if not chosen:
             raise RuntimeError(f"{conv.conv_id}: nothing to recompute after the resident prefix")
         return _runs(chosen)

@@ -91,12 +91,72 @@ def test_the_query_reads_the_given_previous_answer_never_gold(fakes, tmp_path):
 def test_units_are_embedded_once_per_conversation(fakes, tmp_path, monkeypatch):
     ranker = _fit(tmp_path)
     c = _conv(401)
-    n_units = len(units(c))
+    unit_texts = [c.system[a:b] for a, b in units(c)]
     seen = []
-    monkeypatch.setattr(en, "embed", lambda texts, *a, **k: seen.append(len(texts)) or _fake_embed(texts))
+    monkeypatch.setattr(en, "embed", lambda texts, *a, **k: seen.append(list(texts)) or _fake_embed(texts))
     ranker.rank(c, 1, "fact 0")
     ranker.rank(c, 2, "fact 3")
-    assert seen.count(n_units) == 1, "the document's units once; each turn embeds only its 2 queries"
+    assert seen.count(unit_texts) == 1, "the document's units once; each turn embeds only its 2 queries"
+
+
+def test_the_unit_memo_is_keyed_on_the_text_and_the_benchmark(fakes, tmp_path, monkeypatch):
+    ranker = _fit(tmp_path)
+    c = _conv(404)
+    d = copy.deepcopy(c)
+    d.system = d.system.replace("Fact", "Claim")
+    seen = []
+    monkeypatch.setattr(en, "embed", lambda texts, *a, **k: seen.append(list(texts)) or _fake_embed(texts))
+    ranker.prepare(c)
+    ranker.prepare(d)
+    assert d.conv_id == c.conv_id and len(seen) == 2, "same id, different text: embedded again"
+    e = copy.deepcopy(c)
+    e.benchmark = "quac"
+    ranker.prepare(e)
+    assert len(seen) == 3, "same id and text on another benchmark: embedded again"
+
+
+def test_the_unit_memo_is_bounded(fakes, tmp_path):
+    from kvroute.predict.xenc_ranker import MAX_MEMO_CONVS
+
+    ranker = _fit(tmp_path, n=20)
+    for i in range(MAX_MEMO_CONVS + 1):
+        ranker.prepare(_conv(600 + i))
+    assert MAX_MEMO_CONVS == 16 and len(ranker._unit_vecs) == 16
+
+
+def test_a_finetune_is_reused_only_with_the_same_settings(fakes, tmp_path, monkeypatch):
+    calls = []
+    real = en.finetune
+    monkeypatch.setattr(en, "finetune", lambda *a, **k: calls.append(1) or real(*a, **k))
+    _fit(tmp_path, n=20)
+    _fit(tmp_path, n=20)
+    assert len(calls) == 1, "same settings: the folder is reused"
+    from kvroute.predict.xenc_ranker import fit
+
+    with pytest.raises(RuntimeError, match="xft"):
+        fit({"coqa": [_conv(i) for i in range(20)]}, tmp_path / "xenc", limit_a=None, limit_b=None, epochs=3)
+    assert len(calls) == 1
+
+
+def test_a_finetune_folder_without_settings_is_refused(fakes, tmp_path):
+    ft = tmp_path / "xenc" / "coqa" / "xft"
+    ft.mkdir(parents=True)
+    (ft / "config.json").write_text("{}")
+    with pytest.raises(RuntimeError, match="delete"):
+        _fit(tmp_path, n=20)
+
+
+def test_a_model_dir_outside_the_pickle_folder_is_refused(fakes, tmp_path):
+    ranker = _fit(tmp_path, n=20)
+    with pytest.raises(ValueError, match="under the pickle"):
+        ranker.save(tmp_path / "elsewhere" / "xenc_ranker.pkl")
+
+
+def test_a_benchmark_with_no_rows_is_named(fakes, tmp_path):
+    from kvroute.predict.xenc_ranker import fit
+
+    with pytest.raises(ValueError, match="coqa"):
+        fit({"coqa": []}, tmp_path / "xenc", limit_a=None, limit_b=None)
 
 
 def test_save_load_round_trip_and_relative_model_dirs(fakes, tmp_path):

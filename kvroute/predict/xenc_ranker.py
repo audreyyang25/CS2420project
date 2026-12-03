@@ -16,8 +16,11 @@ docs/superpowers/specs/2026-12-03-fulldev-selectors-design.md, D7.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import logging
 import pickle
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +32,7 @@ from kvroute.predict.evidence_model import FEATURES, turn_features
 log = logging.getLogger("kvroute.predict.xenc_ranker")
 DEFAULT_PATH = "kvroute/data/predict/xenc/xenc_ranker.pkl"
 COLUMNS = ("base", "dense_q", "dense_ctx", "xft")  # evidence_neural's trees_xft, in its order
+MAX_MEMO_CONVS = 16  # conversations whose unit embeddings are kept
 N_EXTRA = 9  # three group_features columns each for dense q, dense ctx and xft
 
 
@@ -46,7 +50,8 @@ def _columns(base, dense_q, dense_ctx, xft, turn) -> np.ndarray:
 class XencRanker:
     def __init__(self, trees: dict, xft_dirs: dict, meta: dict, dense: str = en.DENSE):
         self.trees, self.xft_dirs, self.meta, self.dense = trees, xft_dirs, meta, dense
-        self._unit_vecs: dict = {}  # conv_id -> [U, d]: a server indexes the document once
+        # (benchmark, conv_id, sha1 of the document) -> [U, d]: a server indexes the document once
+        self._unit_vecs: OrderedDict = OrderedDict()
 
     @property
     def models(self) -> dict:
@@ -54,8 +59,18 @@ class XencRanker:
 
     def prepare(self, conv) -> None:
         """Embed `conv`'s units once. Called outside the selector's timed compute."""
-        if conv.conv_id not in self._unit_vecs:
-            self._unit_vecs[conv.conv_id] = en.embed([conv.system[a:b] for a, b in units(conv)], self.dense)
+        self._units_of(conv)
+
+    def _units_of(self, conv) -> np.ndarray:
+        key = (conv.benchmark, conv.conv_id, hashlib.sha1(conv.system.encode()).hexdigest())
+        if key in self._unit_vecs:
+            self._unit_vecs.move_to_end(key)
+            return self._unit_vecs[key]
+        vecs = en.embed([conv.system[a:b] for a, b in units(conv)], self.dense)
+        self._unit_vecs[key] = vecs
+        while len(self._unit_vecs) > MAX_MEMO_CONVS:
+            self._unit_vecs.popitem(last=False)
+        return vecs
 
     def features(self, conv, t: int, last_answer: str | None) -> np.ndarray:
         if conv.benchmark not in self.trees:
@@ -63,14 +78,16 @@ class XencRanker:
         us = units(conv)
         if not us:
             raise ValueError(f"{conv.conv_id}: no document units to rank")
-        self.prepare(conv)
-        uv = self._unit_vecs[conv.conv_id]
+        uv = self._units_of(conv)
         q = en.queries(conv, t, last_answer)
         qv = en.embed([en.DENSE_QUERY_PREFIX + q["q"], en.DENSE_QUERY_PREFIX + q["ctx"]], self.dense)
         text = [conv.system[a:b] for a, b in us]
         xft = en.cross_scores(self.xft_dirs[conv.benchmark], [q["tagged"]] * len(us), text)
         turn = [0] * len(us)
-        return _columns(turn_features(conv, t, last_answer), uv @ qv[0], uv @ qv[1], xft, turn)
+        X = _columns(turn_features(conv, t, last_answer), uv @ qv[0], uv @ qv[1], xft, turn)
+        if X.shape[1] != len(FEATURES) + N_EXTRA:
+            raise ValueError(f"{X.shape[1]} feature columns, expected {len(FEATURES) + N_EXTRA}")
+        return X
 
     def scores(self, conv, t: int, last_answer: str | None) -> np.ndarray:
         X = self.features(conv, t, last_answer)
@@ -83,7 +100,15 @@ class XencRanker:
     def save(self, path) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        rel = {b: str(Path(d).resolve().relative_to(path.parent.resolve())) for b, d in self.xft_dirs.items()}
+        rel = {}
+        for b, d in self.xft_dirs.items():
+            try:
+                rel[b] = str(Path(d).resolve().relative_to(path.parent.resolve()))
+            except ValueError:
+                raise ValueError(
+                    f"{d}: the fine-tuned models must sit under the pickle's folder ({path.parent}) "
+                    "so the archive is relocatable"
+                ) from None
         with open(path, "wb") as f:
             pickle.dump(
                 {
@@ -113,7 +138,7 @@ class XencRanker:
 def fit(
     convs_by_bench: dict, out_dir, limit_a=1500, limit_b=1000, epochs: int = 2, seed: int = 0
 ) -> XencRanker:
-    """Per benchmark: fine-tune on part A (skipped if `out_dir/<bench>/xft` exists), fit the trees
+    """Per benchmark: fine-tune on part A (reused only if `finetune.json` there matches), fit the trees
     on part B's dense + fine-tuned features, exactly as evidence_neural's `trees_xft`."""
     import sklearn
 
@@ -123,10 +148,31 @@ def fit(
         A = en.capped([c for c in train if en.part(c.conv_id) == "A"], limit_a)
         B = en.capped([c for c in train if en.part(c.conv_id) == "B"], limit_b)
         dA, dB = en.collect(A), en.collect(B)
+        for part, d in (("A", dA), ("B", dB)):
+            if not len(d["y"]):
+                raise ValueError(f"{bench}: part {part} collected no rows; nothing to fit")
+        if len(set(np.asarray(dB["y"]).tolist())) < 2:
+            raise ValueError(f"{bench}: part B's labels have a single class; the trees cannot be fitted")
         ft = out_dir / bench / "xft"
-        if not (ft / "config.json").exists():
+        want = {
+            "epochs": epochs,
+            "seed": seed,
+            "limit_a": limit_a,
+            "A_conv": len(A),
+            "A_rows": len(dA["y"]),
+            "base": en.XENC,
+        }
+        stamp = ft / "finetune.json"
+        if stamp.exists() and json.loads(stamp.read_text()) == want:
+            log.info("[xenc_ranker] %s: reusing the fine-tune at %s", bench, ft)
+        elif ft.exists():
+            raise RuntimeError(
+                f"{ft} exists but was not made with these settings ({want}); delete the folder to refit"
+            )
+        else:
             log.info("[xenc_ranker] %s: fine-tuning on part A (%d conversations)", bench, len(A))
             en.finetune(dA, ft, epochs=epochs, seed=seed)
+            stamp.write_text(json.dumps(want))
         dn = en.dense_scores(dB)
         xf = en.xenc_scores(dB, str(ft), "tagged")
         X = _columns(dB["X"], dn["q"], dn["ctx"], xf, dB["turn"])

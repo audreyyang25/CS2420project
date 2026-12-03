@@ -2232,3 +2232,149 @@ def test_split_rebuilds_the_same_in_one_pass(runner_and_conv):
     (l0, p0, n0), (l1, p1, n1) = got[False], got[True]
     assert (p0, n0) == (p1, n1)
     assert torch.allclose(l0, l1, atol=1e-4), (l0 - l1).abs().max()
+
+
+# ------------------------------ recompute_xenc and "small and precise" (recompute_precise<ranker>)
+
+
+class _XencStub:
+    """A stand-in XencRanker: ranks the document's units in reverse; records calls."""
+
+    def __init__(self):
+        self.prepared, self.calls, self.models = [], [], {"stub": object()}
+
+    def prepare(self, conv):
+        self.prepared.append(conv.conv_id)
+
+    def rank(self, conv, t, last_answer):
+        from kvroute.predict.evidence import units
+
+        self.calls.append((t, last_answer))
+        return list(reversed(units(conv)))
+
+
+def test_new_selector_conditions_are_valid_and_say_what_they_need():
+    from kvroute.labels.run import needs_evidence_model, needs_xenc_ranker
+    from kvroute.schema import is_translating_condition
+
+    for c in ("recompute_xenc", "recompute_precisexenc", "recompute_precisetrees"):
+        assert is_translating_condition(c)
+    assert needs_xenc_ranker("recompute_xenc") and needs_xenc_ranker("recompute_precisexenc")
+    assert not needs_xenc_ranker("recompute_precisetrees") and not needs_xenc_ranker("recompute_tail")
+    assert needs_evidence_model("recompute_precisetrees") and not needs_evidence_model(
+        "recompute_precisexenc"
+    )
+
+
+@needs_torch
+def test_xenc_spans_fill_the_budget_from_the_rankers_top_unit_with_the_own_answer(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.xenc_ranker = stub = _XencStub()
+    spans = runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(i in top for i in covered)
+    assert stub.calls == [(1, "revenue")], "the history's own previous answer, never gold"
+    assert stub.prepared == [conv.conv_id]
+    runner.xenc_ranker = None
+
+
+@needs_torch
+def test_xenc_needs_a_ranker(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.xenc_ranker = None
+    with pytest.raises(RuntimeError, match="xenc_ranker"):
+        runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+
+
+@needs_torch
+@pytest.mark.parametrize("name", ["precisexenc", "precisetrees"])
+def test_precise_is_specials_plus_recent_plus_the_top_units(runner_and_conv, name):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.xenc_ranker = _XencStub()
+    runner.evidence_model = _LastUnitModel()
+    runner.precise_top_units, runner.precise_recent_tokens = 1, 3
+    runner.selector_fraction = None
+    floor = len(runner.shared_prefix_ids(conv)) or 1
+    H = len(hist_ids)
+    got = {i for a, b in runner.segment_spans(conv, hist_ids, history, name, turn_idx=1) for i in range(a, b)}
+    special = {i for i in range(floor, H) if hist_ids[i] in runner._special_ids()}
+    recent = set(range(H - 3, H))
+    c0, c1 = units(conv)[-1]  # both stand-ins rank the last unit first
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    top = {
+        i
+        for i in range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+        if max(doc_a, floor) <= i < doc_b
+    }
+    assert got == special | recent | top
+    assert min(got) >= floor
+    runner.xenc_ranker = runner.evidence_model = None
+
+
+@needs_torch
+def test_precise_ignores_the_percentage_budget(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.evidence_model = _LastUnitModel()
+    runner.precise_top_units, runner.precise_recent_tokens = 1, 3
+    runner.selector_fraction = None
+    a = runner.segment_spans(conv, hist_ids, history, "precisetrees", turn_idx=1)
+    runner._span_memo.clear()
+    runner.selector_fraction = 0.9
+    b = runner.segment_spans(conv, hist_ids, history, "precisetrees", turn_idx=1)
+    assert a == b
+    runner.selector_fraction = None
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_xenc_selector_ms_times_the_ranking_not_the_unit_embedding(runner_and_conv, monkeypatch):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.include_selector_time = True
+    stub = _XencStub()
+    clock = iter([0.0, 0.1, 0.105, 0.3])  # total start, ranking start, ranking end, total end (s)
+    monkeypatch.setattr(runner, "_sync_clock", lambda: next(clock))
+    runner.xenc_ranker = stub
+    runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    key = (conv.conv_id, len(hist_ids), 1, "xenc", runner.shared_prefix_resident)
+    assert runner._selector_core_ms[key] == pytest.approx(5.0)
+    assert runner._selection_total_ms[key] == pytest.approx(300.0)
+    runner.xenc_ranker = None
+
+
+@needs_torch
+def test_an_xenc_ranker_failure_is_a_skip_not_an_abort(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+
+    class Broken(_XencStub):
+        def rank(self, conv, t, last_answer):
+            raise KeyError("no xenc ranker for benchmark 'stub'")
+
+    runner.xenc_ranker = Broken()
+    with pytest.raises(RuntimeError, match="xenc selector"):
+        runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    runner.xenc_ranker = None
+
+
+def test_check_xenc_ranker_refuses_a_missing_benchmark():
+    from kvroute.labels.run import check_xenc_ranker
+
+    class R:
+        models = {"coqa": object()}  # noqa: RUF012
+
+    check_xenc_ranker(R(), ["coqa"])
+    with pytest.raises(SystemExit, match="quac"):
+        check_xenc_ranker(R(), ["coqa", "quac"])

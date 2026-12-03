@@ -195,7 +195,25 @@ def needs_evidence_model(condition: str) -> bool:
     """True if `condition` ranks the document with the learned evidence model: `predicted`, and every
     `split<P>` but `split100`, which spends what the special tokens leave entirely on recency."""
     parts = condition.removeprefix("recompute_").split("_") if condition.startswith("recompute_") else []
-    return any(p == "predicted" or ((m := SPLIT_RE.fullmatch(p)) and int(m.group(1)) < 100) for p in parts)
+    return any(
+        p in ("predicted", "precisetrees") or ((m := SPLIT_RE.fullmatch(p)) and int(m.group(1)) < 100)
+        for p in parts
+    )
+
+
+PRECISE_RE = re.compile(r"precise(xenc|trees)")
+"""`recompute_precise<ranker>` (added 2026-12-03, "small and precise"): every special token of the
+chat template + the last `precise_recent_tokens` history positions + the top `precise_top_units`
+document units of the ranker (`xenc`: the cross-encoder inside the trees; `trees`: Audrey's evidence
+model, as `predicted`). No percentage budget: the record's rebuilt share says what it came to.
+`recompute_xenc` (added 2026-12-03) is `predicted` with the cross-encoder ranker (predict.xenc_ranker).
+Neither reads an annotation or a gold answer of the labelled conversation."""
+
+
+def needs_xenc_ranker(condition: str) -> bool:
+    """True if `condition` ranks the document with the cross-encoder ranker."""
+    parts = condition.removeprefix("recompute_").split("_") if condition.startswith("recompute_") else []
+    return any(p in ("xenc", "precisexenc") for p in parts)
 
 
 def _lcp(ids: list[int], ref: list[int]) -> int:
@@ -267,8 +285,16 @@ class LabelRunner:
         attn_ranker=None,
         date_string: str | None = None,
         include_selector_time: bool = False,
+        xenc_ranker=None,
+        precise_top_units: int = 2,
+        precise_recent_tokens: int = 64,
     ):
         self.pair = pair
+        # recompute_xenc / recompute_precisexenc's ranker (kvroute.predict.xenc_ranker.XencRanker).
+        self.xenc_ranker = xenc_ranker
+        # "small and precise": the top units and recent positions it rebuilds (PRECISE_RE).
+        self.precise_top_units = int(precise_top_units)
+        self.precise_recent_tokens = int(precise_recent_tokens)
         # recompute_attn's ranker (kvroute.predict.attn_ranker.AttnRanker): trees + learned heads
         # over the 3B's own question->unit attention, recomputed at each turn.
         self.attn_ranker = attn_ranker
@@ -573,6 +599,77 @@ class LabelRunner:
             raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: nothing to recompute after the prefix")
         return _runs(sorted(chosen))
 
+    @staticmethod
+    def _last_assistant(history: list[dict]) -> str | None:
+        return next(
+            (
+                m.get("content")
+                for m in reversed(history)
+                if isinstance(m, dict) and m.get("role") == "assistant"
+            ),
+            None,
+        )
+
+    def _xenc_ranked(self, conv: Conversation, history: list[dict], turn_idx: int) -> list[tuple[int, int]]:
+        """The cross-encoder ranker's units for this turn, best first. The document's unit embeddings
+        are computed once per conversation outside the timed compute; the ranking is inside it."""
+        if self.xenc_ranker is None:
+            raise RuntimeError(f"{conv.conv_id}: recompute_xenc needs xenc_ranker.path")
+        last = self._last_assistant(history)
+        try:
+            self.xenc_ranker.prepare(conv)
+            with self._core_timer():
+                return self.xenc_ranker.rank(conv, turn_idx, last)
+        except (ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: xenc selector: {e}") from e
+
+    def _unit_positions(self, conv: Conversation, hist_ids: list[int], unit) -> list[int]:
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
+        a = self.system_char_pos(conv, hist_ids, unit[0])
+        b = self.system_char_pos(conv, hist_ids, unit[1])
+        return [i for i in range(a, b) if max(doc_a, lo) <= i < doc_b]
+
+    def xenc_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs of the selector budget's worth of document positions the cross-encoder ranker
+        ranks highest (`predicted` with predict.xenc_ranker in place of the trees)."""
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        budget = self.selector_budget(len(hist_ids), lo)
+        chosen: set[int] = set()
+        for unit in self._xenc_ranked(conv, history, turn_idx):
+            new = [i for i in self._unit_positions(conv, hist_ids, unit) if i not in chosen]
+            chosen.update(new[: budget - len(chosen)])
+            if len(chosen) >= budget:
+                break
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to rebuild")
+        return _runs(sorted(chosen))
+
+    def precise_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, ranker: str
+    ) -> list[tuple[int, int]]:
+        """`recompute_precise<ranker>` (PRECISE_RE): special tokens + the last precise_recent_tokens
+        positions + the ranker's top precise_top_units units. No percentage budget."""
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        H = len(hist_ids)
+        special = self._special_ids()
+        chosen = {i for i in range(floor, H) if hist_ids[i] in special}
+        chosen |= set(range(max(floor, H - self.precise_recent_tokens), H))
+        if ranker == "xenc":
+            ranked = self._xenc_ranked(conv, history, turn_idx)
+        else:
+            if self.evidence_model is None:
+                raise RuntimeError(f"{conv.conv_id}: recompute_precisetrees needs evidence_model.path")
+            with self._core_timer():
+                ranked = self.evidence_model.rank(conv, turn_idx, self._last_assistant(history))
+        for unit in ranked[: self.precise_top_units]:
+            chosen.update(self._unit_positions(conv, hist_ids, unit))
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: nothing to recompute after the prefix")
+        return _runs(sorted(chosen))
+
     def attn_spans(
         self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, src_cache
     ) -> list[tuple[int, int]]:
@@ -731,6 +828,14 @@ class LabelRunner:
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment 'attn' needs the turn index")
             spans = self.attn_spans(conv, hist_ids, history, turn_idx, src_cache)
+        elif name == "xenc":
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment 'xenc' needs the turn index")
+            spans = self.xenc_spans(conv, hist_ids, history, turn_idx)
+        elif m := PRECISE_RE.fullmatch(name):
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.precise_spans(conv, hist_ids, history, turn_idx, m.group(1))
         elif m := SPLIT_RE.fullmatch(name):
             if turn_idx is None:
                 raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
@@ -1673,6 +1778,15 @@ def timing_note(warmup: int, repeats: int) -> str:
     return f"median of {repeats} after {warmup} warmup"
 
 
+def check_xenc_ranker(ranker, benchmarks) -> None:
+    """Refuse to start if the cross-encoder ranker has no model for a benchmark being labelled."""
+    missing = sorted(set(benchmarks) - set(ranker.models))
+    if missing:
+        raise SystemExit(
+            f"recompute_xenc: the xenc ranker has no model for {missing}; it has {sorted(ranker.models)}"
+        )
+
+
 def check_attn_ranker(ranker, benchmarks, src_n_layers: int, src_n_heads: int) -> None:
     """Refuse, before any labelling, a ranker that lacks one of the run's benchmarks or was fitted
     on attention of another width than the source model's layers x heads (e.g. on the 3B, for a
@@ -1843,6 +1957,20 @@ def main(argv=None) -> int:
         check_attn_ranker(
             attn_ranker, cfg["benchmarks"], src_cfg.num_hidden_layers, src_cfg.num_attention_heads
         )
+    xenc_ranker = None
+    if any(needs_xenc_ranker(c) for c in conditions):
+        from kvroute.predict.xenc_ranker import DEFAULT_PATH as XR_PATH
+        from kvroute.predict.xenc_ranker import XencRanker
+
+        xr_path = cfg.get_path("xenc_ranker.path", XR_PATH)
+        if not Path(xr_path).exists():
+            raise SystemExit(
+                f"recompute_xenc needs the ranker at {xr_path!r}; fit it with "
+                "python -m kvroute.predict.xenc_ranker fit"
+            )
+        xenc_ranker = XencRanker.load(xr_path)
+        log.info("[run] xenc ranker from %s (%s)", xr_path, xenc_ranker.meta)
+        check_xenc_ranker(xenc_ranker, cfg["benchmarks"])
     rare_basis = None
     if any("rare" in c.split("_") for c in conditions):
         from kvroute.translate.rare import RareBasis
@@ -1878,6 +2006,9 @@ def main(argv=None) -> int:
         attn_ranker=attn_ranker,
         date_string=cfg.get("date_string"),
         include_selector_time=bool(cfg.get_path("timing.include_selector", False)),
+        xenc_ranker=xenc_ranker,
+        precise_top_units=int(cfg.get_path("precise.top_units", 2)),
+        precise_recent_tokens=int(cfg.get_path("precise.recent_tokens", 64)),
     )
 
     n_conv = n_rec = 0

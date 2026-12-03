@@ -9,7 +9,7 @@
 # again is classified afresh. A redeploy after the poller has exited needs the poller rerun.
 # Bash 3.2 (the Mac's /bin/bash): no associative arrays, no mapfile.
 set -uo pipefail
-POLL_S="${POLL_S:-600}"; DEST="${DEST:-$HOME/fulldev_results}"; LOST_AFTER="${LOST_AFTER:-3}"
+POLL_S="${POLL_S:-600}"; DEST="${DEST:-$HOME/fulldev_results}"; LOST_AFTER="${LOST_AFTER:-18}"
 LOG=/workspace/results/logs/runpod_fulldev.log
 
 # latest_run: stdin = the pod's whole log (appended across reruns); prints only what follows the LAST begin line.

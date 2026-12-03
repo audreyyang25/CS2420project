@@ -44,15 +44,19 @@ from kvtransfer.rope import RopeCodec  # noqa: E402
 from kvroute.schema import MODEL_PAIRS, MODEL_SLUGS  # noqa: E402
 
 
-def chat_token_ids(tok, messages, add_generation_prompt: bool = False) -> list[int]:
+def chat_token_ids(tok, messages, add_generation_prompt: bool = False, **template_kwargs) -> list[int]:
     """Token ids of a chat, as a flat `list[int]`, whatever transformers version is installed.
 
     `apply_chat_template(..., tokenize=True)` returned a plain list up to transformers 4.x and
     returns a `BatchEncoding` (a dict) from 5.x on. `list()` of that dict is its *keys*
     (`['input_ids', 'attention_mask']`), which fails far downstream as "too many dimensions 'str'"
     when the ids reach `torch.tensor`. Normalise here, once, so every caller gets ids.
+
+    `template_kwargs` (e.g. `date_string`) go to the template unchanged.
     """
-    out = tok.apply_chat_template(messages, add_generation_prompt=add_generation_prompt, tokenize=True)
+    out = tok.apply_chat_template(
+        messages, add_generation_prompt=add_generation_prompt, tokenize=True, **template_kwargs
+    )
     if isinstance(out, Mapping):
         out = out["input_ids"]
     if hasattr(out, "tolist"):  # a tensor or array

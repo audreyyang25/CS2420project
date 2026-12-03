@@ -704,6 +704,94 @@ TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, media
 
 Report: `results/rare20_onepass_2026-12-02.{csv,json}`. The records are on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`).
 
+## Rankers that read the 3B's attention: predictors #4 and #5, offline (2026-12-02)
+
+The trees above rank a document's units from BM25 scores and positions. At switch time the 3B holds an exact cache of the history, so it can read this turn's question cheaply; `kvroute/predict/evidence_3b.py` records what it sees, and `kvroute/predict/evidence_3b_eval.py` turns that into rankers (TODO.md's predictors #4 and #5), scored the same way against the same annotations. Design: `docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md` (branch `evidence-3b-probe`).
+- **One 3B pass per conversation** (Llama-3.2-3B-Instruct) over the gold history: the system message with the document, then every question and its gold answer, except the last answer. The model is causal, so question t never sees its own answer (`tests/test_evidence_3b.py` checks that changing that answer, or anything later, leaves turn t's features unchanged).
+- **#4: the 3B's attention.** For each turn and unit, question t's attention mass on the unit, for each of the 28 × 24 decoder layers and heads, on document tokens only, so sinks and template tokens are never scored. Ranked zero-shot (the mean over layers and heads), and by a logistic regression over the 672 log masses, trained on the annotations ("learned heads").
+- **#5: the 3B's hidden states.** A logistic regression over PCA-projected question × unit hidden states at `hidden_states` 14 and 21, plus their cosine.
+- **Both inside the trees:** the trees' features plus the zero-shot score, #4 and #5, with #4 and #5 given out-of-fold on train (5 folds grouped by conversation).
+- **Training data:** a seeded sample of 400 train conversations per benchmark fits every ranker here. The paired baseline is therefore #1's features fit on that sample; #1 fit on all of train is shown beside it and reproduces the section above.
+- **Inputs are known before the answer,** with the previous turn's gold answer standing in for the model's own, as above.
+- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the sample's trees [95% CI, resampling conversations]. Extraction on a dedicated A40 (Runpod), bf16, eager attention, transformers 5.22.2, commit `3739036`, clean tree: 5,626 conversations in 21 minutes, none skipped, every file from that commit and config. The chat template's date is pinned ("26 Jul 2024"), so renderings never depend on the day. Evaluation on a laptop (Apple M2 Pro, CPU). Report: `results/evidence_3b_dev.{json,txt}`.
+
+| coverage at 1× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
+|---|---|---|---|
+| BM25 | 0.430 | 0.403 | 0.180 |
+| #1 trees, all of train | 0.816 | 0.548 | 0.333 |
+| #1 trees, 400-conversation sample (the baseline) | 0.766 | 0.535 | 0.303 |
+| #4 3B attention, zero-shot | 0.267 | 0.788 | 0.390 |
+| … gain | −0.499 [−0.533, −0.465] | **+0.253** [0.243, 0.261] | +0.087 [0.076, 0.098] |
+| #4 3B attention, learned heads | 0.809 | 0.857 | 0.498 |
+| … gain | +0.043 [0.019, 0.066] | **+0.322** [0.312, 0.330] | **+0.195** [0.184, 0.206] |
+| #5 3B hidden states | 0.626 | 0.733 | 0.396 |
+| … gain | −0.141 [−0.167, −0.114] | **+0.198** [0.188, 0.207] | +0.093 [0.081, 0.104] |
+| **#4 and #5 inside the trees** | **0.852** | **0.857** | **0.511** |
+| … gain | **+0.086** [0.069, 0.103] | **+0.322** [0.313, 0.331] | **+0.209** [0.198, 0.219] |
+| … gain over #1 fit on all of train | +0.036 [0.020, 0.053] | **+0.310** [0.300, 0.318] | **+0.178** [0.168, 0.189] |
+| top-1 unit hits the evidence: sample trees / #4 and #5 inside the trees | 0.795 / 0.903 | 0.529 / 0.859 | 0.286 / 0.491 |
+| coverage at 4×: sample trees / #4 and #5 inside the trees | 0.911 / 0.946 | 0.656 / 0.914 | 0.495 / 0.692 |
+
+- **Where the 3B looks finds the evidence best on CoQA.** Coverage rises from 0.55 to 0.86, and the top unit hits the rationale on 86% of turns against 53%. Untrained attention alone reaches 0.79.
+- **The learned heads carry it.** Alone they beat the trees on all three benchmarks. Raw attention fails on ConvFinQA (0.27), whose evidence is coarse (FinQA's `gold_inds`, shared by a chain's turns) and often numeric table rows; the learned heads fix that (0.81).
+- **The hidden states (#5) are weaker than attention everywhere,** and below the trees on ConvFinQA.
+- **Inside the trees, ConvFinQA gains a little more** (0.852 against 0.809 for the heads alone); CoQA and QuAC gain nothing over the heads alone. The trees say where the conversation is in the document; the attention says what the question is about.
+- **The useful heads sit in decoder layers 12–15 on all three benchmarks,** several shared (L12H1, L12H3, L15H18 and L15H22 rank high on two or three). These are the source model's heads choosing positions for the target to rebuild. RaReCache argues attention fails as a cross-model selector because of sink and template tokens; restricted to document tokens, it works offline.
+- **Against predictors #2 and #3** (Wency's section, branch `predictors-dense-xenc`, scored on the same dev turns): #3 inside the trees reaches 0.840 / 0.759 / 0.418. #4 and #5 inside the trees reach 0.852 / 0.857 / 0.511 with less training data (400 conversations per benchmark against 1,000–1,500). No interval was computed across the two runs.
+
+**Caveats**
+- **Offline only.** This is coverage of the annotations, not answer quality. At 20% of the history Audrey's trees did not beat recency on the GPU, so better coverage has not yet turned into accuracy. None of these rankers is a `recompute_*` condition yet.
+- **The previous answer is the gold one** in every row, and so is the rest of the history the 3B reads. At serving time the history holds the 3B's own answers.
+- **QuAC's evidence is its answer:** read QuAC as an upper bound.
+- **Small training sets:** 400 conversations per benchmark for every fitted ranker.
+- **Intervals are conditional on the fitted models.** They resample dev conversations, not the train sample or the fits. One seed. #5's PCA is fitted on all of the sample, including the folds its out-of-fold scores are taken on (unsupervised, so no labels leak).
+- **Serving cost is not measured.** It is one 3B prefill of the question's tokens on the 3B's exact cache, plus a logistic regression, and must be timed on the GPU and added to time to first token.
+- **The features are not in the repo** (`kvroute/data/evidence_3b/`, about 3.4 GB, on Katherine's laptop). The extraction is deterministic up to GPU arithmetic, and re-running it takes 21 minutes on an A40.
+
+**Next.** Put #4 inside the trees on the GPU as a `recompute_*` condition, beside recency, the trees, RaReCache and BM25, at 5%, 10% and 20% of the history, with a split variant (the last 64 tokens plus the 3B's top units), and with the 3B's question prefill timed into time to first token. (Done at 5% and 20%: next section.)
+
+## The 3B's attention as a selector on the GPU: `recompute_attn` at 5% and 20% (2026-12-02)
+
+`recompute_attn` runs the ranker of the previous section live: at switch time the 3B recomputes the question's attention rows from its own exact cache (`attn_rows`), the learned heads plus the trees (`predict/attn_ranker.py`, fitted on the pod from the 400-conversation train sample) rank the history's units, and the target rebuilds the top units in one pass (`rebuild.single_pass: true`) on top of the translated cache. Beside it, at the same budget: `recompute_tail` (recency) and `recompute_predicted` (the trees). At 5% also `recompute_evidence` (the annotated spans, as a ceiling). Studies `attn05` and `attn20`: A40, dev, 3B → 8B, src rollout, 60 ConvFinQA, 30 CoQA and 30 QuAC conversations (the same as rare20), commit `7aad0d5`, clean tree, the chat template's date pinned. **Every selector's own compute is inside TTFT** (`timing.include_selector: true`, `features.selector_ms`). Timings are the median of 5 after 2 warmup. Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations]. 0 skips, except `recompute_evidence` on the 9 CoQA and 34 QuAC turns that have no annotation.
+
+| condition | rebuilt (%) | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) | TTFT / cold (CFQ / CoQA / QuAC) |
+|---|---|---|---|---|---|---|
+| translated | 0 | 12.3 [4.9, 19.4] | 5.6 [1.8, 9.5] | 5.6 [2.0, 8.8] | 0.45 / 0.25 / 0.14 | 0.60 / 0.72 / 0.61 |
+| **5%** recency (`tail`) | 4.5 | 3.7 [0.0, 7.6] | 3.7 [0.5, 7.0] | 5.5 [2.0, 8.6] | **0.15** / **0.18** / **0.11** | 0.64 / 0.77 / 0.65 |
+| 5% trees (`predicted`) | 4.5 | 4.3 [−2.6, 10.4] | 4.0 [0.1, 7.9] | 4.0 [0.1, 7.8] | 0.40 / 0.23 / 0.13 | 0.68 / 0.82 / 0.68 |
+| 5% 3B attention (`attn`) | 4.5 | **3.1** [−3.7, 9.0] | **2.2** [−1.3, 5.8] | **2.9** [−0.8, 6.9] | 0.39 / 0.22 / 0.12 | 0.88 / 1.12 / 0.89 |
+| 5% annotated evidence | 5 / 2 / 2 | 2.5 [−5.2, 9.6] | −1.5 [−4.9, 2.0] | −4.4 [−8.6, 0.0] | 0.38 / 0.19 / 0.12 | 0.64 / 0.75 / 0.64 |
+| **20%** recency (`tail`) | 18 | **1.2** [−3.1, 5.4] | 3.6 [1.4, 6.0] | **3.7** [−0.1, 7.7] | **0.13** / **0.13** / **0.08** | 0.74 / 0.81 / 0.74 |
+| 20% trees (`predicted`) | 18 | 4.3 [−2.4, 10.6] | **1.1** [−1.8, 4.2] | 5.2 [2.1, 8.4] | 0.35 / 0.18 / 0.12 | 0.77 / 0.85 / 0.77 |
+| 20% 3B attention (`attn`) | 18 | 6.1 [0.0, 12.3] | 1.6 [−0.6, 3.8] | 4.0 [0.2, 8.0] | 0.34 / **0.13** / 0.09 | 0.97 / 1.15 / 0.98 |
+
+Cold accuracy: 57.7 / 66.7 / 40.1; `translated` and `cold` are identical in the two studies and match rare20. Paired by turn, score gain of b over a [95% CI]:
+
+| b vs a | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| 5%: attn vs recency | +0.6 [−6.1, 7.5] | +1.5 [−1.5, 4.7] | +2.5 [−2.0, 6.5] |
+| 5%: attn vs trees | +1.2 [−1.8, 4.0] | +1.8 [−0.2, 3.8] | +1.0 [−2.5, 4.7] |
+| 5%: attn vs translated | **+9.2** [4.0, 14.1] | **+3.4** [1.0, 6.1] | +2.7 [−1.6, 6.6] |
+| 5%: evidence vs attn | +0.6 [−2.6, 4.0] | **+4.3** [2.0, 7.0] | **+4.9** [1.3, 8.5] |
+| 20%: attn vs recency | −4.9 [−11.9, 2.5] | +2.1 [−1.3, 5.5] | −0.3 [−5.3, 4.7] |
+| 20%: attn vs trees | −1.8 [−5.1, 1.3] | −0.5 [−2.2, 1.5] | +1.2 [−1.5, 4.0] |
+| 20%: attn vs translated | **+6.1** [0.6, 11.9] | **+4.0** [0.4, 8.0] | +1.6 [−2.0, 4.8] |
+
+Median parts of TTFT, ms (ConvFinQA / CoQA / QuAC):
+
+| | cold | translated | recency 5% / 20% | attn 5% / 20% |
+|---|---|---|---|---|
+| TTFT | 196 / 117 / 186 | 118 / 84 / 109 | 127 / 90 / 118 · 145 / 93 / 128 | 171 / 131 / 162 · 190 / 135 / 172 |
+| of which the selector's own compute | — | — | 0 | 44 / 41 / 44 (both budgets) |
+
+- **The offline gain does not become a handoff gain.** At 5% the 3B's attention has the smallest loss of the three deployable selectors on all three benchmarks, but none of its differences from recency or the trees is significant. At 20% it is behind recency on ConvFinQA (−4.9) and QuAC, also not significantly. It recovers a significant part of the translation loss on ConvFinQA and CoQA at both budgets.
+- **A larger budget does not help it.** From 5% to 20%, recency's ConvFinQA loss falls from 3.7 to 1.2; attention's rises from 3.1 to 6.1 (intervals overlap). Recency also has the lowest KL at both budgets on every benchmark (attention ties it on CoQA at 20%). So whatever the attention ranks below its top units does not help, which fits the previous section's result that only the exact evidence beats recency.
+- **The evidence is still the ceiling.** At 5%, rebuilding only the annotated spans beats attention by 4–5 points on CoQA and QuAC, so the 3B's top units, which offline cover about 0.86 / 0.5 of the evidence (CoQA / QuAC), are not the spans that matter, or not enough of them.
+- **The selector costs more time than it saves.** Recomputing the question's attention rows and scoring the units costs 41–44 ms per turn, the same at both budgets. On these short histories (cold 117–196 ms) that takes attention's TTFT to 0.88–0.98 of cold, and above cold on CoQA (1.12 / 1.15); recency is at 0.64–0.81. The trees' own compute is 5–6 ms. The whole first selection, boundaries and cache copies included (`features.selection_total_ms`, not in TTFT), is 86–138 ms for attention, so the 41–44 ms is what an implementation that reuses the 3B's state would pay, not more.
+- **Verdict for Phase 1:** at these budgets and history lengths the 3B's attention is not worth its time against recency. It would need longer histories (where cold grows and the selector's cost does not) or a cheaper reading of the question (fewer layers: the useful heads are in layers 12–15) to pay.
+
+**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. The ranker is trained on features from the **gold** history; here the history holds the 3B's own answers (src rollout), so its inputs are shifted from training. TTFT is from one dedicated A40, short histories (600–930 tokens median). `recompute_evidence` reads the annotations and is a ceiling, not a selector. Reports: `results/attn05_2026-12-02.{csv,json}`, `results/attn20_2026-12-02.{csv,json}` (written on a laptop from the records; the pod's own `attn05/attn20.{csv,json}` match). The records, the fitted ranker and the logs are on Katherine's laptop (`~/attn_results/`, also as `rebuild_results.tgz`); attn05's per-step logs were overwritten by attn20's on the pod (its records, report and run log are complete).
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -732,3 +820,5 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Selectors at 20% (recency, BM25, ranker, RaReCache) | On a 48 GB pod: `STUDY=rare20 bash runpod_rebuild.sh` (branch `evidence-recompute`; fits the RaReCache basis and the ranker first). The report is in its log and `rare20.{csv,json}`. Headroom, on a laptop, with `R=kvroute/data/rare20_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.headroom $R/labels_rare20_convfinqa.src.jsonl $R/labels_rare20_convqa.src.jsonl --candidates recompute_tail,recompute_rare,recompute_predicted,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
 | One-pass timing at 20% | On a 48 GB pod: `STUDY=rare20_onepass bash runpod_rebuild.sh` (~1 h on an A40 at its defaults: 20 ConvFinQA, 10 CoQA, 10 QuAC) |
 | Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev` (and `--no-answer --out results/evidence_model_dev_noanswer`); needs scikit-learn |
+| Evidence rankers #4 and #5, offline | On a GPU pod (a 48 GB A40 took 21 min), branch `evidence-3b-probe`: `python -m kvroute.predict.evidence_3b extract --split train && python -m kvroute.predict.evidence_3b extract --split dev` (writes `kvroute/data/evidence_3b/`; resumes). Then on a laptop, CPU only (~15 min): `python -m kvroute.predict.evidence_3b_eval --out results/evidence_3b_dev`; needs scikit-learn |
+| 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |

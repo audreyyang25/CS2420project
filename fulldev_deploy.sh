@@ -14,7 +14,7 @@
 # (repo root) and refuses on a mismatch. Each shard writes only /workspace/results/shard<k>/.
 # The code (/root/CS2420project) and venv (/root/venv) are per pod, on the container disk.
 set -euo pipefail
-HOST=$1 PORT=$2 SHARD=$3 SMOKE=${4:-0} REDEPLOY=${REDEPLOY:-0}
+HOST=$1 PORT=$2 SHARD=$3 SMOKE=${4:-0} REDEPLOY=${REDEPLOY:-0} NSHARD=${NSHARD:-8}  # NSHARD: pods in the run (all deploys must agree)
 SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p "$PORT" -i "$HOME/.ssh/id_rsa" "root@$HOST")
 RES=/workspace/results/shard$SHARD
 cd "$(dirname "$0")"
@@ -41,9 +41,9 @@ have=$("${SSH[@]}" "sort /workspace/deploy/SHA256SUMS 2>/dev/null" | sed 's/ \*/
 [[ "$want" == "$have" ]] || {
   echo "the shared volume's /workspace/deploy does not match this Mac's fulldev.bundle / fulldev_models.tgz"
   echo "run: bash fulldev_stage.sh <host0> <port0>   (once, before any deploy)"; exit 1; }
-"${SSH[@]}" bash -s -- "$SHARD" "$SMOKE" "$REDEPLOY" <<'POD'
+"${SSH[@]}" bash -s -- "$SHARD" "$SMOKE" "$REDEPLOY" "$NSHARD" <<'POD'
 set -euo pipefail
-SHARD=$1 SMOKE=$2 REDEPLOY=$3
+SHARD=$1 SMOKE=$2 REDEPLOY=$3 NSHARD=$4
 RES=/workspace/results/shard$SHARD
 KEEP=$RES/logs/KEEP_POD
 # the same probe as STATE_SH on the Mac side (keep them in step)
@@ -85,7 +85,7 @@ grep -qx logs .git/info/exclude || echo logs >> .git/info/exclude
 # ids and key go through a private file, not the tmux command line (visible in ps)
 ( umask 077
   { echo "RUNPOD_POD_ID='$PODID'"; if [[ -n "$APIKEY" ]]; then echo "RUNPOD_API_KEY='$APIKEY'"; fi; } > /root/.fd_env )
-tmux new -d -s fd "set -a; source /root/.fd_env; set +a; source /root/venv/bin/activate && export HF_HOME=/workspace/hf && SHARD=$SHARD SMOKE=$SMOKE bash runpod_fulldev.sh"
+tmux new -d -s fd "set -a; source /root/.fd_env; set +a; source /root/venv/bin/activate && export HF_HOME=/workspace/hf && SHARD=$SHARD NSHARD=$NSHARD SMOKE=$SMOKE bash runpod_fulldev.sh"
 tmux has-session -t fd 2>/dev/null || { echo "the tmux session did not start"; exit 1; }
 # only now: until the new session runs, a leftover old process must not stop the pod
 rm -f "$KEEP"

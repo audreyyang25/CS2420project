@@ -2,7 +2,7 @@
 # One shard of the full-dev selector run on one A40 pod (spec section 4). Setup as CLAUDE.md
 # "Pods: code and venv on /root"; fulldev_models.tgz unpacked at the repo root by fulldev_deploy.sh.
 #
-#   SHARD=3 bash runpod_fulldev.sh            # shard 3 of 8; SMOKE=1 on the first pod only
+#   SHARD=3 NSHARD=8 bash runpod_fulldev.sh   # shard 3 of NSHARD (default 8); SMOKE=1 on the first pod only
 # Resumable: rerun the same command; finished records are skipped.
 set -uo pipefail
 cd "$(dirname "$0")"

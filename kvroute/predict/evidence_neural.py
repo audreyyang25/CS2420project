@@ -31,6 +31,7 @@ refits the trees. Needs torch and transformers; the CPU tests cover the parts th
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import logging
@@ -154,59 +155,59 @@ def _batches(n: int, size: int, order=None):
         yield idx[i : i + size]
 
 
-def dense_scores(data: dict, model_name: str = DENSE, batch: int = 256) -> dict:
-    """Cosine of each unit's embedding with the embedding of `q` and of `ctx`. Units are embedded
-    once per distinct text, queries once per turn."""
+def _from_pretrained(kind: str, name: str):
+    """(tokenizer, model) for a dense encoder (`kind="encoder"`) or a cross-encoder (`"cross"`)."""
+    from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(name)
+    cls = AutoModel if kind == "encoder" else AutoModelForSequenceClassification
+    return tok, cls.from_pretrained(name)
+
+
+@functools.cache
+def load_encoder(name: str):
+    """(tokenizer, model, device) for a dense encoder, loaded once per process and name."""
+    tok, model = _from_pretrained("encoder", name)
+    dev = device()
+    return tok, model.to(dev).eval() if hasattr(model, "to") else model, dev
+
+
+@functools.cache
+def load_cross(model: str):
+    """(tokenizer, model, device) for a cross-encoder (a hub name or a saved folder), loaded once."""
+    tok, net = _from_pretrained("cross", model)
+    dev = device()
+    return tok, net.to(dev).eval() if hasattr(net, "to") else net, dev
+
+
+def embed(texts: list[str], model_name: str = DENSE, batch: int = 256):
+    """L2-normalised CLS embeddings, one row per text in input order (each distinct text once)."""
     import numpy as np
     import torch
-    from transformers import AutoModel, AutoTokenizer
 
-    dev = device()
-    tok = AutoTokenizer.from_pretrained(model_name)
-    model = AutoModel.from_pretrained(model_name).to(dev).eval()
-
-    def embed(texts: list[str]):
-        uniq = sorted(set(texts), key=len)
-        vecs = {}
-        with torch.no_grad():
-            for ids in _batches(len(uniq), batch):
-                enc = tok(
-                    [uniq[i] for i in ids], truncation=True, max_length=192, padding=True, return_tensors="pt"
-                )
-                h = model(**enc.to(dev)).last_hidden_state[:, 0]
-                h = torch.nn.functional.normalize(h.float(), dim=-1).cpu().numpy()
-                for i, v in zip(ids, h, strict=True):
-                    vecs[uniq[i]] = v
-        return vecs
-
-    uv = embed(data["text"])
-    out = {}
-    for key in ("q", "ctx"):
-        qs = [DENSE_QUERY_PREFIX + t["queries"][key] for t in data["turns"]]
-        qv = embed(qs)
-        s = np.empty(len(data["text"]), dtype=np.float32)
-        for t, q in zip(data["turns"], qs, strict=True):
-            a, b = t["rows"]
-            s[a:b] = np.stack([uv[x] for x in data["text"][a:b]]) @ qv[q]
-        out[key] = s
-    return out
+    tok, model, dev = load_encoder(model_name)
+    uniq = sorted(set(texts), key=len)
+    vecs = {}
+    with torch.no_grad():
+        for ids in _batches(len(uniq), batch):
+            enc = tok(
+                [uniq[i] for i in ids], truncation=True, max_length=192, padding=True, return_tensors="pt"
+            )
+            h = model(**enc.to(dev)).last_hidden_state[:, 0]
+            h = torch.nn.functional.normalize(h.float(), dim=-1).cpu().numpy()
+            for i, v in zip(ids, h, strict=True):
+                vecs[uniq[i]] = v
+    if not texts:
+        return np.zeros((0, 0), dtype=np.float32)
+    return np.stack([vecs[t] for t in texts]).astype(np.float32)
 
 
-def _pairs(data: dict, key: str) -> tuple[list[str], list[str]]:
-    left = [data["turns"][i]["queries"][key] for i in data["turn"]]
-    return left, data["text"]
-
-
-def xenc_scores(data: dict, model, key: str, batch: int = 256, max_length: int = 192):
-    """A cross-encoder's logit for every (query, unit) row. `model` is a name or a saved folder."""
+def cross_scores(model: str, left: list[str], right: list[str], batch: int = 256, max_length: int = 192):
+    """A cross-encoder's logit for every (left[i], right[i]) pair, in input order."""
     import numpy as np
     import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-    dev = device()
-    tok = AutoTokenizer.from_pretrained(model)
-    net = AutoModelForSequenceClassification.from_pretrained(model).to(dev).eval()
-    left, right = _pairs(data, key)
+    tok, net, dev = load_cross(model)
     order = sorted(range(len(left)), key=lambda i: len(left[i]) + len(right[i]))
     out = np.empty(len(left), dtype=np.float32)
     t0 = time.time()
@@ -225,6 +226,35 @@ def xenc_scores(data: dict, model, key: str, batch: int = 256, max_length: int =
                 rate = (k * batch) / (time.time() - t0)
                 log.info("[neural]   scored %d / %d rows (%.0f/s)", k * batch, len(order), rate)
     return out
+
+
+def dense_scores(data: dict, model_name: str = DENSE, batch: int = 256) -> dict:
+    """Cosine of each unit's embedding with the embedding of `q` and of `ctx`. Units are embedded
+    once per distinct text, queries once per turn."""
+    import numpy as np
+
+    uv = embed(data["text"], model_name, batch)
+    out = {}
+    for key in ("q", "ctx"):
+        qs = [DENSE_QUERY_PREFIX + t["queries"][key] for t in data["turns"]]
+        qv = embed(qs, model_name, batch)
+        s = np.empty(len(data["text"]), dtype=np.float32)
+        for k, t in enumerate(data["turns"]):
+            a, b = t["rows"]
+            s[a:b] = uv[a:b] @ qv[k]
+        out[key] = s
+    return out
+
+
+def _pairs(data: dict, key: str) -> tuple[list[str], list[str]]:
+    left = [data["turns"][i]["queries"][key] for i in data["turn"]]
+    return left, data["text"]
+
+
+def xenc_scores(data: dict, model, key: str, batch: int = 256, max_length: int = 192):
+    """A cross-encoder's logit for every (query, unit) row. `model` is a name or a saved folder."""
+    left, right = _pairs(data, key)
+    return cross_scores(str(model), left, right, batch, max_length)
 
 
 def finetune(

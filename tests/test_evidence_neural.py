@@ -69,3 +69,45 @@ def test_evaluate_scores_a_perfect_and_a_reversed_ranker():
     s = summarise(rows, ["good", "bad"], "good")[0]
     assert s["bad_coverage_x1_gain"] < 0 and "good_coverage_x1_gain" not in s
     assert len(units(d["turns"][0]["conv"])) == 8
+
+
+def test_dense_and_xenc_scores_are_built_on_embed_and_cross_scores(monkeypatch):
+    import kvroute.predict.evidence_neural as en
+
+    def fake_embed(texts, model_name=en.DENSE, batch=256):
+        v = np.array([[len(t), t.count("o") + 1.0] for t in texts], dtype=np.float32)
+        return v / np.linalg.norm(v, axis=1, keepdims=True)
+
+    def fake_cross(model, left, right, batch=256, max_length=192):
+        return np.array(
+            [len(set(a.split()) & set(b.split())) for a, b in zip(left, right, strict=True)], dtype=np.float32
+        )
+
+    monkeypatch.setattr(en, "embed", fake_embed)
+    monkeypatch.setattr(en, "cross_scores", fake_cross)
+    d = collect([_conv(i) for i in range(3)])
+    dn = en.dense_scores(d)
+    for t in d["turns"]:
+        a, b = t["rows"]
+        uv = fake_embed(d["text"][a:b])
+        qv = fake_embed([en.DENSE_QUERY_PREFIX + t["queries"]["q"]])[0]
+        assert np.allclose(dn["q"][a:b], uv @ qv)
+    xs = en.xenc_scores(d, "some/model", "tagged")
+    left = [d["turns"][i]["queries"]["tagged"] for i in d["turn"]]
+    assert np.allclose(xs, fake_cross("some/model", left, d["text"]))
+
+
+def test_model_loaders_are_cached(monkeypatch):
+    import kvroute.predict.evidence_neural as en
+
+    calls = []
+    monkeypatch.setattr(
+        en, "_from_pretrained", lambda kind, name: calls.append((kind, name)) or (object(), object())
+    )
+    en.load_encoder.cache_clear()
+    en.load_cross.cache_clear()
+    assert en.load_encoder("m") is en.load_encoder("m")
+    assert en.load_cross("x") is en.load_cross("x")
+    assert calls == [("encoder", "m"), ("cross", "x")]
+    en.load_encoder.cache_clear()
+    en.load_cross.cache_clear()

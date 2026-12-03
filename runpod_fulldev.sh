@@ -18,6 +18,9 @@ export HF_HUB_OFFLINE=1
 # stop_pod and step: as runpod_rebuild.sh (keep them in step)
 step() {
   local name=$1; shift
+  # MAX_HOURS: the watchdog touches logs/.maxhours before it kills the running step, so a step the
+  # main shell starts in the moment before the watchdog's TERM reaches it never runs.
+  [[ -e logs/.maxhours ]] && { echo "[fd] $(date '+%F %T')  skip   $name (MAX_HOURS reached)"; return 1; }
   echo "[fd] $(date '+%F %T')  start  $name"
   if "$@" >"logs/fd_$name.log" 2>&1; then echo "[fd] $(date '+%F %T')  done   $name"
   else local rc=$?; echo "[fd] $(date '+%F %T')  FAILED $name (exit $rc) -- see logs/fd_$name.log"; return "$rc"; fi
@@ -39,23 +42,40 @@ cleanup() {
   # A signal during cleanup ends only the hold: a foreground sleep would defer it, and exit 143 would
   # then skip stop_pod. Set before the end line so no signal reaches the exit path before this.
   trap 'echo "[fd] $(date "+%F %T")  hold interrupted"' TERM INT HUP
+  # The watchdog goes first (and its sleep, which would hold the tee pipe open), so it cannot end the
+  # hold below by firing during it. Its own TERM, if it already sent it, was just absorbed above.
+  if [[ -n "$WATCHDOG" ]]; then
+    pkill -TERM -P "$WATCHDOG" 2>/dev/null; kill "$WATCHDOG" 2>/dev/null; wait "$WATCHDOG" 2>/dev/null
+  fi
   echo "[fd] $(date '+%F %T')  end  shard=$SHARD (all steps ok: $ok)"
-  if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 && ! -e logs/.maxhours ]]; then
+  # The hold applies on every exit path, MAX_HOURS included: the poller needs the end line and the
+  # hold to mirror the results before the pod stops (HOLD_MIN=0 skips it).
+  if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 ]]; then
     echo "[fd] $(date '+%F %T')  holding $HOLD_MIN min before the stop (touch logs/KEEP_POD to keep the pod)"
     sleep $((HOLD_MIN * 60)) & wait $!
     kill $! 2>/dev/null  # an interrupted wait leaves the sleep running; it would hold the tee pipe open
   fi
-  [[ -n "$WATCHDOG" ]] && kill "$WATCHDOG" 2>/dev/null
   stop_pod
 }
 trap cleanup EXIT
 trap 'ok=0; exit 143' TERM INT HUP
 rm -f logs/.maxhours
+# logs/ lives on /workspace, so a KEEP_POD from an earlier run (or a redeploy) survives into this one;
+# as runpod_rebuild.sh, clear it so this run's stop is not silently skipped.
+if [[ -e logs/KEEP_POD ]]; then
+  rm -f logs/KEEP_POD
+  echo "[fd] removed a logs/KEEP_POD left by an earlier run (touch it again during this run's hold to keep the pod)"
+fi
+# MAX_HOURS watchdog. It kills ONLY the labelling / CPU-test python (matched by its command line), then
+# TERMs this shell, whose trap runs cleanup: end line, hold, stop. Never `pkill -P ... -v`: in procps
+# -v negates the whole match, -P included, so it would TERM nearly every process on the pod (sshd,
+# tmux, Jupyter). `.maxhours` first, so step() refuses to start anything after the kill.
 if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
   MAIN=$$
-  ( sleep $((MAX_HOURS * 3600)); echo "[fd] MAX_HOURS reached"; touch logs/.maxhours
-    pkill -TERM -P "$MAIN" -v -x "tee|bash|sleep" 2>/dev/null;  # the running step, not the log tee or this subshell
-    kill -TERM "$MAIN" ) &
+  ( sleep $((MAX_HOURS * 3600)); echo "[fd] $(date '+%F %T')  MAX_HOURS ($MAX_HOURS h) reached"
+    touch logs/.maxhours
+    pkill -TERM -f 'kvroute[.]labels[.]run|python -m pytest' 2>/dev/null
+    kill -TERM "$MAIN" ) 2>/dev/null &  # stderr: only "Terminated" when cleanup ends its sleep
   WATCHDOG=$!
 fi
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader

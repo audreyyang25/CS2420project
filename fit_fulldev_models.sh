@@ -17,7 +17,10 @@ echo "[fit] $(date '+%F %T') attn ranker (from the 3B train features)"
 "$PY" -m kvroute.predict.attn_ranker fit > logs/fit_attn_ranker.log 2>&1
 echo "[fit] $(date '+%F %T') xenc ranker (fine-tunes on part A, trees on part B)"
 "$PY" -m kvroute.predict.xenc_ranker fit > logs/fit_xenc_ranker.log 2>&1
+# xenc/ holds the trees pickle, each benchmark's fine-tuned cross-encoder and dense/ (bge-small: the pods are offline)
 FILES=$(cd "$P" && find evidence_model.pkl attn_ranker.pkl xenc -type f | sort)
 "$PY" -m kvroute.manifest write "$P" "$P/MANIFEST.json" $FILES
+# no ._* AppleDouble entries from macOS tar (they would fail the manifest and litter the pod)
+export COPYFILE_DISABLE=1
 tar czf fulldev_models.tgz -C . "$P/MANIFEST.json" $(for f in $FILES; do echo "$P/$f"; done)
 ls -la fulldev_models.tgz && tail -2 logs/fit_*.log

@@ -11,6 +11,9 @@ exec > >(tee -a logs/runpod_fulldev.log) 2>&1
 SHARD="${SHARD:?set SHARD=0..7}"; NSHARD="${NSHARD:-8}"; SMOKE="${SMOKE:-0}"
 STOP_POD="${STOP_POD:-$([[ -n "${RUNPOD_POD_ID:-}" ]] && echo 1 || echo 0)}"
 MAX_HOURS="${MAX_HOURS:-24}"
+# HOLD_MIN: minutes to wait before the stop (pass or fail) so fulldev_poll.sh can copy results home;
+# `touch logs/KEEP_POD` keeps the pod.
+HOLD_MIN="${HOLD_MIN:-90}"
 export HF_HUB_OFFLINE=1
 # stop_pod and step: as runpod_rebuild.sh (keep them in step)
 step() {
@@ -26,9 +29,13 @@ stop_pod() {
   runpodctl pod stop "$RUNPOD_POD_ID" 2>/dev/null || runpodctl stop pod "$RUNPOD_POD_ID" 2>/dev/null ||
     echo "[fd] WARNING: could not stop the pod -- stop it from the console"
 }
-trap stop_pod EXIT
-[[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]] &&
+WATCHDOG=""
+cleanup() { [[ -n "$WATCHDOG" ]] && kill "$WATCHDOG" 2>/dev/null; stop_pod; }
+trap cleanup EXIT
+if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$MAX_HOURS" != 0 ]]; then
   ( sleep $((MAX_HOURS * 3600)); echo "[fd] MAX_HOURS reached"; stop_pod ) &
+  WATCHDOG=$!
+fi
 
 echo "[fd] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) shard=$SHARD/$NSHARD smoke=$SMOKE"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
@@ -41,25 +48,38 @@ python -m kvroute.manifest verify kvroute/data/predict kvroute/data/predict/MANI
 step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || { echo "[fd] CPU tests fail here"; exit 1; }
 
 if [[ "$SMOKE" == 1 ]]; then
-  step smoke python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --dry-run ||
+  rm -f kvroute/data/recompute/labels_fulldev_*.dryrun*.jsonl
+  step smoke_convfinqa python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --dry-run ||
+    { echo "[fd] smoke failed"; exit 1; }
+  step smoke_convqa python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --dry-run ||
     { echo "[fd] smoke failed"; exit 1; }
   python - <<'PY' || { echo "[fd] stopping: the smoke check failed"; exit 1; }
-import collections, glob, json
+import collections, glob, json, re
 from kvroute.config import load_config
-seen, sel = collections.Counter(), collections.defaultdict(list)
-for p in glob.glob("kvroute/data/recompute/labels_fulldev_convfinqa.src*.dryrun.jsonl"):
-    for line in open(p, encoding="utf-8"):
-        o = json.loads(line)
-        if "_meta" in o:
-            continue
-        seen[o["condition"]] += 1
-        if o["condition"].startswith("recompute_") and o["condition"] != "recompute_evidence":
-            sel[o["condition"]].append((o.get("features") or {}).get("selector_ms"))
-print("[fd] smoke records per condition:", dict(sorted(seen.items())))
-missing = [c for c in load_config("labels_fulldev_convfinqa")["conditions"] if not seen.get(c)]
-nosel = [c for c, v in sel.items() if any(x is None for x in v)]
-print("[fd] missing:", missing, "| no selector_ms:", nosel)
-raise SystemExit(1 if missing or nosel else 0)
+bad = False
+for cfg in ("labels_fulldev_convfinqa", "labels_fulldev_convqa"):
+    seen, sel = collections.Counter(), collections.defaultdict(list)
+    for p in glob.glob(f"kvroute/data/recompute/{cfg}.src*.dryrun*.jsonl"):
+        for line in open(p, encoding="utf-8"):
+            o = json.loads(line)
+            if "_meta" in o:
+                continue
+            seen[o["condition"]] += 1
+            if o["condition"].startswith("recompute_") and o["condition"] != "recompute_evidence":
+                sel[o["condition"]].append((o.get("features") or {}).get("selector_ms"))
+    print(f"[fd] {cfg} smoke records per condition:", dict(sorted(seen.items())))
+    missing = [c for c in load_config(cfg)["conditions"] if not seen.get(c)]
+    nosel = [c for c, v in sel.items() if any(x is None for x in v)]
+    print(f"[fd] {cfg} missing:", missing, "| no selector_ms:", nosel)
+    bad |= bool(missing or nosel)
+# run.py's legitimate skip: "[skip] <conv> turn N <cond>: <conv> turn N: no annotated evidence, so no '<name>'"
+legit = re.compile(r"no annotated evidence, so no '")
+for name in ("smoke_convfinqa", "smoke_convqa"):
+    for line in open(f"logs/fd_{name}.log", encoding="utf-8", errors="replace"):
+        if "[skip]" in line and not legit.search(line):
+            print("[fd] unexpected skip:", line.rstrip())
+            bad = True
+raise SystemExit(1 if bad else 0)
 PY
 fi
 
@@ -67,4 +87,8 @@ ok=1
 step convfinqa python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
 step convqa python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
 echo "[fd] $(date '+%F %T')  end  shard=$SHARD (all steps ok: $ok)"
+if [[ "$STOP_POD" == 1 && -n "${RUNPOD_POD_ID:-}" && "$HOLD_MIN" -gt 0 ]]; then
+  echo "[fd] $(date '+%F %T')  holding $HOLD_MIN min before the stop (touch logs/KEEP_POD to keep the pod)"
+  sleep $((HOLD_MIN * 60))
+fi
 [[ "$ok" == 1 ]]

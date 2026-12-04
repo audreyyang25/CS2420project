@@ -884,6 +884,53 @@ Cold accuracy: 57.7 / 66.7 / 40.1. TTFT / cold (median per-turn ratio): 0.74 / 0
 
 **Caveats.** Dev only; 30–60 conversations per benchmark; one seed. P was not tuned: {0, 25, 50} were fixed before the run, and calling `split25` / `split50` best by KL picks among three on dev itself. The router was not run on the 20% section's records (RaReCache, BM25), which are on Audrey's laptop. Reports: `results/split20_2026-12-02.{csv,json}` (from the pod at 9e9ef3a, clean), `results/selector_router_split20_{drop,kl,dnll}_{ridge,gbt}.{txt,json}`. The records and logs are on Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
 
+## Every selector on all of dev (2026-12-04)
+
+The sections above compare selectors on 30–60 dev conversations per benchmark, where no paired difference against recency was significant. This run puts every selector on **all of dev**: 691 ConvFinQA, 1,421 CoQA and 2,314 QuAC conversations (1,841 / 20,285 / 14,356 labelled turns; 361,859 records), 3B → 8B, src rollout, at one budget, 20% of the history. Design: `docs/superpowers/specs/2026-12-03-fulldev-selectors-design.md` (branch `fulldev-selectors`).
+- **Conditions (10):** cold, translated, the annotated evidence (ceiling), recency (`tail`), the trees (`predicted`), `split25` (Ben), the 3B's attention (`attn`), and two new ones:
+  - **`recompute_xenc`**: Wency's predictor #3 (a cross-encoder fine-tuned on train part A, inside trees fitted on part B, with bge-small cosines) run live each turn. Its features are built by `evidence_neural` both offline and live (`tests/test_xenc_ranker.py` checks they agree row for row); live, the query reads the 3B's own previous answer. On 40 dev conversations its top unit is the evidence 0.88 / 0.73 / 0.41 of the time, against Wency's offline 0.88 / 0.76 / 0.40.
+  - **"small and precise", `recompute_precise{xenc,trees}`**: the template's special tokens, the last 64 history tokens and the ranker's top 2 units, with no percentage budget.
+- Every selector's own compute is inside TTFT (`timing.include_selector`); timings are the median of 5 after 2 warmup, rebuilt in one pass.
+- Run: 8 A40s (Runpod CA-MTL-1, one shared network volume), `--shard i/8`, commit `9b6ba45`, clean tree. The models were fitted once on a laptop (versions matching the pods) and shipped in a checksummed archive (`kvroute/manifest.py`). About 16.5 h. Every shard ended with all steps ok; the only skips are the evidence ceiling on turns with no annotation.
+- Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations].
+
+| condition | rebuilt (%) CFQ / CoQA / QuAC | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) | TTFT / cold |
+|---|---|---|---|---|---|---|
+| translated | 0 | 8.4 [6.3, 10.5] | 4.0 [3.6, 4.5] | 3.9 [3.3, 4.4] | 0.43 / 0.22 / 0.15 | 0.59 / 0.71 / 0.61 |
+| recency (`tail`) | 18 | 2.4 [1.0, 3.9] | 2.0 [1.6, 2.3] | 2.3 [1.8, 2.8] | 0.16 / 0.12 / 0.07 | 0.74 / 0.80 / 0.74 |
+| trees (`predicted`) | 18 | 1.8 [−0.1, 3.8] | 1.3 [0.9, 1.7] | 1.1 [0.6, 1.6] | 0.37 / 0.16 / 0.11 | 0.77 / 0.84 / 0.77 |
+| **`split25`** | 18 | **−0.3** [−1.5, 0.9] | 1.4 [1.0, 1.7] | 0.8 [0.4, 1.3] | **0.10** / 0.12 / 0.07 | 0.77 / 0.84 / 0.77 |
+| 3B attention | 18 | 2.3 [0.5, 4.2] | 0.5 [0.1, 0.8] | 0.1 [−0.3, 0.5] | 0.36 / 0.13 / 0.09 | 0.97 / 1.15 / 1.00 |
+| cross-encoder (`xenc`) | 18 | 2.6 [0.7, 4.6] | 0.6 [0.2, 0.9] | 0.7 [0.3, 1.1] | 0.37 / 0.14 / 0.10 | 0.88 / 0.95 / 0.89 |
+| **small and precise, trees** | 13 / 27 / 18 | 0.9 [−0.4, 2.2] | 0.8 [0.5, 1.1] | 0.9 [0.5, 1.4] | 0.13 / 0.09 / 0.07 | **0.70** / 0.92 / 0.77 |
+| **small and precise, xenc** | 13 / 27 / 18 | 0.3 [−1.1, 1.6] | **0.4** [0.1, 0.7] | 0.7 [0.3, 1.0] | 0.13 / **0.07** / **0.07** | 0.81 / 1.02 / 0.88 |
+| annotated evidence (ceiling) | 5 / 2 / 2 | −0.3 [−2.2, 1.6] | −1.1 [−1.5, −0.7] | −1.8 [−2.4, −1.3] | 0.40 / 0.18 / 0.13 | 0.63 / 0.74 / 0.64 |
+
+Cold accuracy: 50.8 / 69.6 / 33.6. Paired by turn, score gain of b over a [95% CI]:
+
+| b vs a | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| `split25` vs recency | **+2.7** [1.2, 4.2] | **+0.6** [0.3, 0.9] | **+1.5** [1.0, 1.9] |
+| precise (trees) vs recency | **+1.5** [0.1, 3.0] | **+1.2** [0.8, 1.5] | **+1.4** [1.0, 1.8] |
+| precise (xenc) vs recency | **+2.2** [0.7, 3.6] | **+1.5** [1.2, 1.9] | **+1.7** [1.2, 2.1] |
+| xenc vs recency | −0.2 [−2.1, 1.7] | **+1.4** [1.0, 1.8] | **+1.6** [1.1, 2.1] |
+| attention vs recency | +0.1 [−1.9, 2.0] | **+1.5** [1.0, 1.9] | **+2.2** [1.7, 2.7] |
+| trees vs recency | +0.6 [−1.5, 2.5] | **+0.7** [0.2, 1.1] | **+1.2** [0.8, 1.7] |
+| precise (trees) vs `split25` | **−1.2** [−2.2, −0.1] | **+0.6** [0.3, 0.9] | −0.1 [−0.4, 0.2] |
+| precise (xenc) vs `split25` | −0.5 [−1.6, 0.6] | **+1.0** [0.7, 1.3] | +0.2 [−0.2, 0.6] |
+| precise (xenc) vs precise (trees) | +0.7 [−0.2, 1.4] | **+0.4** [0.1, 0.6] | +0.3 [−0.1, 0.6] |
+| precise (xenc) vs xenc at 20% | **+2.3** [0.4, 4.3] | +0.2 [−0.2, 0.5] | +0.0 [−0.3, 0.4] |
+| evidence vs xenc | **+2.9** [1.7, 4.2] | **+1.7** [1.4, 2.0] | **+4.0** [3.6, 4.5] |
+
+- **On all of dev, recency is beaten.** Every selector that reads the document (the trees, `split25`, the cross-encoder, the attention, both "small and precise") gains significantly over recency on CoQA and QuAC, by 0.6–2.2 points. The 30–60-conversation runs could not see gains of this size.
+- **On ConvFinQA only the selectors that keep the template's special tokens and the recent tail beat recency:** `split25` (+2.7), small and precise with either ranker (+1.5, +2.2). The rankers alone at 20% (trees, cross-encoder, attention) tie it and have twice its KL. Those tokens are what the translator gets wrong worst (2026-11-30), and recency covers them only by accident.
+- **`split25` is the best value:** at cold on ConvFinQA, within 1.4 / 0.8 points of cold on CoQA / QuAC, the lowest KL on ConvFinQA, no neural model, and 0.77–0.84 of cold's TTFT.
+- **Small and precise is the most accurate on CoQA** (0.4 points from cold, lowest KL) **but is not small there:** the last 64 tokens plus the template tokens plus 2 units come to 27% of a CoQA history, more than the 20% budget, so it is not an equal-budget comparison on CoQA. On ConvFinQA it rebuilds 13% and on QuAC 18%. With the trees it reaches 0.70 of cold's TTFT on ConvFinQA, the cheapest selector there.
+- **The neural rankers are not worth their time as live selectors.** The cross-encoder costs 0.88–0.95 of cold's TTFT and the 3B attention 0.97–1.15 (above cold on CoQA), for gains the trees-based selectors match. Inside "small and precise", the cross-encoder over the trees is worth 0.3–0.7 points, significant only on CoQA.
+- **The annotated evidence is still the ceiling,** 1.7–4.0 points above the cross-encoder at a tenth of the budget: choosing precisely still has room.
+
+**Caveats.** Dev only, so selectors were chosen on the data they are reported on; test decides. One seed, greedy decoding. The rankers were trained with the **gold** previous answer; live they read the 3B's own. "Small and precise" rebuilds more than 20% on CoQA. QuAC's evidence is its answer span (an upper bound for any annotation-trained ranker). TTFT from one GPU type (A40), short histories (cold 117–196 ms). Report: `results/fulldev_2026-12-04.{csv,json}`. The records and logs are on Katherine's laptop (`~/fulldev_results/shard<k>/`) and on the Runpod network volume.
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).

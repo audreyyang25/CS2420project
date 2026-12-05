@@ -1,0 +1,31 @@
+# The final numbers on the TEST split (TODO.md "Before the final analysis"), at 20% of the history.
+# Every deployable selector at one budget, rebuilt in one pass, each selector's own compute inside TTFT:
+# recency (tail), the trees (predicted), RaReCache (rare), the 3B's attention (attn).
+# recompute_split25 (Ben's #8: special tokens, then 25% recency, then the ranker) only here: at 5% the
+# special tokens alone fill most of the budget.
+# Settings are dev's (labels_attn20_*, labels_rare20_onepass_*, labels_split20_*), unchanged: nothing
+# here was tuned on test. Run once; do not change a selector after reading these records.
+#
+#   STUDY=test20 bash runpod_rebuild.sh        # or by hand:
+#   python -m kvroute.labels.run --config labels_test20_convqa --rollout src --split test --limit 30
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_predicted, recompute_rare, recompute_attn,
+             recompute_split25]
+rebuild: {single_pass: true}
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+attn_ranker: {path: kvroute/data/predict/attn_ranker.pkl}   # fit on the pod: evidence_3b extract, attn_ranker fit
+rare: {basis: kvroute/data/translators/primary_ridge_k8/rare, r: 128}   # fit on the pod: translate.rare
+selector: {fraction: 0.2}
+date_string: "26 Jul 2024"
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [test]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median, include_selector: true}
+out: kvroute/data/recompute/labels_test20_convqa.jsonl

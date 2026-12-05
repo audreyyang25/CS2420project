@@ -2451,3 +2451,41 @@ def test_warm_xenc_ranker_turns_a_model_that_cannot_load_into_a_startup_exit():
     assert ok.warmed == 1
     with pytest.raises(SystemExit, match=r"cannot load.*dense is not a model folder"):
         warm_xenc_ranker(Broken(), "x.pkl")
+
+
+@needs_torch
+@pytest.mark.parametrize("cond", ["recompute_xenc", "recompute_precisexenc"])
+def test_xenc_selector_ms_is_the_rankers_time_and_is_in_ttft(runner_and_conv, monkeypatch, cond):
+    """Ported from evidence-recompute (503a518) onto our XencRanker: with timing.include_selector,
+    the ranker's own time is features.selector_ms and is added once to TTFT; prepare (the unit
+    embeddings, once per conversation) is outside it."""
+    import kvroute.labels.run as run_mod
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+
+    class Timed(_XencStub):
+        def prepare(self, conv):
+            clock.spend(50.0)  # not charged: once per conversation, before the timed ranking
+            super().prepare(conv)
+
+        def rank(self, conv, t, last_answer):
+            clock.spend(9.0)
+            return super().rank(conv, t, last_answer)
+
+    runner.xenc_ranker = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", cond]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert recs[cond].features["selector_ms"] == pytest.approx(9.0)
+    assert recs[cond].ttft_ms == pytest.approx(9.0)
+    runner.include_selector_time = False
+    runner.xenc_ranker = None

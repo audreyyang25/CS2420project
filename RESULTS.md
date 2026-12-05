@@ -679,6 +679,8 @@ Cold accuracy: 57.7 / 66.7 / 40.1. Paired by turn, score gain of b over a [95% C
 - **Per-turn headroom** (`results/headroom_rare20_{kl,dnll}.txt`, candidates tail, rare, predicted, retrieved): choosing by KL, the best fixed strategy is recency on all three benchmarks, and the oracle's score headroom is +1.8 [−1.4, 5.3] / **+2.5** [0.2, 4.8] / −1.3 [−4.5, 1.8]. Choosing by gold ΔNLL (an upper bound, it reads the answer): +4.3 / **+5.2** [3.2, 7.3] / +2.7. So a per-turn choice between selectors is worth at most a few points, mainly on CoQA.
 - **TTFT from this run is not a result.** It rebuilt span by span (one forward pass per span), so scattered selections read 1.2–1.8× cold (ranker, BM25) and 14–20× cold (RaReCache, which picks single tokens). The single-pass timing is in the next section.
 - **Our RaReCache reimplementation differs from the paper in one check:** the overlap of its top 30% between layers 8 and 24 is 0.46 against the paper's 0.87 (`rb_rare_check.log`, ConvFinQA). It puts none of its budget on chat special tokens (2.1% of the history). Treat `recompute_rare` as "RaReCache as we read the paper", not their numbers.
+- **RaReCache's selection time was overstated until 2026-12-03, and so is every RaReCache TTFT that includes it** (the `test20` run's 1.14–1.21× cold, selection 48–77 ms). Our scorer re-ran the map to get its content-space predictions, and the timer charged that second pass to selection: about one more translation. The paper scores the predictions the map already produced, at the cost of one d×r projection per layer and side (Sec. 3.2; it reports 17 ms optimised, 70 ms unoptimised, at 2,048 tokens). `translate.rare.scores` now charges only the scoring (`tests/test_rare.py`). The `sweep*` studies measure it; until then quote no RaReCache TTFT with selection. Without selection every 20% selector costs the same in one pass (next section).
+- **Against the paper's own numbers** (Sarkar et al., Table 1 and Table 5): at 20–30% they close 79–98% of the translated → target gap on GSM8K and 44% on MMLU-Redux; on the same Llama 3B → 8B pair, GSM8K 81.7 → 85.7 against the 8B's 85.8 at 20%. Ours at 20% closes 80 / 75 / 41% on dev (ConvFinQA / CoQA / QuAC), inside that range, and 50 / ~70 / 17% on test. Their tasks are single-turn (GSM8K, MMLU-Redux, ARC, LongBench-E) and their map and basis are calibrated per task; ours are one UltraChat calibration for every benchmark, our best guess for the 0.46 overlap. They report no recency baseline.
 
 **Caveats.** Dev only; 30–60 conversations per benchmark; one seed. Evidence turns: 163 / 378 / 162 (turns without annotations are dropped). Reports: `results/rare20_2026-12-01.{csv,json}`, `results/headroom_rare20_{kl,dnll}.txt`, `results/evidence_model_dev_pod.txt` (the ranker's offline check, refit on the pod with sklearn 1.9.1; it matches the laptop's to two decimals). The records and logs are on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
 
@@ -698,11 +700,51 @@ TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, media
 | recency, BM25, ranker, RaReCache (18%) | **0.74** | **0.81** | **0.74** | 66 + 61 |
 
 - **In one pass, every selector costs the same as recency** (128.6 ms on ConvFinQA for all four, to the tenth of a millisecond): what is rebuilt costs the same as long as the count is the same. Span by span, RaReCache's scattered single tokens had read 14–20× cold.
-- **Selection is inside the clock and costs ~1–2 ms** (`ttft − translate − prefill`; the spans are chosen inside `build_target_cache`): the ranker's BM25 and trees, and RaReCache's scores, are negligible here.
+- **Selection is NOT in these times** (corrected 2026-12-02). `segment_spans` memoises the chosen spans per turn: the first warm-up repeat computes them and the five timed repeats reuse them. The ~1–2 ms in `ttft − translate − prefill` is the first decode step and overhead, not selection. BM25, the trees and RaReCache's score (a second pass of the map) are still to be timed on their own; recency costs nothing to choose.
 - **Translation is now the larger part:** 48–68 ms, more than the 40–61 ms of prefill it saves over. The 18% rebuild adds only ~20 ms over `translated`. A faster translator (fewer bytes moved, fused per layer) is where the remaining time is.
 - **The saving grows with history length,** and these histories are short (600–930 tokens): cold here is 120–185 ms.
 
 Report: `results/rare20_onepass_2026-12-02.{csv,json}`. The records are on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`).
+
+## Rankers that read the words: predictors #2 and #3, offline (2026-12-02)
+
+The trees above rank a document's units from BM25 scores and positions; they never read the words. `kvroute/predict/evidence_neural.py` adds two rankers that do (TODO.md's predictors #2 and #3) and scores them the same way, against the same annotations.
+- **#2: the trees with two more feature groups per unit.** The cosine between a sentence embedding of the unit and of the query (`BAAI/bge-small-en-v1.5`), and a zero-shot cross-encoder's relevance score (`cross-encoder/ms-marco-MiniLM-L-6-v2`). Each enters as its raw value, its distance below the turn's best unit, and its rank within the turn.
+- **#3: that cross-encoder fine-tuned on the train annotations,** one per benchmark, reading the previous question, the previous answer and this question against the unit. 2 epochs, every evidence unit plus 8 random other units of the same turn. It is ranked on its own, and also given to the trees as a feature.
+- **The train split is cut in two** by a hash of the conversation id. Part A (up to 1,500 conversations; 1,040 on ConvFinQA) fine-tunes the cross-encoder, and part B (1,000 conversations) fits every set of trees. So the trees only see the cross-encoder's scores on conversations it did not train on. The paired baseline is therefore #1's features fit on part B; #1 fit on all of train is shown beside it.
+- **Inputs are known before the answer,** with the previous turn's gold answer standing in for the model's own, as in the section above (`tests/test_evidence_neural.py` checks the queries do not move when the annotation or the gold answers change).
+- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the part-B trees [95% CI, resampling conversations]. Run on a laptop (Apple M3 Pro, MPS), commit `90a9b2a`, clean tree. Report: `results/evidence_neural_dev.{json,txt}`.
+
+| coverage at 1× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
+|---|---|---|---|
+| BM25 | 0.430 | 0.403 | 0.180 |
+| dense retriever, zero-shot | 0.509 | 0.444 | 0.179 |
+| cross-encoder, zero-shot | 0.458 | 0.505 | 0.192 |
+| #1 trees, all of train | 0.816 | 0.548 | 0.333 |
+| #1 trees, part B (the baseline) | 0.784 | 0.540 | 0.319 |
+| #2 trees + dense + zero-shot cross-encoder | 0.799 | 0.678 | 0.357 |
+| … gain | +0.015 [0.001, 0.029] | **+0.137** [0.130, 0.144] | +0.039 [0.031, 0.046] |
+| #3 fine-tuned cross-encoder alone | 0.782 | 0.745 | 0.338 |
+| … gain | −0.002 [−0.022, 0.020] | **+0.205** [0.197, 0.213] | +0.020 [0.009, 0.031] |
+| **#3 inside the trees** (with the dense features) | **0.840** | **0.759** | **0.418** |
+| … gain | **+0.056** [0.040, 0.074] | **+0.219** [0.211, 0.227] | **+0.100** [0.091, 0.108] |
+| top-1 unit hits the evidence: part-B trees / #3 inside the trees | 0.814 / 0.877 | 0.534 / 0.760 | 0.300 / 0.402 |
+| coverage at 4×: part-B trees / #3 inside the trees | 0.920 / 0.951 | 0.662 / 0.843 | 0.505 / 0.619 |
+
+- **Reading the words helps most on CoQA.** Coverage rises from 0.54 to 0.76, and the fine-tuned cross-encoder alone reaches 0.745. CoQA's questions paraphrase the passage, which word overlap cannot match.
+- **ConvFinQA and QuAC need both kinds of signal.** Alone, the fine-tuned cross-encoder only ties the trees there (−0.002 and +0.020). Inside the trees it gains 5.6 and 10.0 points. The trees' features say where the conversation is in the document; the cross-encoder says what the question means.
+- **Without fine-tuning (#2) the gain is mostly CoQA's** (+0.137, against +0.015 and +0.039).
+- **#3 inside the trees also scores above #1 fit on all of train** (0.840 / 0.759 / 0.418 against 0.816 / 0.548 / 0.333), although its trees were fit on 1,000 conversations per benchmark. No interval was computed for that comparison.
+
+**Caveats**
+- **Offline only.** This is coverage of the annotations, not answer quality. Neither ranker is a `recompute_*` condition yet, so nothing here has run on the GPU.
+- **The previous answer is the gold one** in every row, so all rows are optimistic in the same way. No no-answer run was made for these rankers.
+- **QuAC's evidence is its answer:** read QuAC as an upper bound.
+- **Small training sets.** The cut halves the data and the caps reduce it further. Cross-fitting over all of train would use everything.
+- **Serving cost is not measured.** The cross-encoder scores every unit of the document each turn (a median of 14 to 29 units). On the laptop it scored 2,000 to 4,000 pairs per second, but that must be timed on the GPU and added to time to first token.
+- **The fine-tuned models are not in the repo** (`kvroute/data/predict/neural/`, on Wency's laptop). The fine-tune is seeded; MPS and CUDA may not agree to the last digit.
+
+**Next.** Put "#3 inside the trees" on the GPU as a `recompute_*` condition at the same budget as the other selectors, with the cross-encoder fitted on the pod as `evidence_model` is.
 
 ## Rankers that read the 3B's attention: predictors #4 and #5, offline (2026-12-02)
 
@@ -791,46 +833,6 @@ Median parts of TTFT, ms (ConvFinQA / CoQA / QuAC):
 - **Verdict for Phase 1:** at these budgets and history lengths the 3B's attention is not worth its time against recency. It would need longer histories (where cold grows and the selector's cost does not) or a cheaper reading of the question (fewer layers: the useful heads are in layers 12–15) to pay.
 
 **Caveats.** Dev only; 30–60 conversations per benchmark; one seed. The ranker is trained on features from the **gold** history; here the history holds the 3B's own answers (src rollout), so its inputs are shifted from training. TTFT is from one dedicated A40, short histories (600–930 tokens median). `recompute_evidence` reads the annotations and is a ceiling, not a selector. Reports: `results/attn05_2026-12-02.{csv,json}`, `results/attn20_2026-12-02.{csv,json}` (written on a laptop from the records; the pod's own `attn05/attn20.{csv,json}` match). The records, the fitted ranker and the logs are on Katherine's laptop (`~/attn_results/`, also as `rebuild_results.tgz`); attn05's per-step logs were overwritten by attn20's on the pod (its records, report and run log are complete).
-
-## Rankers that read the words: predictors #2 and #3, offline (2026-12-02)
-
-The trees above rank a document's units from BM25 scores and positions; they never read the words. `kvroute/predict/evidence_neural.py` adds two rankers that do (TODO.md's predictors #2 and #3) and scores them the same way, against the same annotations.
-- **#2: the trees with two more feature groups per unit.** The cosine between a sentence embedding of the unit and of the query (`BAAI/bge-small-en-v1.5`), and a zero-shot cross-encoder's relevance score (`cross-encoder/ms-marco-MiniLM-L-6-v2`). Each enters as its raw value, its distance below the turn's best unit, and its rank within the turn.
-- **#3: that cross-encoder fine-tuned on the train annotations,** one per benchmark, reading the previous question, the previous answer and this question against the unit. 2 epochs, every evidence unit plus 8 random other units of the same turn. It is ranked on its own, and also given to the trees as a feature.
-- **The train split is cut in two** by a hash of the conversation id. Part A (up to 1,500 conversations; 1,040 on ConvFinQA) fine-tunes the cross-encoder, and part B (1,000 conversations) fits every set of trees. So the trees only see the cross-encoder's scores on conversations it did not train on. The paired baseline is therefore #1's features fit on part B; #1 fit on all of train is shown beside it.
-- **Inputs are known before the answer,** with the previous turn's gold answer standing in for the model's own, as in the section above (`tests/test_evidence_neural.py` checks the queries do not move when the annotation or the gold answers change).
-- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the part-B trees [95% CI, resampling conversations]. Run on a laptop (Apple M3 Pro, MPS), commit `90a9b2a`, clean tree. Report: `results/evidence_neural_dev.{json,txt}`.
-
-| coverage at 1× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
-|---|---|---|---|
-| BM25 | 0.430 | 0.403 | 0.180 |
-| dense retriever, zero-shot | 0.509 | 0.444 | 0.179 |
-| cross-encoder, zero-shot | 0.458 | 0.505 | 0.192 |
-| #1 trees, all of train | 0.816 | 0.548 | 0.333 |
-| #1 trees, part B (the baseline) | 0.784 | 0.540 | 0.319 |
-| #2 trees + dense + zero-shot cross-encoder | 0.799 | 0.678 | 0.357 |
-| … gain | +0.015 [0.001, 0.029] | **+0.137** [0.130, 0.144] | +0.039 [0.031, 0.046] |
-| #3 fine-tuned cross-encoder alone | 0.782 | 0.745 | 0.338 |
-| … gain | −0.002 [−0.022, 0.020] | **+0.205** [0.197, 0.213] | +0.020 [0.009, 0.031] |
-| **#3 inside the trees** (with the dense features) | **0.840** | **0.759** | **0.418** |
-| … gain | **+0.056** [0.040, 0.074] | **+0.219** [0.211, 0.227] | **+0.100** [0.091, 0.108] |
-| top-1 unit hits the evidence: part-B trees / #3 inside the trees | 0.814 / 0.877 | 0.534 / 0.760 | 0.300 / 0.402 |
-| coverage at 4×: part-B trees / #3 inside the trees | 0.920 / 0.951 | 0.662 / 0.843 | 0.505 / 0.619 |
-
-- **Reading the words helps most on CoQA.** Coverage rises from 0.54 to 0.76, and the fine-tuned cross-encoder alone reaches 0.745. CoQA's questions paraphrase the passage, which word overlap cannot match.
-- **ConvFinQA and QuAC need both kinds of signal.** Alone, the fine-tuned cross-encoder only ties the trees there (−0.002 and +0.020). Inside the trees it gains 5.6 and 10.0 points. The trees' features say where the conversation is in the document; the cross-encoder says what the question means.
-- **Without fine-tuning (#2) the gain is mostly CoQA's** (+0.137, against +0.015 and +0.039).
-- **#3 inside the trees also scores above #1 fit on all of train** (0.840 / 0.759 / 0.418 against 0.816 / 0.548 / 0.333), although its trees were fit on 1,000 conversations per benchmark. No interval was computed for that comparison.
-
-**Caveats**
-- **Offline only.** This is coverage of the annotations, not answer quality. Neither ranker is a `recompute_*` condition yet, so nothing here has run on the GPU.
-- **The previous answer is the gold one** in every row, so all rows are optimistic in the same way. No no-answer run was made for these rankers.
-- **QuAC's evidence is its answer:** read QuAC as an upper bound.
-- **Small training sets.** The cut halves the data and the caps reduce it further. Cross-fitting over all of train would use everything.
-- **Serving cost is not measured.** The cross-encoder scores every unit of the document each turn (a median of 14 to 29 units). On the laptop it scored 2,000 to 4,000 pairs per second, but that must be timed on the GPU and added to time to first token.
-- **The fine-tuned models are not in the repo** (`kvroute/data/predict/neural/`, on Wency's laptop). The fine-tune is seeded; MPS and CUDA may not agree to the last digit.
-
-**Next.** Put "#3 inside the trees" on the GPU as a `recompute_*` condition at the same budget as the other selectors, with the cross-encoder fitted on the pod as `evidence_model` is.
 
 ## Splitting the 20% budget, and choosing a selector per turn (2026-12-02)
 

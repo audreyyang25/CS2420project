@@ -1,0 +1,32 @@
+# The budget sweep on DEV (2026-12-03): every deployable selector at 5% of the history, so accuracy
+# and time to first token can be read against the share rebuilt -- e.g. whether a question-aware ranker at
+# a small budget matches RaReCache at 20%. Rebuilt in one pass; each selector's own compute (the trees,
+# RaReCache's score, the 3B's attention, the cross-encoder) is inside TTFT (timing.include_selector).
+# Selectors: recency (tail), the trees (predicted), RaReCache (rare), the 3B's attention (attn), and the
+# fine-tuned cross-encoder inside the trees (xenc, predict/xenc_ranker.py). Same conversations at every
+# budget, so budgets compare paired by turn.
+#
+#   STUDY=sweep05 bash runpod_rebuild.sh        # or by hand:
+#   python -m kvroute.labels.run --config labels_sweep05_convqa --rollout src --split dev --limit 30
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_predicted, recompute_rare, recompute_attn,
+             recompute_xenc]
+rebuild: {single_pass: true}
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+attn_ranker: {path: kvroute/data/predict/attn_ranker.pkl}   # fit on the pod: evidence_3b extract, attn_ranker fit
+xenc_ranker: {path: kvroute/data/predict/xenc/xenc_ranker.pkl}   # fit on the pod: xenc_ranker fit (xenc_ranker.DEFAULT_PATH)
+rare: {basis: kvroute/data/translators/primary_ridge_k8/rare, r: 128}   # fit on the pod: translate.rare
+selector: {fraction: 0.05}
+date_string: "26 Jul 2024"
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median, include_selector: true}
+out: kvroute/data/recompute/labels_sweep05_convqa.jsonl

@@ -63,6 +63,8 @@ as the pointer check showed exact text does. Not tested.
   - **#3 as a feature of the trees: 0.84 / 0.76 / 0.42**, the best ranker so far.
   - Not on the GPU yet: neither is a `recompute_*` condition, and the cross-encoder's time per
     turn is not measured.
+    (2026-12-05 note: #3 inside the trees ran on the GPU on all of dev as `recompute_xenc`, timed
+    inside TTFT: RESULTS.md "Every selector on all of dev (2026-12-04)".)
 - **RaReCache reimplemented** (`translate/rare.py`; no code released): their rank-disagreement
   score, checked against the paper's definition by `tests/test_rare.py`.
 - **20% head-to-head** (`STUDY=rare20`, 60 ConvFinQA + 30 CoQA + 30 QuAC): loss vs cold, points,
@@ -71,7 +73,9 @@ as the pointer check showed exact text does. Not tested.
   selector brings it within ~2.6 points of cold. Per-turn choice among the four is worth at most
   +2.5 points (CoQA, by KL). Records in `kvroute/data/rare20_runpod_2026-12-01/`.
 - **Single-pass rebuild** (`rebuild.single_pass`, `STUDY=rare20_onepass`): every selector at 20%
-  reads 0.74 / 0.81 / 0.74× cold, identical to recency; selection costs 1–2 ms (inside the clock);
+  reads 0.74 / 0.81 / 0.74× cold, identical to recency; these times exclude choosing the tokens (`segment_spans` memoises the spans in the first
+  warm-up; the timed repeats reuse them), so selection is still to be timed (2026-12-05 note: it is
+  timed since, with `timing.include_selector`; RESULTS.md "Every selector on all of dev (2026-12-04)");
   translation, 48–68 ms, is now the bigger cost. Quality matches the span-by-span run. Records in
   `kvroute/data/onepass_runpod_2026-12-02/`.
 - **RaReCache check:** our reimplementation's layer overlap reads 0.46 where the paper gives 0.87.
@@ -103,6 +107,7 @@ and keep the tail, which recency shows carries the template tokens and the last 
   parts share one `selector` budget, so a per-part budget (top-k units for `predicted`) is a small code
   change. Offline the top unit
   is evidence 0.84 / 0.54 / 0.31 of the time. First thing to run.
+  (2026-12-05 note: ran on all of dev as `recompute_precise{xenc,trees}`: RESULTS.md "Every selector on all of dev (2026-12-04)".)
 - **11. Rebuild only when confident:** size the rebuild from the ranker's score (a confident top unit
   alone; a flat score falls back to recency). Also a per-turn quality signal for the router.
 - Then #6 (outcomes, which would learn to avoid distractors) and #4 (the 3B's attention, as a feature
@@ -117,14 +122,34 @@ Notes:
 
 - [x] **Rebuild scattered positions in one forward pass** (2026-12-02, `rebuild.single_pass`). Use
       it for every new timing run.
-- [x] The selector's own time is in the time to first token: spans are chosen inside
-      `build_target_cache`, so inside the clock (1–2 ms for the trees and RaReCache). A selector that
-      needs a GPU pass (#3, #4) must stay inside it too.
+- [ ] Time the selectors themselves. They are NOT in the time to first token: `segment_spans`
+      memoises the spans per turn, the first warm-up repeat computes them and the timed repeats
+      reuse them. The 1–2 ms left in `ttft − translate − prefill` is the first decode step and
+      overhead, not selection. Measure BM25, the trees and RaReCache's score (a second pass of the
+      map) per turn; a selector that needs a GPU pass (#3, #4: the cross-encoder, the 3B prefill)
+      has to be timed on the GPU and reported beside the TTFT.
+      (2026-12-05 note: `timing.include_selector` charges each selector's own compute once, as
+      `features.selector_ms`, outside the memo; the full-dev run timed tail, the trees, split25, the
+      3B's attention, the cross-encoder and small-and-precise this way: RESULTS.md "Every selector on all of dev (2026-12-04)".)
+- [x] RaReCache's selection time no longer charges a second pass of the map (2026-12-03; RESULTS.md):
+      the test20 RaReCache TTFTs with selection (1.14–1.21× cold) are overstated, remeasured by the sweep.
 - [ ] Check the RaReCache reimplementation's layer overlap (0.46 vs the paper's 0.87) before calling
       it their method.
 - [ ] **Final numbers on the test split**, in one run, after the predictor and the budget are
-      chosen on dev. Nothing so far has run on test.
+      chosen on dev. Nothing so far has run on test. **Set up 2026-12-02:** `STUDY=test05` and
+      `STUDY=test20` (`labels_test{05,20}_*`, `RUNBOOK_test.md`): recency, the trees, RaReCache and the
+      3B's attention at 5% and 20%, selection inside TTFT, plus the evidence at 5% and split25 at 20%.
+      Dev did not pick a winner, so test reports them all. **Ran 2026-12-03** (`results/test{05,20}_2026-12-03.*`): the trees at 5% match RaReCache at 20%
+      on accuracy (no paired difference significant) at 45–88 ms lower TTFT; the 3B's attention at 5%
+      beats RaReCache at 20% on QuAC (+3.4 [0.5, 6.5]).
+      (2026-12-05 note: on all of dev a winner is clearer: `split25` and small-and-precise beat
+      recency on all three benchmarks; RESULTS.md "Every selector on all of dev (2026-12-04)".)
+- [ ] **The budget sweep on dev** (set up 2026-12-03, `RUNBOOK_sweep.md`): every selector, Wency's
+      cross-encoder (`recompute_xenc`, `predict/xenc_ranker.py`) included and timed inside TTFT, at
+      2 / 5 / 10 / 20% (`STUDY=sweep{02,05,10,20}`). Read with `python -m kvroute.labels.budget`:
+      the smallest budget at which each selector matches RaReCache at 20%. Not yet run.
 - [ ] More conversations if the intervals stay wide: dev has 30–60 per benchmark.
+      (2026-12-05 note: done for dev at 20%: all of dev, 10 conditions; RESULTS.md "Every selector on all of dev (2026-12-04)".)
 - [ ] A pair with a real capability gap (8B → 70B, FP8). The 3B and 8B score nearly the same here, so
       loss against cold cannot show whether the 8B's extra ability survives translation; report the
       share of the small → large gap retained there. KL and gold ΔNLL against cold are unaffected.

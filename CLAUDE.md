@@ -125,7 +125,10 @@ anything under `kvroute/`.
   the prompt in **one** forward pass under an additive mask, then scatters the new KV into place; the
   same cache as span by span (`tests/test_labels.py`), and on the GPU 95–98% identical outputs with
   KL differences at the bf16 floor. TTFT at 20%: **0.74 / 0.81 / 0.74× cold for every selector**
-  (to 0.1 ms), translated 0.62 / 0.72 / 0.60; choosing the tokens costs 1–2 ms inside the clock;
+  (to 0.1 ms), translated 0.62 / 0.72 / 0.60; these times **exclude choosing the tokens** (`segment_spans` memoises the spans in the first
+  warm-up; selection is still to be timed; 2026-12-05: it is timed now, with `timing.include_selector`,
+  which adds each selector's own compute once as `features.selector_ms` -- see RESULTS.md "Every
+  selector on all of dev (2026-12-04)");
   translation (48–68 ms) is now the larger part. So the selectors differ only in accuracy. Configs
   `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `results/rare20_onepass_2026-12-02.*`;
   records on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`). Any new scattered

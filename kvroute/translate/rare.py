@@ -150,20 +150,34 @@ def fit_basis(tr, src_model, token_lists, r: int = DEFAULT_R, stride: int = 4, m
 
 
 @torch.no_grad()
-def scores(tr, basis: RareBasis, src_cache, n_tokens: int, per_layer: bool = False):
+def scores(tr, basis: RareBasis, src_cache, n_tokens: int, per_layer: bool = False, timer=None):
     """The rank-disagreement score of every history position, [n_tokens] float (CPU). With
-    `per_layer`, also {(kind, lt): [n_tokens]} for the layer-overlap check."""
+    `per_layer`, also {(kind, lt): [n_tokens]} for the layer-overlap check.
+
+    `timer`, a context-manager factory, wraps only the scoring arithmetic, never the map's
+    predictions. Those are the tensors `apply` computes anyway (`content_predictions` repeats its
+    arithmetic, `tests/test_rare.py` checks they agree), and the paper scores them as the map
+    produces them: its stated extra cost is one d_t x r projection per layer and side,
+    s = ||z||^2 - ||z V_r||^2 (Sec. 3.2). We recompute them here only because `apply` does not
+    return them; charging that second pass to the selector would bill RaReCache for our plumbing
+    (until 2026-12-03 it did: selection read 48-77 ms, about one more translation).
+    """
+    from contextlib import nullcontext
+
+    timer = timer or nullcontext
     total, parts = None, {}
     for lt, preds in tr.content_predictions(src_cache, n_tokens=n_tokens):
-        for kind in KINDS:
-            mu, V = (t.to(preds[kind].device) for t in (basis.mu[kind][lt], basis.V[kind][lt]))
-            c = preds[kind] - mu
-            resid = c - (c @ V) @ V.T
-            s = (resid * resid).sum(-1)
-            total = s if total is None else total + s
-            if per_layer:
-                parts[(kind, lt)] = s.cpu()
-    total = total.cpu()
+        with timer():
+            for kind in KINDS:
+                mu, V = (t.to(preds[kind].device) for t in (basis.mu[kind][lt], basis.V[kind][lt]))
+                c = preds[kind] - mu
+                resid = c - (c @ V) @ V.T
+                s = (resid * resid).sum(-1)
+                total = s if total is None else total + s
+                if per_layer:
+                    parts[(kind, lt)] = s.cpu()
+    with timer():
+        total = total.cpu()
     return (total, parts) if per_layer else total
 
 

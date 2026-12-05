@@ -29,6 +29,15 @@
 #              5% / 20% of the history; fits the evidence model and the attn ranker first if missing
 #              split20 (TODO.md #8): one 20% budget split between the special tokens, recency and
 #              the learned ranker (recompute_split<P>), against tail and predicted; fits the ranker
+#              test05 / test20: the FINAL numbers, on the test split: recency, the trees, RaReCache and the
+#              3B's attention at 5% / 20% (plus the evidence at 5%, split25 at 20%); fits whatever is
+#              missing (the trees, the attn ranker, RaReCache's basis: stage with STAGE_CALIB=1 if it is
+#              not under the translator). Run each once. LIMIT_CFQ / LIMIT_CQA apply to test there.
+#              sweep02 / sweep05 / sweep10 / sweep20: the budget sweep on DEV, every deployable selector
+#              (recency, the trees, RaReCache, the 3B's attention, the cross-encoder in the trees) at 2 / 5 /
+#              10 / 20% of the history, selection inside TTFT; fits whatever is missing (as test*, plus
+#              predict/xenc_ranker.py's cross-encoder, fitted to kvroute/data/predict/xenc/: stage its encoders with stage_models.sh)
+#   SPLIT      the split the labels run on              default test for test*, dev otherwise
 #   LIMIT_CFQ  ConvFinQA dev conversations              default 60
 #   LIMIT_CQA  CoQA and QuAC dev conversations, each    default 30
 #   STOP_POD   1 = stop this pod when the script exits  default 1 on Runpod. Stopping releases the
@@ -69,8 +78,9 @@ exec > >(tee -a logs/runpod_rebuild.log) 2>&1
 for note in "${SETUP_NOTES[@]+"${SETUP_NOTES[@]}"}"; do echo "[rb] $note"; done
 
 STUDY="${STUDY:-recompute}"
-case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass|attn05|attn20|split20) REPORT=$STUDY ;;
-  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20, rare20_onepass, attn05, attn20 or split20"; exit 1 ;; esac
+case "$STUDY" in recompute) REPORT=rebuild ;; evidence|retrieved|rare|rare20|rare20_onepass|attn05|attn20|split20|test05|test20|sweep02|sweep05|sweep10|sweep20) REPORT=$STUDY ;;
+  *) echo "[rb] STUDY must be recompute, evidence, retrieved, rare, rare20, rare20_onepass, attn05, attn20, split20, test05, test20 or sweep02/05/10/20"; exit 1 ;; esac
+SPLIT="${SPLIT:-$([[ "$STUDY" == test* ]] && echo test || echo dev)}"
 LIMIT_CFQ="${LIMIT_CFQ:-60}"
 LIMIT_CQA="${LIMIT_CQA:-30}"
 HOLD_MIN="${HOLD_MIN:-20}"
@@ -132,7 +142,8 @@ preflight() {
     [[ -n "$(find "kvroute/data/bench/$b" -name '*.parquet' -print -quit 2>/dev/null)" ]] ||
       { echo "[rb] $b is not staged: STAGE_70B=0 STAGE_CALIB=0 bash stage_models.sh"; ok=0; }
   done
-  if [[ "$STUDY" == rare* && ! -f kvroute/data/calib/ultrachat_train_sft_chat.jsonl ]]; then
+  if [[ ( "$STUDY" == rare* || "$STUDY" == test* || "$STUDY" == sweep* ) && ! -f "$TRANSLATOR/rare/rare_basis.safetensors" &&
+        ! -f kvroute/data/calib/ultrachat_train_sft_chat.jsonl ]]; then
     echo "[rb] RaReCache's basis needs the calibration texts: STAGE_70B=0 STAGE_CALIB=1 bash stage_models.sh"; ok=0
   fi
   # every model file read back (2026-11-30: empty files on /workspace passed staging, then failed here)
@@ -159,7 +170,7 @@ preflight() {
   [[ "$ok" == 1 ]]
 }
 
-echo "[rb] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) STUDY=$STUDY LIMIT_CFQ=$LIMIT_CFQ LIMIT_CQA=$LIMIT_CQA STOP_POD=$STOP_POD HOLD_MIN=$HOLD_MIN MAX_HOURS=$MAX_HOURS"
+echo "[rb] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) STUDY=$STUDY SPLIT=$SPLIT LIMIT_CFQ=$LIMIT_CFQ LIMIT_CQA=$LIMIT_CQA STOP_POD=$STOP_POD HOLD_MIN=$HOLD_MIN MAX_HOURS=$MAX_HOURS"
 [[ -n "$(git status --porcelain --untracked-files=no)" ]] &&
   echo "[rb] WARNING: working tree is dirty; every record will say git_dirty: true"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
@@ -193,7 +204,7 @@ step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || {
   exit 1
 }
 
-if [[ "$STUDY" == rare* ]]; then  # RaReCache's basis, once per map, then the paper's two properties
+if [[ "$STUDY" == rare* || "$STUDY" == test* || "$STUDY" == sweep* ]]; then  # RaReCache's basis, once per map, then the paper's two properties
   if [[ ! -f kvroute/data/translators/primary_ridge_k8/rare/rare_basis.safetensors ]]; then
     step rare_basis python -m kvroute.translate.rare --config "labels_${STUDY}_convfinqa" ||
       { echo "[rb] the RaReCache basis failed -- nothing else was run"; exit 1; }
@@ -202,7 +213,7 @@ if [[ "$STUDY" == rare* ]]; then  # RaReCache's basis, once per map, then the pa
     echo "[rb] WARNING: the RaReCache fidelity check failed (logs/rb_rare_check.log); the study runs anyway"
   cat logs/rb_rare_check.log | grep -v '^\[' | tail -3
 fi
-if [[ "$STUDY" == rare20* || "$STUDY" == split* ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
+if [[ "$STUDY" == rare20* || "$STUDY" == split* || "$STUDY" == test* || "$STUDY" == sweep* ]]; then  # the learned evidence ranker: fit here (sklearn pickles do not travel)
   if [[ ! -f kvroute/data/predict/evidence_model.pkl ]]; then
     step evidence_model python -m kvroute.predict.evidence_model fit ||
       { echo "[rb] fitting the evidence model failed -- nothing else was run"; exit 1; }
@@ -210,7 +221,7 @@ if [[ "$STUDY" == rare20* || "$STUDY" == split* ]]; then  # the learned evidence
   step evidence_model_eval python -m kvroute.predict.evidence_model eval --split dev --out "$OUT/evidence_model_dev" ||
     echo "[rb] WARNING: the evidence model's offline report failed (logs/rb_evidence_model_eval.log)"
 fi
-if [[ "$STUDY" == attn* ]]; then  # recompute_predicted's trees, and recompute_attn's ranker from the 3B's own reading
+if [[ "$STUDY" == attn* || "$STUDY" == test* || "$STUDY" == sweep* ]]; then  # recompute_predicted's trees, and recompute_attn's ranker from the 3B's own reading
   if [[ ! -f kvroute/data/predict/evidence_model.pkl ]]; then
     step evidence_model python -m kvroute.predict.evidence_model fit ||
       { echo "[rb] the evidence model did not fit -- see logs/rb_evidence_model.log"; exit 1; }
@@ -221,6 +232,10 @@ if [[ "$STUDY" == attn* ]]; then  # recompute_predicted's trees, and recompute_a
     step attn_ranker python -m kvroute.predict.attn_ranker fit ||
       { echo "[rb] the attn ranker did not fit -- see logs/rb_attn_ranker.log"; exit 1; }
   fi
+fi
+if [[ "$STUDY" == sweep* && ! -f kvroute/data/predict/xenc/xenc_ranker.pkl ]]; then  # recompute_xenc's ranker (our XencRanker, xenc_ranker.DEFAULT_PATH)
+  step xenc_ranker python -m kvroute.predict.xenc_ranker fit ||
+    { echo "[rb] the xenc ranker did not fit (are its encoders staged?) -- see logs/rb_xenc_ranker.log"; exit 1; }
 fi
 smoke() {  # --dry-run: 5 conversations, 64-token decodes, a .dryrun file that the report skips
   python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run
@@ -242,12 +257,15 @@ if missing:
           " expected, anything else is worth a look in logs/rb_smoke.log):", missing)
 # attn studies exist to measure recompute_attn: if the smoke run recorded none, every turn was a [skip]
 # (alignment, ranker and out-of-memory errors are per-turn skips), so stop before a night of nothing.
-if os.environ["STUDY"].startswith("attn") and not seen.get("recompute_attn"):
+if os.environ["STUDY"].startswith(("attn", "test", "sweep")) and not seen.get("recompute_attn"):
     print("[rb] recompute_attn has no smoke records: every turn was skipped -- see logs/rb_smoke.log")
+    raise SystemExit(1)
+if os.environ["STUDY"].startswith("sweep") and not seen.get("recompute_xenc"):
+    print("[rb] recompute_xenc has no smoke records: every turn was skipped -- see logs/rb_smoke.log")
     raise SystemExit(1)
 PY
 
-label() { python -m kvroute.labels.run --config "$1" --rollout src --split dev --limit "$2"; }
+label() { python -m kvroute.labels.run --config "$1" --rollout src --split "$SPLIT" --limit "$2"; }
 ok=1
 step convfinqa label "labels_${STUDY}_convfinqa" "$LIMIT_CFQ" || ok=0
 step convqa label "labels_${STUDY}_convqa" "$LIMIT_CQA" || ok=0
@@ -280,6 +298,21 @@ elif [[ "$STUDY" == attn* ]]; then  # the 3B probe against recency, the trees an
   COMPARE=(--compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn
            --compare translated:recompute_attn --compare recompute_tail:recompute_predicted)
   [[ "$STUDY" == attn05 ]] && COMPARE+=(--compare recompute_attn:recompute_evidence)
+elif [[ "$STUDY" == sweep* ]]; then  # every deployable selector at one budget, paired by turn
+  COMPARE=(--compare recompute_tail:recompute_predicted --compare recompute_tail:recompute_rare
+           --compare recompute_tail:recompute_attn --compare recompute_tail:recompute_xenc
+           --compare recompute_rare:recompute_predicted --compare recompute_rare:recompute_attn
+           --compare recompute_rare:recompute_xenc --compare recompute_predicted:recompute_xenc
+           --compare recompute_predicted:recompute_attn --compare translated:recompute_tail)
+elif [[ "$STUDY" == test* ]]; then  # the final head-to-head: every deployable selector, paired by turn
+  COMPARE=(--compare recompute_tail:recompute_predicted --compare recompute_tail:recompute_rare
+           --compare recompute_tail:recompute_attn --compare recompute_rare:recompute_predicted
+           --compare recompute_rare:recompute_attn --compare recompute_predicted:recompute_attn
+           --compare translated:recompute_tail)
+  [[ "$STUDY" == test05 ]] && COMPARE+=(--compare recompute_attn:recompute_evidence
+                                        --compare recompute_predicted:recompute_evidence)
+  [[ "$STUDY" == test20 ]] && COMPARE+=(--compare recompute_tail:recompute_split25
+                                        --compare recompute_predicted:recompute_split25)
 else  # as RESULTS.md's 2026-11-30 rebuild report
   COMPARE=(--compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special
            --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers

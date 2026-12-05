@@ -1,5 +1,12 @@
 # Plan for the final report (written 2026-12-03, due 2026-12-10)
 
+> **Superseded in part (2026-12-05).** The current task list is TODO.md. Since this was written:
+> every branch is merged into `main`; `recompute_xenc` and "small and precise" exist; all of dev ran
+> (2026-12-04) and reversed section 3's "no selector beats recency" (`split25` and small and precise
+> beat it on all three benchmarks); and the router is set aside (`archive/router/`), so the claim in
+> section 1, the router steps in sections 5 and 8 (5, 7, 9) and the budget-unit decision no longer
+> apply. Read the rest as the 12-03 record.
+
 Katherine's planning notes after the presentation. They cover: what the paper claims and whether it
 is new, where the project stands, what is missing for that claim, and the steps for the last seven
 days. Numbers come from RESULTS.md (on `main` and the branches named) unless said otherwise.

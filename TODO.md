@@ -62,7 +62,17 @@ only at 20%.
 - [ ] **The 70B pair, or a stated limitation.** The 3B and 8B score nearly the same, so loss against
       cold cannot show whether the 8B's extra ability survives translation. Either run 8B → 70B (FP8,
       H200, never run) or state it; KL and gold ΔNLL against cold are unaffected.
+- [ ] **Re-check novelty on arXiv before submitting** (PLAN section 2). Without the router the claim
+      is question-aware selective recompute, so the nearest work is RaReCache (never reads the
+      question, single-turn) and RelaxKV (2609.33503) and Budgeted Cache Repair (2610.02233), which
+      choose what to recompute from the query but within one model, not across models. Rebuild the
+      related-work positioning around those three.
+- [ ] **Revise the paper outline.** PLAN's (Days 4–6) has routing sections and calls the
+      question-aware selectors a negative result; all of dev reversed that (`split25` and small and
+      precise beat recency on all three benchmarks).
 - [ ] **The final analysis and the paper draft** (last section).
+- [ ] **Final pass** (PLAN Day 7): figures, proofreading, and reproducibility (every reported number
+      traceable to a committed result file and the command in RESULTS.md's *Reproduce* table).
 
 Not planned before the deadline (future work unless someone has a spare GPU night): predictors #6,
 #7 and #11 below; #4 (the 3B's attention) as a feature of the trees on the GPU.

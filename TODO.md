@@ -75,7 +75,7 @@ as the pointer check showed exact text does. Not tested.
 - **Single-pass rebuild** (`rebuild.single_pass`, `STUDY=rare20_onepass`): every selector at 20%
   reads 0.74 / 0.81 / 0.74× cold, identical to recency; these times exclude choosing the tokens (`segment_spans` memoises the spans in the first
   warm-up; the timed repeats reuse them), so selection is still to be timed (2026-12-05 note: it is
-  timed since, with `timing.include_selector`; RESULTS.md "Every selector on all of dev (2026-12-04)");
+  timed since, with `timing.include_selector`: first in the test05/test20 runs (2026-12-03), then; RESULTS.md "Every selector on all of dev (2026-12-04)");
   translation, 48–68 ms, is now the bigger cost. Quality matches the span-by-span run. Records in
   `kvroute/data/onepass_runpod_2026-12-02/`.
 - **RaReCache check:** our reimplementation's layer overlap reads 0.46 where the paper gives 0.87.
@@ -90,8 +90,8 @@ Every predictor ranks the document's units (or tokens) for a turn and is scored 
 | # | Predictor | Trained on | Why try it | Cost at serving |
 |---|---|---|---|---|
 | 1 | **Gradient-boosted trees over hand-built features** | annotations | **done**: ties RaReCache and recency at 20% | <1 ms, CPU |
-| 2 | Trees + a dense-retriever score (bge / e5) and a cross-encoder score as extra features | annotations | **done offline (see above); not on the GPU.** adds paraphrase matching, which BM25 cannot do; the trees learn when to trust it | one embedding per turn; a cross-encoder is ~10s of ms |
-| 3 | A fine-tuned cross-encoder reading (question + recent dialogue, unit) | annotations | **done offline (see above); not on the GPU.** reads the words instead of scores of them | ~10s of ms per turn on GPU |
+| 2 | Trees + a dense-retriever score (bge / e5) and a cross-encoder score as extra features | annotations | **done offline (see above); not on the GPU** (#3, its sibling, ran on the GPU on all of dev, 2026-12-04). adds paraphrase matching, which BM25 cannot do; the trees learn when to trust it | one embedding per turn; a cross-encoder is ~10s of ms |
+| 3 | A fine-tuned cross-encoder reading (question + recent dialogue, unit) | annotations | **done offline (see above); on the GPU on all of dev as `recompute_xenc` (2026-12-04, RESULTS.md "Every selector on all of dev").** reads the words instead of scores of them | ~10s of ms per turn on GPU |
 | 4 | The 3B's own attention from the question to the document (ProphetKV-style), document tokens only | nothing (zero-shot) | ProphetKV (ICML 2026) works within one model at 20%; RaReCache says attention fails across models because of sink/template tokens. Restricting to document tokens tests that | one 3B pass over the question; the 3B cache is exact |
 | 5 | A linear probe on the 3B's hidden states for each unit | annotations | the source model already "knows" what the question needs; cheap to read off its own cache | negligible |
 | 6 | Trained on **outcomes** instead of annotations: which unit's rebuild lowers KL / gold NLL most | GPU labels (per-unit ablation on a train subset) | targets accuracy directly, not human judgement; costs GPU time to label | as for the model chosen |
@@ -129,7 +129,7 @@ Notes:
       map) per turn; a selector that needs a GPU pass (#3, #4: the cross-encoder, the 3B prefill)
       has to be timed on the GPU and reported beside the TTFT.
       (2026-12-05 note: `timing.include_selector` charges each selector's own compute once, as
-      `features.selector_ms`, outside the memo; the full-dev run timed tail, the trees, split25, the
+      `features.selector_ms`, outside the memo; the test05/test20 runs (2026-12-03) and the full-dev run timed tail, the trees, split25, the
       3B's attention, the cross-encoder and small-and-precise this way: RESULTS.md "Every selector on all of dev (2026-12-04)".)
 - [x] RaReCache's selection time no longer charges a second pass of the map (2026-12-03; RESULTS.md):
       the test20 RaReCache TTFTs with selection (1.14–1.21× cold) are overstated, remeasured by the sweep.

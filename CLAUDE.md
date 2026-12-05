@@ -126,7 +126,7 @@ anything under `kvroute/`.
   same cache as span by span (`tests/test_labels.py`), and on the GPU 95–98% identical outputs with
   KL differences at the bf16 floor. TTFT at 20%: **0.74 / 0.81 / 0.74× cold for every selector**
   (to 0.1 ms), translated 0.62 / 0.72 / 0.60; these times **exclude choosing the tokens** (`segment_spans` memoises the spans in the first
-  warm-up; selection is still to be timed; 2026-12-05: it is timed now, with `timing.include_selector`,
+  warm-up; selection is still to be timed; 2026-12-05: it is timed now (since the test05/test20 runs of 2026-12-03), with `timing.include_selector`,
   which adds each selector's own compute once as `features.selector_ms` -- see RESULTS.md "Every
   selector on all of dev (2026-12-04)");
   translation (48–68 ms) is now the larger part. So the selectors differ only in accuracy. Configs
@@ -729,22 +729,27 @@ kvroute/
   config.py     `defaults: base` merge, {interpolation}, config_sha256
   provenance.py git sha / RunMeta / the JSONL reader+writer every stage uses
   check_staged.py  reads every file of a staged checkpoint back (empty / truncated downloads)
+  manifest.py   checksums + library versions of a fitted-model archive, verified on each pod
   translate/    A: pair.py (loading + compat checks), ridge.py (fit/apply/save/load),
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
                    validate.py (exhibit T1), gap_probe.py (capability gap on gold history,
                    vLLM; --rescore), gap.py (the same on a downgrade's own-history records),
-                   rebuild.py (how much / which part of a translated cache to rebuild)
+                   rebuild.py (how much / which part of a translated cache to rebuild),
+                   budget.py (loss and TTFT across selector budgets)
   predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features),
                    evidence.py / evidence_model.py (what to rebuild), selector_router.py (#9:
                    which selector, per turn),
-                   evidence_neural.py (evidence rankers #2 and #3: dense, cross-encoder)
+                   evidence_neural.py (evidence rankers #2 and #3: dense, cross-encoder),
+                   xenc_ranker.py (#3 served live: recompute_xenc, recompute_precisexenc),
+                   evidence_3b.py / evidence_3b_eval.py / attn_ranker.py / attn_rows.py (#4, #5)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
   figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline),
+                   f6_headline.py (the selector headline charts, from committed results),
                    f5_rebuild.py (how much / which part of a translated cache to rebuild)
   data/         gitignored: turn records, shards, fitted translators
 configs/        one YAML per experiment, all inheriting base.yaml

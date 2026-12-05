@@ -1,7 +1,8 @@
 """A learned evidence ranker: trained on the benchmarks' human annotations, deployable from the question.
 
     python -m kvroute.predict.evidence_model fit                      # train, write the model
-    python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev
+    python -m kvroute.predict.evidence_model eval --split dev \\
+        --out archive/preliminary/results/evidence_model_dev
 
 Written 2026-12-01. BM25 (`predict/evidence.py`) finds 4-5x more of the annotated evidence than
 random, but on the GPU it did not beat recency at 64 tokens, while the annotated evidence itself

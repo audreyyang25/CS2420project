@@ -2,7 +2,7 @@
 
 Reads the predictor's own summary.csv (kvroute/data/predict/summary.csv, copied to results/).
 
-    python plots/predictor_ckpt20.py results/predictor_ckpt20_summary.csv plots/predictor_ckpt20.png
+    python archive/router/plots/predictor_ckpt20.py archive/router/results/predictor_ckpt20_summary.csv archive/router/plots/predictor_ckpt20.png
 """
 
 import sys

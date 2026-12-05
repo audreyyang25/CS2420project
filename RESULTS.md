@@ -1,44 +1,60 @@
-# Transferring KV Cache for Multi-Turn Model Routing: preliminary results
+# Transferring KV Cache for Multi-Turn Model Routing: results
+
+A dated log, oldest first. The paper's question is **which part of a translated cache to
+recompute**; its current numbers are the last sections. Since 2026-12-05 the files of earlier work
+live under `archive/` (`archive/README.md`), and every branch named below is merged into `main`
+and kept as the tag `archive/<branch>`.
+
+| sections | status | files |
+|---|---|---|
+| Experiments 1–3, benchmark shape, Heo et al. | preliminary (feasibility) | `archive/preliminary/` |
+| Safety predictor, router simulation, ConvFinQA gap | router, set aside | `archive/router/` |
+| Rebuilding part of a translated cache (2026-11-30) | **main** | `results/rebuild_2026-11-30.*`, `plots/f5_rebuild.*` |
+| Evidence, BM25, offline rankers, selectors at 20%, one pass, attention, split budget (2026-12-01/02) | preliminary, superseded by all of dev | `archive/preliminary/results/` |
+| Test split, 5% and 20% (2026-12-03; `RUNBOOK_test.md`) | **main**; results committed, **no section here yet**; its RaReCache TTFTs overstate selection (see the 20% section) | `results/test05_*`, `results/test20_*` |
+| Every selector on all of dev (2026-12-04) | **main** | `results/fulldev_2026-12-04.*` |
+| Budget sweep (`RUNBOOK_sweep.md`) | **not run yet** | — |
+
 
 Run 2026-10-27 on one NVIDIA H200 (143 GB, driver 595.91, Runpod secure cloud, pod `5bqtkhmlgrlub4`).
 Software: torch 2.13.0+cu130, transformers 5.19.0, vLLM 0.32.0. Seed 0 everywhere. Every run's full config and
-environment are in `results/*_config.json`; raw logs are in `results/logs/`.
+environment are in `archive/preliminary/results/*_config.json`; raw logs are in `archive/preliminary/results/logs/`.
 
 | Experiment | Headline | Plot |
 |---|---|---|
-| 1. TTFT cost of switching | Escalating to 70B mid-conversation at a 32k-token history costs **6.57 s** TTFT, vs **0.08 s** if the 70B already had the history cached (**81×**). At 8k: 1.21 s vs 0.044 s (28×). | `plots/exp1_ttft_vs_length.png` |
-| 2. Prefill caused by switching | With a simple escalation heuristic on BFCL tool-use traces, **28%** of estimated prefill latency is caused by switches (17% of prefill tokens). Random switching at p = 0.1–0.5 per turn: **47–70%** (BFCL), **23–43%** (ultrachat). Free transfer would remove all of it. | `plots/exp2_switch_fraction.png` |
-| 3a. KV translation (3B → 8B) | Fully translated history keeps **88%** of the history's benefit (KL to cold 0.045 vs 0.39 with no history; top-1 agreement 93.9% vs 82.8%), and translating is **4.2–6.8× faster** than 8B prefill at 2k–8k tokens. | `plots/exp3_ppl_by_condition.png`, `plots/exp3_layer_r2.png` |
-| 3b. Predicting when transfer is safe | Prediction mismatch varies **~6×** across conversations (KL p10 0.015 → p90 0.091 nats/token). A **64-token tail probe** identifies high-KL transfers with **AUROC 0.81** [0.75, 0.86]. When transferring 75% of conversations, it incurs **21% less KL than random selection**. Better answer accuracy and a latency benefit have not been established. | `plots/slide_findings/05_selective_transfer.png`, `plots/exp3b_loss_hist.png` |
+| 1. TTFT cost of switching | Escalating to 70B mid-conversation at a 32k-token history costs **6.57 s** TTFT, vs **0.08 s** if the 70B already had the history cached (**81×**). At 8k: 1.21 s vs 0.044 s (28×). | `archive/preliminary/plots/exp1_ttft_vs_length.png` |
+| 2. Prefill caused by switching | With a simple escalation heuristic on BFCL tool-use traces, **28%** of estimated prefill latency is caused by switches (17% of prefill tokens). Random switching at p = 0.1–0.5 per turn: **47–70%** (BFCL), **23–43%** (ultrachat). Free transfer would remove all of it. | `archive/preliminary/plots/exp2_switch_fraction.png` |
+| 3a. KV translation (3B → 8B) | Fully translated history keeps **88%** of the history's benefit (KL to cold 0.045 vs 0.39 with no history; top-1 agreement 93.9% vs 82.8%), and translating is **4.2–6.8× faster** than 8B prefill at 2k–8k tokens. | `archive/preliminary/plots/exp3_ppl_by_condition.png`, `archive/preliminary/plots/exp3_layer_r2.png` |
+| 3b. Predicting when transfer is safe | Prediction mismatch varies **~6×** across conversations (KL p10 0.015 → p90 0.091 nats/token). A **64-token tail probe** identifies high-KL transfers with **AUROC 0.81** [0.75, 0.86]. When transferring 75% of conversations, it incurs **21% less KL than random selection**. Better answer accuracy and a latency benefit have not been established. | `archive/preliminary/plots/slide_findings/05_selective_transfer.png`, `archive/preliminary/plots/exp3b_loss_hist.png` |
 
 ## Figures for slides
 
-These views use shorter labels to make the findings easier to present. Each figure is available as a PNG, editable SVG and PDF in `plots/slide_findings/`.
-[Preview all five](plots/slide_findings/preview.png) · [Download all formats](plots/slide_findings/slide_figures.zip) · [Data sources and calculations](plots/slide_findings/figure_sources.json).
+These views use shorter labels to make the findings easier to present. Each figure is available as a PNG, editable SVG and PDF in `archive/preliminary/plots/slide_findings/`.
+[Preview all five](archive/preliminary/plots/slide_findings/preview.png) · [Download all formats](archive/preliminary/plots/slide_findings/slide_figures.zip) · [Data sources and calculations](archive/preliminary/plots/slide_findings/figure_sources.json).
 
 ### Reusing a cache avoids seconds of waiting
 
 With 32k history tokens, the 70B **FP8** model took **6.57 s** to start responding after a full reread, **0.64 s** when returning to a cache missing only the latest 2k tokens, and **0.08 s** with the history already cached. Measured on one H200 with vLLM, one request at a time; medians of six runs after warmup.
 
-![Time to first token at 32k history tokens: 6.57 seconds for a full reread, 0.64 seconds with 2k tokens missing from the cache, and 0.08 seconds with the history cached](plots/slide_findings/01_cache_reuse_delay.png)
+![Time to first token at 32k history tokens: 6.57 seconds for a full reread, 0.64 seconds with 2k tokens missing from the cache, and 0.08 seconds with the history cached](archive/preliminary/plots/slide_findings/01_cache_reuse_delay.png)
 
 ### Switching overhead depends on the workload
 
 Under the simple escalation rule, switching caused **27.8%** of estimated prompt-processing time on BFCL and **2.1%** on UltraChat. These are **simulation results**, using the latency fit from Experiment 1. The percentages cover prompt processing, not total response time.
 
-![Simulated share of prompt-processing time caused by switching: 27.8 percent on BFCL and 2.1 percent on UltraChat](plots/slide_findings/02_switching_overhead.png)
+![Simulated share of prompt-processing time caused by switching: 27.8 percent on BFCL and 2.1 percent on UltraChat](archive/preliminary/plots/slide_findings/02_switching_overhead.png)
 
 ### Translation saves more time as history grows
 
 For 3B → 8B, translating an 8k-token history took **37 ms**, versus **254 ms** to reread it (**6.8×** faster). At 512 tokens the advantage was only **1.4×**. These measurements cover history processing in Hugging Face Transformers and assume the source cache already exists; they are not full-router speedups.
 
-![History-processing time for translation and a full reread from 512 to 8k tokens, showing speedups growing from 1.4 times to 6.8 times](plots/slide_findings/03_translation_time.png)
+![History-processing time for translation and a full reread from 512 to 8k tokens, showing speedups growing from 1.4 times to 6.8 times](archive/preliminary/plots/slide_findings/03_translation_time.png)
 
 ### QA scores stayed close on CoQA, fell more on QuAC
 
 In the preliminary A40 snapshot, translated-cache F1 was **0.685 vs 0.702** for a full reread on CoQA and **0.308 vs 0.355** on QuAC. The plot shows F1 on a 0–100 scale. Each benchmark pools 40 train and test conversations, so this is **a progress snapshot, not a held-out test result**. The plot uses the documented summary in the comparison section below; the underlying A40 snapshot is absent from this checkout and no confidence intervals are available. The target retains the shared instruction prefix.
 
-![Preliminary A40 answer F1: full reread versus translated cache, 70.2 versus 68.5 on CoQA and 35.5 versus 30.8 on QuAC](plots/slide_findings/04_qa_scores_snapshot.png)
+![Preliminary A40 answer F1: full reread versus translated cache, 70.2 versus 68.5 on CoQA and 35.5 versus 30.8 on QuAC](archive/preliminary/plots/slide_findings/04_qa_scores_snapshot.png)
 
 ### A 64-token check reduced prediction mismatch
 
@@ -46,7 +62,7 @@ In the original 300-conversation UltraChat experiment, both strategies transfer 
 
 The original time-saving panel has been removed: its cost model omitted translation work on conversations rejected after the check, even though the check needs a translated prefix. A latency benefit requires complete cost accounting or an end-to-end measurement.
 
-![At the same 75 percent transfer rate, mean KL is 0.0315 for random selection and 0.0248 for a 64-token check; lower is better and answer-quality gains are untested](plots/slide_findings/05_selective_transfer.png)
+![At the same 75 percent transfer rate, mean KL is 0.0315 for random selection and 0.0248 for a 64-token check; lower is better and answer-quality gains are untested](archive/preliminary/plots/slide_findings/05_selective_transfer.png)
 
 ---
 
@@ -66,13 +82,13 @@ Histories are real ultrachat_200k test conversations, concatenated through the c
 | 8B cold | 0.028 | 0.051 | 0.104 | 0.222 | 0.503 | 1.237 |
 | 8B warm (cached) | 0.010 | 0.011 | 0.013 | 0.017 | 0.025 | 0.040 |
 
-Values are median TTFT in seconds; full table with p90 in `results/exp1_ttft_summary.csv`.
+Values are median TTFT in seconds; full table with p90 in `archive/preliminary/results/exp1_ttft_summary.csv`.
 
-![TTFT against history length for cold, switchback and warm, on the 70B and the 8B](plots/table_exp1_ttft.png)
+![TTFT against history length for cold, switchback and warm, on the 70B and the 8B](archive/preliminary/plots/table_exp1_ttft.png)
 
 - Prefill throughput is 6.7–7.0k tokens/s for the 70B, falling to 5.0k at 32k. The 8B does 40k tokens/s, falling to 26.6k at 32k.
 - A switchback costs roughly the missed segment, not the whole history. At 32k, missing 2k tokens costs 0.64 s on the 70B.
-- Fitted latency model (`results/exp1_prefill_model.json`), used by Exp 2: TTFT = a + b·n + d·n·(c + n/2), with n tokens prefilled on top of c cached. Median relative error is 2.6% for the 70B and 14% for the 8B, where fixed overhead dominates the short points.
+- Fitted latency model (`archive/preliminary/results/exp1_prefill_model.json`), used by Exp 2: TTFT = a + b·n + d·n·(c + n/2), with n tokens prefilled on top of c cached. Median relative error is 2.6% for the 70B and 14% for the 8B, where fixed overhead dominates the short points.
 
 **Caveats**
 - The 70B is an FP8 checkpoint from RedHat, not Meta's bf16 weights.
@@ -98,9 +114,9 @@ MTRouter was not attempted.
 | ultrachat | heuristic | 0.019 | 19.9% | 2.1% |
 | ultrachat | random p=0.1 / 0.2 / 0.3 / 0.5 | 0.07 / 0.14 / 0.21 / 0.35 | 34.8 / 50.1 / 58.5 / 67.7% | 22.5 / 31.8 / 36.9 / 42.7% |
 
-The always-small and always-large baselines have 0% by construction. Full table: `results/exp2_summary.csv`.
+The always-small and always-large baselines have 0% by construction. Full table: `archive/preliminary/results/exp2_summary.csv`.
 
-![Share of prefill tokens and of prefill latency caused by switches, by policy, BFCL and ultrachat](plots/table_exp2_switch_share.png)
+![Share of prefill tokens and of prefill latency caused by switches, by policy, BFCL and ultrachat](archive/preliminary/plots/table_exp2_switch_share.png)
 
 - **BFCL:** switches cost more latency than their token share, because nearly all switch-induced tokens are full 70B re-prefills on escalation, including the large tool-schema system prompt.
 - **ultrachat:** the reverse. More of the recompute happens on the cheap 8B when switching back.
@@ -131,9 +147,9 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | 4 | +0.002 ± 0.016 | 0.057 ± 0.007 | 0.847 / 0.698 |
 | **8 (used)** | +0.008 ± 0.014 | **0.049 ± 0.007** | 0.854 / 0.713 |
 
-![ΔNLL, KL and held-out R² for k = 1, 4, 8](plots/table_exp3a_ksweep.png)
+![ΔNLL, KL and held-out R² for k = 1, 4, 8](archive/preliminary/plots/table_exp3a_ksweep.png)
 
-ΔNLL on the reference text could not separate the k values, because its noise (±0.03) exceeds the differences between them. KL to the cold-prefill distribution does separate them, so k was **selected by KL** (decision recorded; diagnostic in `preliminary_experiments/exp3_kv_translate/diag_ksweep.py`, `results/exp3_ksweep_diag.json`). k = 1 is clearly worse, as expected.
+ΔNLL on the reference text could not separate the k values, because its noise (±0.03) exceeds the differences between them. KL to the cold-prefill distribution does separate them, so k was **selected by KL** (decision recorded; diagnostic in `archive/preliminary/experiments/exp3_kv_translate/diag_ksweep.py`, `archive/preliminary/results/exp3_ksweep_diag.json`). k = 1 is clearly worse, as expected.
 
 **Quality on 300 held-out test conversations** (ultrachat test_sft, history 256–6k tokens, median 858):
 
@@ -147,14 +163,14 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | other conversation's translated cache (control) | 299 | 1.763 | 0.864 | 74.4% |
 | no history (lower bound) | 300 | 1.456 | 0.395 | 82.8% |
 
-![KL to cold and top-1 agreement with cold, by cache condition](plots/table_exp3a_quality.png)
+![KL to cold and top-1 agreement with cold, by cache condition](archive/preliminary/plots/table_exp3a_quality.png)
 
-\* Only conversations with ≥ 1,056 history tokens, so this NLL is not comparable across rows. On the 113 conversations that have every condition, the order is the same; see `results/exp3_quality_summary.csv`.
+\* Only conversations with ≥ 1,056 history tokens, so this NLL is not comparable across rows. On the 113 conversations that have every condition, the order is the same; see `archive/preliminary/results/exp3_quality_summary.csv`.
 
 - Full translation recovers 95% of the no-history → cold NLL gap and 88% of it in KL.
 - The shuffled-cache control is far worse than having no history, so the gain comes from this conversation's content, not from having any cache at all.
 - Hybrid recompute closes the remaining gap smoothly: 1,024 recomputed tokens reach a KL of 0.008.
-- Greedy samples: `results/exp3_samples.md`. In the first sample, full translation produces exactly the cold-prefill continuation, while no-history says it has no context.
+- Greedy samples: `archive/preliminary/results/exp3_samples.md`. In the first sample, full translation produces exactly the cold-prefill continuation, while no-history says it has no context.
 
 **Timing** (HF transformers, bf16, batch 1). Translation is RoPE strip, all 32 layer maps and RoPE re-apply into a DynamicCache, given the 3B's existing cache:
 
@@ -164,7 +180,7 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | 8B prefill | 18.4 ms | 31.0 ms | 59.4 ms | 120.8 ms | 254.4 ms |
 | speedup | 1.4× | 2.3× | 4.2× | 5.9× | 6.8× |
 
-![Translate time and 8B prefill time against history length](plots/table_exp3a_timing.png)
+![Translate time and 8B prefill time against history length](archive/preliminary/plots/table_exp3a_timing.png)
 
 **Caveats**
 - **Small pair:** this is a proxy pair (3B → 8B), not the 8B → 70B escalation timed in Exp 1.
@@ -178,13 +194,13 @@ The always-small and always-large baselines have 0% by construction. Full table:
 
 **Quality loss per conversation.**
 - **Primary (decided after the k sweep):** KL(cold ‖ full translation), averaged over target tokens.
-- **Secondary:** ΔNLL, i.e. NLL(translated) − NLL(cold) on the reference turn, as originally specified. It is reported in full in `results/exp3b_predictors_nll.csv` and `plots/exp3b_*_nll.png`.
+- **Secondary:** ΔNLL, i.e. NLL(translated) − NLL(cold) on the reference turn, as originally specified. It is reported in full in `archive/preliminary/results/exp3b_predictors_nll.csv` and `archive/preliminary/plots/exp3b_*_nll.png`.
 - **"Bad transfer":** the top quartile of loss.
 - **Signal rules:** every signal uses only the history. Each signal's "higher = worse" direction was fixed in advance, so an AUROC below 0.5 means the signal points the wrong way. CIs come from 2,000 bootstrap resamples. The logistic regression is 5-fold cross-validated, split by conversation.
 
 **How much does it vary?** (KL, n = 300) Mean 0.045, median 0.032, p10 0.015, p90 0.091, max 0.69 nats/token. 18% of conversations exceed 2× the median, and the worst 10% account for 31% of the total loss.
 
-![Histogram of per-conversation transfer loss](plots/exp3b_loss_hist.png)
+![Histogram of per-conversation transfer loss](archive/preliminary/plots/exp3b_loss_hist.png)
 
 | signal (cost at switch time) | Spearman ρ [95% CI] | AUROC [95% CI] |
 |---|---|---|
@@ -199,11 +215,11 @@ The always-small and always-large baselines have 0% by construction. Full table:
 | random | 0.10 [−0.02, 0.21] | 0.55 [0.47, 0.62] |
 | history length / number of turns | −0.19 / −0.11 | 0.40 / 0.44 (longer histories transfer *better*) |
 
-![AUROC and Spearman correlation with 95% intervals for each signal](plots/table_exp3b_predictors.png)
+![AUROC and Spearman correlation with 95% intervals for each signal](archive/preliminary/plots/table_exp3b_predictors.png)
 
 The tail probe is not a proxy for history length: its partial Spearman correlation with loss, controlling for history length, is 0.57.
 
-**Gating** (`plots/exp3b_gating_curve.png`). Conversations are sorted by predicted risk; the safest fraction is transferred and the rest fall back to cold prefill. Time saved per conversation = 8B prefill time − translation time, both fitted from the timing table. Probe signals pay their N-token recompute on *every* conversation.
+**Gating** (`archive/preliminary/plots/exp3b_gating_curve.png`). Conversations are sorted by predicted risk; the safest fraction is transferred and the rest fall back to cold prefill. Time saved per conversation = 8B prefill time − translation time, both fitted from the timing table. Probe signals pay their N-token recompute on *every* conversation.
 
 **Timing correction (2026-11-23).** The original saving estimates below and in the gating-curve plot omit the cost of translating the prefix on conversations that the probe later rejects. That translated prefix is needed to run the probe, so the saving estimates are optimistic. The table is retained as a record of the original analysis; use its KL-loss results, not its saving estimates, as evidence. The revised slide figure above reports KL only.
 
@@ -213,7 +229,7 @@ The tail probe is not a proxy for history length: its partial Spearman correlati
 | 75% | 78% / 46% | 73% / 69% | 68% / 55% | 68% / 53% |
 | 90% | 93% / 69% | 89% / 87% | 82% / 76% | 81% / 76% |
 
-![Gating curves: quality loss against fraction transferred and against prefill-time saving kept](plots/exp3b_gating_curve.png)
+![Gating curves: quality loss against fraction transferred and against prefill-time saving kept](archive/preliminary/plots/exp3b_gating_curve.png)
 
 The table's rows are points on the right-hand panel's curves.
 
@@ -260,7 +276,7 @@ Each panel prints its own median, mean, min, max and std; the same numbers, with
 
 Not one of the three experiments: the first records from the main pipeline (`kvroute/labels/run.py`, commit `36dc883`, clean tree) set beside the numbers Heo et al. report (arXiv 2608.03893, Tables 1 and 5 and §4.6). **Preliminary**: a snapshot taken mid-run, 20 conversations per benchmark and split.
 
-![Retention, translate-vs-re-prefill speedup and per-turn CoQA loss, ours beside Heo et al.](plots/heo_compare.png)
+![Retention, translate-vs-re-prefill speedup and per-turn CoQA loss, ours beside Heo et al.](archive/preliminary/plots/heo_compare.png)
 
 **What was measured (ours).** Llama-3.2-3B ↔ Llama-3.1-8B on a dedicated A40, bf16, ridge k = 8 calibrated on UltraChat. Timings are the median of 5 runs after 2 warmup. 3B → 8B pools train and test (40 conversations per benchmark); 8B → 3B is train only (20).
 
@@ -285,9 +301,9 @@ Not one of the three experiments: the first records from the main pipeline (`kvr
 
 Not one of the three experiments: Part B of the main pipeline (`kvroute/predict/train.py`, commit `36dc883`, clean tree), trained at the first checkpoint of the A40 labelling run. For each direction and lossy handoff it predicts, from inputs available before the handoff, whether the turn will be safe (`score_drop ≤ 0` and KL to cold ≤ 0.05). **Preliminary**: a final version trains on twice the conversations at the end of the run.
 
-![What the predictor would say on each test turn, and whether it was right, per handoff and direction](plots/predictor_decisions.png)
+![What the predictor would say on each test turn, and whether it was right, per handoff and direction](archive/router/plots/predictor_decisions.png)
 
-**How to read it.** The predictor does not choose a handoff; it outputs a probability that one given handoff is safe on this turn, and the router decides. Here a turn counts as "says transfer" when that probability is at least 0.5, which is an illustration, not the router's rule. Each bar is the 444 test turns of one handoff, split by what the predictor said and what happened. Counts are in `results/predictor_decisions.csv`.
+**How to read it.** The predictor does not choose a handoff; it outputs a probability that one given handoff is safe on this turn, and the router decides. Here a turn counts as "says transfer" when that probability is at least 0.5, which is an illustration, not the router's rule. Each bar is the 444 test turns of one handoff, split by what the predictor said and what happened. Counts are in `archive/router/results/predictor_decisions.csv`.
 
 | handoff | 3B → 8B: says transfer | right when it does | safe overall | 8B → 3B: says transfer | right when it does | safe overall |
 |---|---|---|---|---|---|---|
@@ -301,7 +317,7 @@ Not one of the three experiments: Part B of the main pipeline (`kvroute/predict/
 
 **How it is trained and chosen.** Each model is a classifier (logistic regression or gradient-boosted trees) fitted to the safe / unsafe label by minimising log loss, not accuracy. Hyperparameters and the headline feature set are chosen by AUROC, which measures ranking: how often a safe turn is scored above an unsafe one. The second figure shows that number.
 
-![Test AUROC and share of the random-to-oracle gap closed, per handoff and direction](plots/predictor_ckpt20.png)
+![Test AUROC and share of the random-to-oracle gap closed, per handoff and direction](archive/router/plots/predictor_ckpt20.png)
 
 **What was measured.** Llama-3.2-3B ↔ Llama-3.1-8B, CoQA and QuAC. Trained on 20 train conversations per benchmark, hyperparameters chosen by conversation-grouped cross-validation on train, scored on 20 test conversations per benchmark (444 turns per handoff). The headline model is the feature set that selection picked, without looking at test.
 
@@ -320,13 +336,13 @@ Not one of the three experiments: Part B of the main pipeline (`kvroute/predict/
 - **No intervals.** 40 test conversations; differences of a few hundredths of AUROC between rows are not established.
 - **The label is mostly a KL threshold.** F1 rarely moves on these benchmarks, so the predictor is in effect asked whether KL crosses 0.05; another threshold could change these numbers.
 - **Small training set**, and dev was not labelled yet, so selection used cross-validation on train.
-- All eight feature-set and model rows per handoff are in `results/predictor_ckpt20_summary.csv`.
+- All eight feature-set and model rows per handoff are in `archive/router/results/predictor_ckpt20_summary.csv`.
 
 ## Router simulation at the 20-conversation checkpoint (preliminary, 2026-11-23)
 
 Not one of the three experiments: Part C of the main pipeline (`kvroute/route/simulate.py`, commit `51b6088`, clean tree, run on a laptop), replaying the checkpoint's label records. The predictor above only scores handoffs; the **router** is what chooses, each turn, which model answers and how the history reaches it. **Preliminary**, and so far a null result for routing on this pair.
 
-![Share of test turns on which each policy stays, resumes, re-reads cold or uses a translating handoff](plots/router_choices_ckpt20.png)
+![Share of test turns on which each policy stays, resumes, re-reads cold or uses a translating handoff](archive/router/plots/router_choices_ckpt20.png)
 
 **What was simulated.** 40 test conversations (444 turns), Llama-3.2-3B ↔ Llama-3.1-8B, CoQA and QuAC. Quality, handoff-loss and latency estimates are fitted on the train conversations only. The plot is at μ = 0.01 (the per-model cost weight); λ is the price of latency. `oracle` sees the true outcomes and is an upper bound, not a policy.
 
@@ -345,16 +361,16 @@ Not one of the three experiments: Part C of the main pipeline (`kvroute/route/si
 - **The per-turn predictor changes nothing.** `ours` and the version that uses a flat average risk (`ours_base_rate`) are within 0.005 F1 and 0.1 ms of each other at every setting checked.
 - **There is headroom the estimates do not find.** The oracle reaches 0.715 by choosing the right model each turn, about 0.10 above every real policy.
 
-![Quality versus response latency across the checkpoint's latency settings, with separate CoQA and QuAC panels, single-model baselines and an oracle upper bound](plots/paper_router_ckpt20.png)
+![Quality versus response latency across the checkpoint's latency settings, with separate CoQA and QuAC panels, single-model baselines and an oracle upper bound](archive/router/plots/paper_router_ckpt20.png)
 
-This paper-style view shows all latency settings at μ = 0.01, with a logarithmic time axis and separate panels for the 20 CoQA and 20 QuAC test conversations. Curves connect settings of the same policy, not successive conversation turns. [Full comparison with all policies and pooled results](plots/f4_frontier_ckpt20.png).
+This paper-style view shows all latency settings at μ = 0.01, with a logarithmic time axis and separate panels for the 20 CoQA and 20 QuAC test conversations. Curves connect settings of the same policy, not successive conversation turns. [Full comparison with all policies and pooled results](archive/router/plots/f4_frontier_ckpt20.png).
 
 **Caveats**
 - **Question-text features were off** in this run: the benchmark data is not on the laptop, so the quality estimate used the remaining features only. The same simulation on the pod would have them.
 - **Path independence is assumed**: a turn's outcome is taken to depend only on who answers and how its context arrives, not on how earlier turns were routed. The live router exists to test that.
 - **Switch direction is not broken out** in the simulator's output; "turns on the 8B" is the nearest summary.
 - **No intervals**, 40 test conversations, and μ = 0.01 uses parameter counts (3 : 8) as the cost ratio, which the team has not settled.
-- Every policy, λ and μ is in `results/route_sim_ckpt20.csv`.
+- Every policy, λ and μ is in `archive/router/results/route_sim_ckpt20.csv`.
 
 ## ConvFinQA: is there a 3B → 8B gap to route on? (2026-11-29)
 
@@ -388,7 +404,7 @@ The first scorer inflates a gap: on the number-only test it read **+8.6** [3.4, 
 | the 3B without the history | 20.4 (history adds 20.4) | 31.6 (history adds 17.1) |
 | replies with no answer in them | 3.3% | 2.0% |
 
-Scores are accuracy out of 100. Intervals are a 95% bootstrap over conversations. Both full reports, including per-turn-index rows, are in `results/convfinqa_gap_{direct,reasoning}.{csv,json}`.
+Scores are accuracy out of 100. Intervals are a 95% bootstrap over conversations. Both full reports, including per-turn-index rows, are in `archive/router/results/convfinqa_gap_{direct,reasoning}.{csv,json}`.
 
 - **On the model's own history, the gap is small, and a router could not find it turn by turn.** With worked answers the 8B leads by the same amount on lookups and on arithmetic, so the kind of question gives no signal. The two models disagree on about a fifth of turns, but in both directions (11.8% vs 7.2%), which looks more like chance than a capability a router could predict.
 - **Showing the working helped the 3B more than the 8B.** On arithmetic turns, the 3B rose from 26 to 40 and the 8B from 33 to 44.
@@ -526,7 +542,7 @@ Ben's rebuild study (above) asked how much of a translated cache to recompute, a
   - CoQA / QuAC: the share of the answer's words found in the span.
   - ConvFinQA: whether the answer's number is among the span's numbers.
 - **The spans are reproduced exactly** from the tokenizer, and match the pod's token counts on all 703 turns.
-- Report: `results/pointer_2026-12-01.{json,txt}`.
+- Report: `archive/preliminary/results/pointer_2026-12-01.{json,txt}`.
 
 Paired by turn; positive means the condition's answer draws more on that span [95% CI]:
 
@@ -551,14 +567,14 @@ Paired by turn; positive means the condition's answer draws more on that span [9
 - **QuAC's evidence is its answer.**
 - **TTFT is an upper bound for the evidence conditions:** 0.8–1.5× `cold`, because each scattered span is its own forward pass, as for `recompute_special`. Compare by the share rebuilt.
 - **Dev split only, 30–60 conversations per benchmark.** Nothing was tuned on these turns.
-- **The records are not in the repo.** They are on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`, with the logs). The reports are `results/evidence_2026-12-01.{csv,json}` and `results/pointer_2026-12-01.{json,txt}`.
+- **The records are not in the repo.** They are on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`, with the logs). The reports are `archive/preliminary/results/evidence_2026-12-01.{csv,json}` and `archive/preliminary/results/pointer_2026-12-01.{json,txt}`.
 
 ## Finding the evidence without annotations: BM25, offline (2026-12-01)
 
 The evidence study's annotated spans are an upper bound, because annotations do not exist at serving time. `kvroute/predict/evidence.py` is the zero-training way to find them:
 - **Units:** the document's sentences and table rows.
 - **Ranking:** BM25 against this question, the previous one, and the previous assistant message as the history holds it. Never this turn's answer.
-- **Offline scoring** is against the annotation on the whole dev split. Here the previous answer is the gold one, an optimistic proxy for the model's own. Reports: `results/evidence_retrieval_dev_x{1,4}.{json,txt}`.
+- **Offline scoring** is against the annotation on the whole dev split. Here the previous answer is the gold one, an optimistic proxy for the model's own. Reports: `archive/preliminary/results/evidence_retrieval_dev_x{1,4}.{json,txt}`.
 
 | at 1× / 4× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
 |---|---|---|---|
@@ -620,7 +636,7 @@ KL to `cold`: `hybrid_64` 0.133 / 0.150 / 0.100; `recompute_retrieved` 0.446 / 0
 - **Choosing by KL, there is nothing to learn.** Recency wins 66–79% of turns and the score headroom is not significant.
 - **Choosing by the gold answer's likelihood, there are 3–4 points** on CoQA and QuAC. That oracle reads the gold answer, so it is an upper bound: a router would have to predict, before answering, which strategy makes the right answer more likely, and KL is too weak a signal to get there.
 
-**Caveats.** Dev split only, 30–60 conversations per benchmark; BM25 is untuned (query and budget fixed from the offline study). Reports: `results/retrieved_2026-12-01.{csv,json}` and `results/headroom_retrieved_{kl,dnll}.txt`. The records are on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`, with the logs).
+**Caveats.** Dev split only, 30–60 conversations per benchmark; BM25 is untuned (query and budget fixed from the offline study). Reports: `archive/preliminary/results/retrieved_2026-12-01.{csv,json}` and `archive/preliminary/results/headroom_retrieved_{kl,dnll}.txt`. The records are on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`, with the logs).
 
 **Next.** A learned evidence predictor (a cross-encoder or the target model's own attention to the question, rather than word overlap), and the RaReCache selector (`STUDY=rare`), which is query-blind, at the same budget.
 
@@ -629,7 +645,7 @@ KL to `cold`: `hybrid_64` 0.133 / 0.150 / 0.100; `recompute_retrieved` 0.446 / 0
 BM25 ranks the document by word overlap. `kvroute/predict/evidence_model.py` ranks the same units (sentences, table rows) with a gradient-boosted classifier trained on the **train** split's annotations (CoQA rationales, QuAC answer spans, ConvFinQA `gold_inds`), one model per benchmark.
 - **Inputs, all known before the answer:** BM25 against this question, the previous one, every question so far and the previous assistant message; the unit's place relative to the unit holding the previous answer and the one matching the previous question (same, next, a few after, before); its position, length, digits and numbers shared with the questions; how many content words the question has; the turn index.
 - **No annotation of the scored conversation is read** (`tests/test_evidence_model.py` checks the features do not move when the annotation or the gold answers change).
-- Scored on all of dev, against BM25 with the same query; gain = learned − BM25 [95% CI, resampling conversations]. Reports: `results/evidence_model_dev{,_noanswer}.{json,txt}`.
+- Scored on all of dev, against BM25 with the same query; gain = learned − BM25 [95% CI, resampling conversations]. Reports: `archive/preliminary/results/evidence_model_dev{,_noanswer}.{json,txt}`.
 
 | previous gold answer in the input | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
 |---|---|---|---|
@@ -676,19 +692,19 @@ Cold accuracy: 57.7 / 66.7 / 40.1. Paired by turn, score gain of b over a [95% C
 - **The ranker ties RaReCache.** Better offline at finding the evidence than BM25 (previous section) does not turn into accuracy here; on QuAC it is significantly worse than BM25.
 - **The annotated evidence, at a tenth of the budget, still beats every selector at 18%** on CoQA and QuAC (by 3–9 points against the ranker and RaReCache). So the exact spans are worth more than a large budget around them, and the ranker, which covers 0.55 / 0.33 of that evidence offline, does not recover it. Why a superset of most of the evidence does worse than the evidence alone is not yet explained; the pointer analysis (exact text pulls the answer to itself) suggests rebuilding many non-evidence spans exactly also pulls the answer toward them. A hypothesis, not tested.
 - **Adding the dialogue makes the choice moot.** Every `_dialogue` union is within ~2.6 points of cold with KL 0.04–0.09, at 23–45% rebuilt.
-- **Per-turn headroom** (`results/headroom_rare20_{kl,dnll}.txt`, candidates tail, rare, predicted, retrieved): choosing by KL, the best fixed strategy is recency on all three benchmarks, and the oracle's score headroom is +1.8 [−1.4, 5.3] / **+2.5** [0.2, 4.8] / −1.3 [−4.5, 1.8]. Choosing by gold ΔNLL (an upper bound, it reads the answer): +4.3 / **+5.2** [3.2, 7.3] / +2.7. So a per-turn choice between selectors is worth at most a few points, mainly on CoQA.
+- **Per-turn headroom** (`archive/preliminary/results/headroom_rare20_{kl,dnll}.txt`, candidates tail, rare, predicted, retrieved): choosing by KL, the best fixed strategy is recency on all three benchmarks, and the oracle's score headroom is +1.8 [−1.4, 5.3] / **+2.5** [0.2, 4.8] / −1.3 [−4.5, 1.8]. Choosing by gold ΔNLL (an upper bound, it reads the answer): +4.3 / **+5.2** [3.2, 7.3] / +2.7. So a per-turn choice between selectors is worth at most a few points, mainly on CoQA.
 - **TTFT from this run is not a result.** It rebuilt span by span (one forward pass per span), so scattered selections read 1.2–1.8× cold (ranker, BM25) and 14–20× cold (RaReCache, which picks single tokens). The single-pass timing is in the next section.
 - **Our RaReCache reimplementation differs from the paper in one check:** the overlap of its top 30% between layers 8 and 24 is 0.46 against the paper's 0.87 (`rb_rare_check.log`, ConvFinQA). It puts none of its budget on chat special tokens (2.1% of the history). Treat `recompute_rare` as "RaReCache as we read the paper", not their numbers.
 - **RaReCache's selection time was overstated until 2026-12-03, and so is every RaReCache TTFT that includes it** (the `test20` run's 1.14–1.21× cold, selection 48–77 ms). Our scorer re-ran the map to get its content-space predictions, and the timer charged that second pass to selection: about one more translation. The paper scores the predictions the map already produced, at the cost of one d×r projection per layer and side (Sec. 3.2; it reports 17 ms optimised, 70 ms unoptimised, at 2,048 tokens). `translate.rare.scores` now charges only the scoring (`tests/test_rare.py`). The `sweep*` studies measure it; until then quote no RaReCache TTFT with selection. Without selection every 20% selector costs the same in one pass (next section).
 - **Against the paper's own numbers** (Sarkar et al., Table 1 and Table 5): at 20–30% they close 79–98% of the translated → target gap on GSM8K and 44% on MMLU-Redux; on the same Llama 3B → 8B pair, GSM8K 81.7 → 85.7 against the 8B's 85.8 at 20%. Ours at 20% closes 80 / 75 / 41% on dev (ConvFinQA / CoQA / QuAC), inside that range, and 50 / ~70 / 17% on test. Their tasks are single-turn (GSM8K, MMLU-Redux, ARC, LongBench-E) and their map and basis are calibrated per task; ours are one UltraChat calibration for every benchmark, our best guess for the 0.46 overlap. They report no recency baseline.
 
-**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. Evidence turns: 163 / 378 / 162 (turns without annotations are dropped). Reports: `results/rare20_2026-12-01.{csv,json}`, `results/headroom_rare20_{kl,dnll}.txt`, `results/evidence_model_dev_pod.txt` (the ranker's offline check, refit on the pod with sklearn 1.9.1; it matches the laptop's to two decimals). The records and logs are on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
+**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. Evidence turns: 163 / 378 / 162 (turns without annotations are dropped). Reports: `archive/preliminary/results/rare20_2026-12-01.{csv,json}`, `archive/preliminary/results/headroom_rare20_{kl,dnll}.txt`, `archive/preliminary/results/evidence_model_dev_pod.txt` (the ranker's offline check, refit on the pod with sklearn 1.9.1; it matches the laptop's to two decimals). The records and logs are on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
 
 ## Time to first token at 20%, rebuilt in one pass (2026-12-02)
 
 `labels_rare20_onepass_*` rebuild every selection in **one** forward pass of the target (`rebuild.single_pass: true`; `LabelRunner.rebuild_one_pass`): the selected history positions and the prompt go through together, under an additive mask that lets each attend to the translated positions before it and to the rebuilt ones at or before it, then the new KV is scattered back into place. It is the same cache as rebuilding span by span (`tests/test_labels.py`). A40, dev, 3B → 8B, the first 20 ConvFinQA and 10 each of CoQA and QuAC conversations of the rare20 run, timings the median of 5 after 2 warmup.
 
-**Quality matches the span-by-span run.** On all 1,831 matching records, 95–98% of outputs are identical, the median |ΔKL| is 0.001–0.003 (the bf16 noise floor) and the mean score difference is under 0.01. So the rare20 accuracy above stands, and these timings belong to it. (This subset's own accuracy table, in `results/rare20_onepass_2026-12-02.*`, is noisier than rare20's; quote rare20's.)
+**Quality matches the span-by-span run.** On all 1,831 matching records, 95–98% of outputs are identical, the median |ΔKL| is 0.001–0.003 (the bf16 noise floor) and the mean score difference is under 0.01. So the rare20 accuracy above stands, and these timings belong to it. (This subset's own accuracy table, in `archive/preliminary/results/rare20_onepass_2026-12-02.*`, is noisier than rare20's; quote rare20's.)
 
 TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, median history 908 tokens):
 
@@ -704,7 +720,7 @@ TTFT / cold, median per-turn ratio, and the median parts in ms (ConvFinQA, media
 - **Translation is now the larger part:** 48–68 ms, more than the 40–61 ms of prefill it saves over. The 18% rebuild adds only ~20 ms over `translated`. A faster translator (fewer bytes moved, fused per layer) is where the remaining time is.
 - **The saving grows with history length,** and these histories are short (600–930 tokens): cold here is 120–185 ms.
 
-Report: `results/rare20_onepass_2026-12-02.{csv,json}`. The records are on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`).
+Report: `archive/preliminary/results/rare20_onepass_2026-12-02.{csv,json}`. The records are on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`).
 
 ## Rankers that read the words: predictors #2 and #3, offline (2026-12-02)
 
@@ -713,7 +729,7 @@ The trees above rank a document's units from BM25 scores and positions; they nev
 - **#3: that cross-encoder fine-tuned on the train annotations,** one per benchmark, reading the previous question, the previous answer and this question against the unit. 2 epochs, every evidence unit plus 8 random other units of the same turn. It is ranked on its own, and also given to the trees as a feature.
 - **The train split is cut in two** by a hash of the conversation id. Part A (up to 1,500 conversations; 1,040 on ConvFinQA) fine-tunes the cross-encoder, and part B (1,000 conversations) fits every set of trees. So the trees only see the cross-encoder's scores on conversations it did not train on. The paired baseline is therefore #1's features fit on part B; #1 fit on all of train is shown beside it.
 - **Inputs are known before the answer,** with the previous turn's gold answer standing in for the model's own, as in the section above (`tests/test_evidence_neural.py` checks the queries do not move when the annotation or the gold answers change).
-- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the part-B trees [95% CI, resampling conversations]. Run on a laptop (Apple M3 Pro, MPS), commit `90a9b2a`, clean tree. Report: `results/evidence_neural_dev.{json,txt}`.
+- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the part-B trees [95% CI, resampling conversations]. Run on a laptop (Apple M3 Pro, MPS), commit `90a9b2a`, clean tree. Report: `archive/preliminary/results/evidence_neural_dev.{json,txt}`.
 
 | coverage at 1× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
 |---|---|---|---|
@@ -755,7 +771,7 @@ The trees above rank a document's units from BM25 scores and positions. At switc
 - **Both inside the trees:** the trees' features plus the zero-shot score, #4 and #5, with #4 and #5 given out-of-fold on train (5 folds grouped by conversation).
 - **Training data:** a seeded sample of 400 train conversations per benchmark fits every ranker here. The paired baseline is therefore #1's features fit on that sample; #1 fit on all of train is shown beside it and reproduces the section above.
 - **Inputs are known before the answer,** with the previous turn's gold answer standing in for the model's own, as above.
-- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the sample's trees [95% CI, resampling conversations]. Extraction on a dedicated A40 (Runpod), bf16, eager attention, transformers 5.22.2, commit `3739036`, clean tree: 5,626 conversations in 21 minutes, none skipped, every file from that commit and config. The chat template's date is pinned ("26 Jul 2024"), so renderings never depend on the day. Evaluation on a laptop (Apple M2 Pro, CPU). Report: `results/evidence_3b_dev.{json,txt}`.
+- Scored on all of dev. Coverage is the share of the evidence's characters found at a budget equal to the evidence's own size. Gain is against the sample's trees [95% CI, resampling conversations]. Extraction on a dedicated A40 (Runpod), bf16, eager attention, transformers 5.22.2, commit `3739036`, clean tree: 5,626 conversations in 21 minutes, none skipped, every file from that commit and config. The chat template's date is pinned ("26 Jul 2024"), so renderings never depend on the day. Evaluation on a laptop (Apple M2 Pro, CPU). Report: `archive/preliminary/results/evidence_3b_dev.{json,txt}`.
 
 | coverage at 1× the evidence's size | ConvFinQA (1,841 turns) | CoQA (20,043) | QuAC (11,656) |
 |---|---|---|---|
@@ -832,7 +848,7 @@ Median parts of TTFT, ms (ConvFinQA / CoQA / QuAC):
 - **The selector costs more time than it saves.** Recomputing the question's attention rows and scoring the units costs 41–44 ms per turn, the same at both budgets. On these short histories (cold 117–196 ms) that takes attention's TTFT to 0.88–0.98 of cold, and above cold on CoQA (1.12 / 1.15); recency is at 0.64–0.81. The trees' own compute is 5–6 ms. The whole first selection, boundaries and cache copies included (`features.selection_total_ms`, not in TTFT), is 86–138 ms for attention, so the 41–44 ms is what an implementation that reuses the 3B's state would pay, not more.
 - **Verdict for Phase 1:** at these budgets and history lengths the 3B's attention is not worth its time against recency. It would need longer histories (where cold grows and the selector's cost does not) or a cheaper reading of the question (fewer layers: the useful heads are in layers 12–15) to pay.
 
-**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. The ranker is trained on features from the **gold** history; here the history holds the 3B's own answers (src rollout), so its inputs are shifted from training. TTFT is from one dedicated A40, short histories (600–930 tokens median). `recompute_evidence` reads the annotations and is a ceiling, not a selector. Reports: `results/attn05_2026-12-02.{csv,json}`, `results/attn20_2026-12-02.{csv,json}` (written on a laptop from the records; the pod's own `attn05/attn20.{csv,json}` match). The records, the fitted ranker and the logs are on Katherine's laptop (`~/attn_results/`, also as `rebuild_results.tgz`); attn05's per-step logs were overwritten by attn20's on the pod (its records, report and run log are complete).
+**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. The ranker is trained on features from the **gold** history; here the history holds the 3B's own answers (src rollout), so its inputs are shifted from training. TTFT is from one dedicated A40, short histories (600–930 tokens median). `recompute_evidence` reads the annotations and is a ceiling, not a selector. Reports: `archive/preliminary/results/attn05_2026-12-02.{csv,json}`, `archive/preliminary/results/attn20_2026-12-02.{csv,json}` (written on a laptop from the records; the pod's own `attn05/attn20.{csv,json}` match). The records, the fitted ranker and the logs are on Katherine's laptop (`~/attn_results/`, also as `rebuild_results.tgz`); attn05's per-step logs were overwritten by attn20's on the pod (its records, report and run log are complete).
 
 ## Splitting the 20% budget, and choosing a selector per turn (2026-12-02)
 
@@ -868,7 +884,7 @@ Cold accuracy: 57.7 / 66.7 / 40.1. TTFT / cold (median per-turn ratio): 0.74 / 0
 **The one-pass rebuild, checked against the span-by-span runs** (a per-turn join on benchmark, conversation, turn and condition):
 - `cold`, `nohist` and `translated` give **byte-identical outputs and KL** to the 2026-11-30 run on every one of the 746 turns, on a different pod two days later.
 - `recompute_special` rebuilds the same number of tokens on every turn as the 2026-11-30 span-by-span run. 97–99% of outputs are identical; the median |ΔKL| is 0.001–0.004 (95th percentile 0.012–0.024, or 14–19% of that turn's own KL: bf16 rounding grows on the turns that are already far from cold); mean KL agrees to three decimals and mean accuracy to under a point (0.0 / −0.4 / +0.6). Its TTFT falls from 450 / 1,124 / 720 ms to **123 / 93 / 114 ms**: scattered special tokens cost one forward pass each span by span.
-- `tail` and `predicted` match the 20% section's span-by-span run to three decimals of mean KL on all three benchmarks, and to within a point of loss (QuAC recency 2.7 there, 3.7 here: two turns' worth of F1). The ranker refit on this pod scores exactly as Audrey's did (`results/evidence_model_dev_pod.txt`, same scikit-learn 1.9.1 and seed).
+- `tail` and `predicted` match the 20% section's span-by-span run to three decimals of mean KL on all three benchmarks, and to within a point of loss (QuAC recency 2.7 there, 3.7 here: two turns' worth of F1). The ranker refit on this pod scores exactly as Audrey's did (`archive/preliminary/results/evidence_model_dev_pod.txt`, same scikit-learn 1.9.1 and seed).
 
 **A per-turn router choosing among the five** (#9, `python -m kvroute.predict.selector_router`, CPU, from the records). For each candidate it regresses the outcome relative to `recency` (score drop, KL, or gold ΔNLL) on pre-answer inputs (the cheap features and the tail probe), picks the predicted best per turn, and is scored by 5-fold cross-validation grouped by conversation, against the best fixed selector chosen on the same training folds and against the oracle.
 
@@ -884,7 +900,7 @@ Cold accuracy: 57.7 / 66.7 / 40.1. TTFT / cold (median per-turn ratio): 0.74 / 0
 - **The oracle's headroom is mostly noise in the outcome.** Choosing by score afterwards gains 7–15 points, but with greedy decoding near-identical caches flip a binary or F1 answer either way, and nothing available before the answer predicts which way. Choosing by KL, the oracle's score gain is only −1 to +3 points.
 - **So the paper uses one fixed selector per budget,** and the choice between recency and `split25` / `split50` is a choice between accuracy and KL that dev cannot settle at this size. Test, or more conversations, decides.
 
-**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. P was not tuned: {0, 25, 50} were fixed before the run, and calling `split25` / `split50` best by KL picks among three on dev itself. The router was not run on the 20% section's records (RaReCache, BM25), which are on Audrey's laptop. Reports: `results/split20_2026-12-02.{csv,json}` (from the pod at 9e9ef3a, clean), `results/selector_router_split20_{drop,kl,dnll}_{ridge,gbt}.{txt,json}`. The records and logs are on Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
+**Caveats.** Dev only; 30–60 conversations per benchmark; one seed. P was not tuned: {0, 25, 50} were fixed before the run, and calling `split25` / `split50` best by KL picks among three on dev itself. The router was not run on the 20% section's records (RaReCache, BM25), which are on Audrey's laptop. Reports: `archive/preliminary/results/split20_2026-12-02.{csv,json}` (from the pod at 9e9ef3a, clean), `archive/preliminary/results/selector_router_split20_{drop,kl,dnll}_{ridge,gbt}.{txt,json}`. The records and logs are on Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
 
 ## Every selector on all of dev (2026-12-04)
 
@@ -939,30 +955,30 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 
 | Step | Command |
 |---|---|
-| Exp 1 | `bash preliminary_experiments/exp1_ttft/run_exp1.sh both`, then `python preliminary_experiments/exp1_ttft/analyze_exp1.py` |
-| Exp 2 | `python preliminary_experiments/exp2_traces/simulate.py` |
-| Exp 3 | `cd preliminary_experiments/exp3_kv_translate && python smoke_checks.py && bash run_full.sh && python analyze_exp3.py` |
-| Plots beside the tables (`plots/table_*.png`) | `python plots/results_tables.py` (laptop; reads `results/*.csv`; needs pandas, matplotlib) |
+| Exp 1 | `bash archive/preliminary/experiments/exp1_ttft/run_exp1.sh both`, then `python archive/preliminary/experiments/exp1_ttft/analyze_exp1.py` |
+| Exp 2 | `python archive/preliminary/experiments/exp2_traces/simulate.py` |
+| Exp 3 | `cd archive/preliminary/experiments/exp3_kv_translate && python smoke_checks.py && bash run_full.sh && python analyze_exp3.py` |
+| Plots beside the tables (`archive/preliminary/plots/table_*.png`) | `python archive/preliminary/plots/results_tables.py` (laptop; reads `archive/preliminary/results/*.csv`; needs pandas, matplotlib) |
 | Benchmark shape | `python plots/bench_turn_stats.py COQA_TRAIN.parquet QUAC_TRAIN.parquet` (laptop; needs pandas, pyarrow, matplotlib) |
-| Router choices plot | `python plots/router_choices.py results/route_sim_ckpt20.csv plots/router_choices_ckpt20.png` (laptop; needs pandas, matplotlib) |
-| Frontier plot (`plots/f4_frontier_ckpt20.png`) | `python -m kvroute.route.simulate --config route_sim`, then `python -m kvroute.figures.f4_frontier kvroute/data/route/route_sim.csv --mu 0.01` (laptop; needs the label records and the predictor's output under `kvroute/data/`; set `OMP_NUM_THREADS=1` or the simulator takes over an hour) |
-| Paper-style checkpoint curves | `python plots/paper_router_ckpt20.py` (laptop; reads `results/route_sim_ckpt20.csv`; needs matplotlib; writes PNG, SVG, PDF and source JSON) |
-| Predictor decisions plot | `python plots/predictor_decisions.py PREDICT_DIR RECORDS_DIR plots/predictor_decisions.png` (laptop, from the repo root; the predictor's output folder and the label records; needs pandas, matplotlib) |
-| Safety predictor plot | `python plots/predictor_ckpt20.py results/predictor_ckpt20_summary.csv plots/predictor_ckpt20.png` (laptop; needs pandas, matplotlib) |
-| Heo et al. comparison | `python plots/heo_compare.py RECORDS_DIR plots/heo_compare.png` (laptop, from the repo root; `RECORDS_DIR` holds `labels_primary_convqa.src.jsonl` and `labels_primary_down.src.jsonl`; needs matplotlib) |
-| Figures for slides | `python plots/slide_findings.py` (laptop; reads result CSVs and the A40 summary in this file; needs numpy and matplotlib; writes PNG, SVG, PDF, preview, source manifest and ZIP) |
+| Router choices plot | `python archive/router/plots/router_choices.py archive/router/results/route_sim_ckpt20.csv archive/router/plots/router_choices_ckpt20.png` (laptop; needs pandas, matplotlib) |
+| Frontier plot (`archive/router/plots/f4_frontier_ckpt20.png`) | `python -m kvroute.route.simulate --config route_sim`, then `python -m kvroute.figures.f4_frontier kvroute/data/route/route_sim.csv --mu 0.01` (laptop; needs the label records and the predictor's output under `kvroute/data/`; set `OMP_NUM_THREADS=1` or the simulator takes over an hour) |
+| Paper-style checkpoint curves | `python archive/router/plots/paper_router_ckpt20.py` (laptop; reads `archive/router/results/route_sim_ckpt20.csv`; needs matplotlib; writes PNG, SVG, PDF and source JSON) |
+| Predictor decisions plot | `python archive/router/plots/predictor_decisions.py PREDICT_DIR RECORDS_DIR archive/router/plots/predictor_decisions.png` (laptop, from the repo root; the predictor's output folder and the label records; needs pandas, matplotlib) |
+| Safety predictor plot | `python archive/router/plots/predictor_ckpt20.py archive/router/results/predictor_ckpt20_summary.csv archive/router/plots/predictor_ckpt20.png` (laptop; needs pandas, matplotlib) |
+| Heo et al. comparison | `python archive/preliminary/plots/heo_compare.py RECORDS_DIR archive/preliminary/plots/heo_compare.png` (laptop, from the repo root; `RECORDS_DIR` holds `labels_primary_convqa.src.jsonl` and `labels_primary_down.src.jsonl`; needs matplotlib) |
+| Figures for slides | `python archive/preliminary/plots/slide_findings.py` (laptop; reads result CSVs and the A40 summary in this file; needs numpy and matplotlib; writes PNG, SVG, PDF, preview, source manifest and ZIP) |
 | ConvFinQA own-history gap | Ran from branch `convfinqa-pilot` (`bash runpod_pilot.sh` there). On `main`: `python -m kvroute.labels.run --config labels_primary_down_convfinqa --rollout src --split train --limit 60 --conditions cold,nohist`, then `python -m kvroute.labels.gap 'kvroute/data/records/labels_primary_down_convfinqa.src*.jsonl' --out kvroute/data/gap/convfinqa_down` (the report runs on a laptop) |
 | ConvFinQA gold-history gap, rescored | `python -m kvroute.labels.gap_probe --config gap_probe_convfinqa --rescore` (laptop; needs the probe's `gap_dev_*.jsonl` and the staged ConvFinQA data; writes `rescored/` beside them) |
 | KV rebuild study | On a 48 GB pod: `bash runpod_rebuild.sh` (steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/rebuild_runpod_2026-11-30/recompute`: `python -m kvroute.labels.rebuild "$R/labels_recompute_*.src.jsonl" --out results/rebuild_2026-11-30 --compare translated:hybrid_64 --compare translated:hybrid_128 --compare translated:recompute_special --compare recompute_system:hybrid_16 --compare recompute_questions:recompute_answers --compare recompute_system:recompute_dialogue --compare translated:recompute_pretext`, and `python -m kvroute.figures.f5_rebuild "$R/labels_recompute_*.src.jsonl" --out plots/f5_rebuild` (needs matplotlib) |
-| Evidence study | On a 48 GB pod: `STUDY=evidence bash runpod_rebuild.sh` (branch `evidence-recompute`; steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/evidence_runpod_2026-12-01/recompute`: `python -m kvroute.labels.rebuild "$R/labels_evidence_*.src.jsonl" --out results/evidence_2026-12-01 --compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence --compare recompute_dialogue:recompute_evidence_dialogue --compare recompute_decoy_dialogue:recompute_evidence_dialogue` |
-| Pointer check (evidence study) | On a laptop, no GPU: `python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --tokenizer meta-llama/Llama-3.1-8B-Instruct --out results/pointer_2026-12-01`, with `R` as for the evidence study. The run of record used the cached `NousResearch/Meta-Llama-3.1-8B-Instruct` tokenizer, whose template the script patches; it verifies every turn's spans against the pod's token counts |
-| Evidence retrieval, offline | On a laptop: `python -m kvroute.predict.evidence --split dev --mult 1 --out results/evidence_retrieval_dev_x1` (and `--mult 4`) |
-| BM25 vs recency on the GPU | On a 48 GB pod: `STUDY=retrieved bash runpod_rebuild.sh` (branch `evidence-recompute`). Then, on a laptop, with `R=kvroute/data/retrieved_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.rebuild "$R/labels_retrieved_*.src.jsonl" --out results/retrieved_2026-12-01 --compare hybrid_64:recompute_retrieved --compare recompute_retrieved:recompute_evidence`, and `python -m kvroute.labels.headroom "$R/labels_retrieved_*.src.jsonl" --candidates hybrid_64,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
+| Evidence study | On a 48 GB pod: `STUDY=evidence bash runpod_rebuild.sh` (branch `evidence-recompute`; steps in CLAUDE.md). Then, on a laptop, with `R=kvroute/data/evidence_runpod_2026-12-01/recompute`: `python -m kvroute.labels.rebuild "$R/labels_evidence_*.src.jsonl" --out archive/preliminary/results/evidence_2026-12-01 --compare recompute_decoy:recompute_evidence --compare recompute_recent:recompute_evidence --compare recompute_dialogue:recompute_evidence_dialogue --compare recompute_decoy_dialogue:recompute_evidence_dialogue` |
+| Pointer check (evidence study) | On a laptop, no GPU: `python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --tokenizer meta-llama/Llama-3.1-8B-Instruct --out archive/preliminary/results/pointer_2026-12-01`, with `R` as for the evidence study. The run of record used the cached `NousResearch/Meta-Llama-3.1-8B-Instruct` tokenizer, whose template the script patches; it verifies every turn's spans against the pod's token counts |
+| Evidence retrieval, offline | On a laptop: `python -m kvroute.predict.evidence --split dev --mult 1 --out archive/preliminary/results/evidence_retrieval_dev_x1` (and `--mult 4`) |
+| BM25 vs recency on the GPU | On a 48 GB pod: `STUDY=retrieved bash runpod_rebuild.sh` (branch `evidence-recompute`). Then, on a laptop, with `R=kvroute/data/retrieved_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.rebuild "$R/labels_retrieved_*.src.jsonl" --out archive/preliminary/results/retrieved_2026-12-01 --compare hybrid_64:recompute_retrieved --compare recompute_retrieved:recompute_evidence`, and `python -m kvroute.labels.headroom "$R/labels_retrieved_*.src.jsonl" --candidates hybrid_64,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
 | Selectors at 20% (recency, BM25, ranker, RaReCache) | On a 48 GB pod: `STUDY=rare20 bash runpod_rebuild.sh` (branch `evidence-recompute`; fits the RaReCache basis and the ranker first). The report is in its log and `rare20.{csv,json}`. Headroom, on a laptop, with `R=kvroute/data/rare20_runpod_2026-12-01/results/recompute`: `python -m kvroute.labels.headroom $R/labels_rare20_convfinqa.src.jsonl $R/labels_rare20_convqa.src.jsonl --candidates recompute_tail,recompute_rare,recompute_predicted,recompute_retrieved --select-by kl` (and `--select-by dnll`) |
 | One-pass timing at 20% | On a 48 GB pod: `STUDY=rare20_onepass bash runpod_rebuild.sh` (~1 h on an A40 at its defaults: 20 ConvFinQA, 10 CoQA, 10 QuAC) |
 | Split budget at 20% (#8) | On a 48 GB pod: `STUDY=split20 bash runpod_rebuild.sh` (branch `split-router`; ~2.7 h on an A40; fits the ranker first). The report, with its paired comparisons, is in its log and `split20.{csv,json}` |
-| Per-turn selector router (#9) | On a laptop, with `R=kvroute/data/split20_runpod_2026-12-02/recompute`: `python -m kvroute.predict.selector_router $R/labels_split20_convfinqa.src.jsonl $R/labels_split20_convqa.src.jsonl --candidates recompute_tail,recompute_predicted,recompute_split0,recompute_split25,recompute_split50 --target drop --model ridge --out results/selector_router_split20_drop_ridge` (and `--target kl` / `dnll`, `--model gbt`); needs scikit-learn and the staged benchmark data |
-| Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev` (and `--no-answer --out results/evidence_model_dev_noanswer`); needs scikit-learn |
-| Evidence rankers #4 and #5, offline | On a GPU pod (a 48 GB A40 took 21 min), branch `evidence-3b-probe`: `python -m kvroute.predict.evidence_3b extract --split train && python -m kvroute.predict.evidence_3b extract --split dev` (writes `kvroute/data/evidence_3b/`; resumes). Then on a laptop, CPU only (~15 min): `python -m kvroute.predict.evidence_3b_eval --out results/evidence_3b_dev`; needs scikit-learn |
-| 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |
-| Evidence rankers #2 and #3, offline | On a laptop or a GPU, with torch and transformers, after `evidence_model fit` (for the all-of-train row): `python -m kvroute.predict.evidence_neural --out results/evidence_neural_dev`. About 1 h on an M3 Pro, mostly the three fine-tunes; model scores are cached under `kvroute/data/predict/neural/`, so a rerun takes 2 minutes |
+| Per-turn selector router (#9) | On a laptop, with `R=kvroute/data/split20_runpod_2026-12-02/recompute`: `python -m kvroute.predict.selector_router $R/labels_split20_convfinqa.src.jsonl $R/labels_split20_convqa.src.jsonl --candidates recompute_tail,recompute_predicted,recompute_split0,recompute_split25,recompute_split50 --target drop --model ridge --out archive/preliminary/results/selector_router_split20_drop_ridge` (and `--target kl` / `dnll`, `--model gbt`); needs scikit-learn and the staged benchmark data |
+| Evidence ranker, offline | On a laptop: `python -m kvroute.predict.evidence_model fit`, then `python -m kvroute.predict.evidence_model eval --split dev --out archive/preliminary/results/evidence_model_dev` (and `--no-answer --out archive/preliminary/results/evidence_model_dev_noanswer`); needs scikit-learn |
+| Evidence rankers #4 and #5, offline | On a GPU pod (a 48 GB A40 took 21 min), branch `evidence-3b-probe`: `python -m kvroute.predict.evidence_3b extract --split train && python -m kvroute.predict.evidence_3b extract --split dev` (writes `kvroute/data/evidence_3b/`; resumes). Then on a laptop, CPU only (~15 min): `python -m kvroute.predict.evidence_3b_eval --out archive/preliminary/results/evidence_3b_dev`; needs scikit-learn |
+| 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `archive/preliminary/RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out archive/preliminary/results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |
+| Evidence rankers #2 and #3, offline | On a laptop or a GPU, with torch and transformers, after `evidence_model fit` (for the all-of-train row): `python -m kvroute.predict.evidence_neural --out archive/preliminary/results/evidence_neural_dev`. About 1 h on an M3 Pro, mostly the three fine-tunes; model scores are cached under `kvroute/data/predict/neural/`, so a rerun takes 2 minutes |

@@ -3,6 +3,16 @@
 Shared context for Claude Code. Four-person team writing a paper. Read this before touching
 anything under `kvroute/`.
 
+## Repo layout since 2026-12-05
+
+Every branch is merged into `main` and deleted (tips kept as tags `archive/<branch>`). The main
+question, **which part of a translated cache to recompute**, keeps its latest runs at the top level
+(`results/`, `plots/`); the router and the preliminary work moved to `archive/router/` and
+`archive/preliminary/` (`archive/README.md`). Their code is still in `kvroute/` and still tested:
+move outputs, never code, when setting more aside. `configs/README.md` says which line of work each
+config belongs to. RESULTS.md opens with an index of every section's status. The status notes
+below are dated and partly historical.
+
 ## Status (2026-11-23)
 
 - **Project focus from 2026-12-01: which part of a translated cache to rebuild, chosen from the
@@ -75,7 +85,7 @@ anything under `kvroute/`.
   (+0.09–0.11): exactness helps where the model already looks, so a predictor would earn the gain and
   a wrong guess costs about what translating does. Still an upper bound until a predictor finds the
   evidence from the question, the next step. Configs `labels_evidence_*`;
-  `STUDY=evidence bash runpod_rebuild.sh` (~4.3 h on an A40); report `results/evidence_2026-12-01.*`;
+  `STUDY=evidence bash runpod_rebuild.sh` (~4.3 h on an A40); report `archive/preliminary/results/evidence_2026-12-01.*`;
   records on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`).
 - **Done 2026-12-01 (A40, dev, 3B → 8B; RESULTS.md): BM25 does not beat recency.** `recompute_retrieved`
   recomputes the 64 document tokens (`retrieval.tokens`) that BM25 (`predict/evidence.py`) ranks
@@ -85,7 +95,7 @@ anything under `kvroute/`.
   `translated`'s); the annotated evidence beats BM25 by 4–8 points. `labels/headroom.py`: an oracle
   choosing recency or BM25 per turn by KL gains nothing significant; by gold ΔNLL, 3–4 points on
   CoQA/QuAC, an upper bound. Configs `labels_retrieved_*`; `STUDY=retrieved bash runpod_rebuild.sh`
-  (~3 h on an A40); reports `results/retrieved_2026-12-01.*`, `results/headroom_retrieved_*.txt`;
+  (~3 h on an A40); reports `archive/preliminary/results/retrieved_2026-12-01.*`, `archive/preliminary/results/headroom_retrieved_*.txt`;
   records on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`).
 - **Built 2026-12-01: a ranker trained on the annotations** (`predict/evidence_model.py`;
   RESULTS.md). Gradient boosting over the document's units from pre-answer features (BM25 to each
@@ -118,7 +128,7 @@ anything under `kvroute/`.
   significant); recency has the lowest KL on all three, significantly below the ranker's. The
   annotated evidence at 2–5% still beats the ranker and RaReCache at 18% by 3–9 points on CoQA/QuAC,
   so precision, not budget, is the gap. Per-turn choice among the four (`labels/headroom.py`) is worth
-  at most +2.5 (CoQA, by KL). Reports `results/rare20_2026-12-01.*`, `results/headroom_rare20_*.txt`;
+  at most +2.5 (CoQA, by KL). Reports `archive/preliminary/results/rare20_2026-12-01.*`, `archive/preliminary/results/headroom_rare20_*.txt`;
   records on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
 - **Done 2026-12-02 (A40; RESULTS.md): the single-pass rebuild and its timing.**
   `rebuild.single_pass: true` (`LabelRunner.rebuild_one_pass`) rebuilds every selected position and
@@ -130,7 +140,7 @@ anything under `kvroute/`.
   which adds each selector's own compute once as `features.selector_ms` -- see RESULTS.md "Every
   selector on all of dev (2026-12-04)");
   translation (48–68 ms) is now the larger part. So the selectors differ only in accuracy. Configs
-  `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `results/rare20_onepass_2026-12-02.*`;
+  `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `archive/preliminary/results/rare20_onepass_2026-12-02.*`;
   records on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`). Any new scattered
   `recompute_S` timing should use `single_pass`.
 - **Done 2026-12-02 (Ben; A40, dev, 3B → 8B; RESULTS.md): TODO.md #8 and #9, splitting the 20%
@@ -148,7 +158,7 @@ anything under `kvroute/`.
   kvroute.predict.selector_router` (CPU, from records, cross-validated by conversation) learns which
   selector to use per turn; on split20's five it beats the best fixed selector on its own target in 1
   of 18 runs and loses in 2 (3 targets × ridge/trees × 3 benchmarks), i.e. **nothing**. Use a fixed
-  selector. Reports `results/split20_2026-12-02.*`, `results/selector_router_split20_*`; records on
+  selector. Reports `archive/preliminary/results/split20_2026-12-02.*`, `archive/preliminary/results/selector_router_split20_*`; records on
   Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
 - **Not started:**
   - the scienceworld / tau2 adapters;
@@ -757,8 +767,11 @@ splits/         committed conv_id lists, one file per benchmark
 tests/          CPU tests on tiny Llamas; GPU tests marked `gpu`
 tests/fixtures/ dryrun_conversations.jsonl, for --dry-run and the CPU tests
 slurm/          env.sh + sbatch scripts for the HPC cluster (logs/ gitignored)
-preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 traces,
-                           exp3 KV translate) + their RESULTS.md. Frozen; not linted.
+results/        committed reports of the main question's latest runs (fulldev, test05/20, rebuild)
+plots/          their figures (f5_rebuild) and the benchmark-shape plots
+archive/router/        the per-turn router's outputs, plots and runbook (code stays in kvroute/)
+archive/preliminary/   exp1-3 (experiments/: the three pre-proposal experiments, frozen) and the
+                       30-60-conversation selector studies superseded by fulldev. Not linted.
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
 third_party_mtrouter/      vendored, commit ee9e457, unmodified. MTRouter's estimator and rule only.
 ```

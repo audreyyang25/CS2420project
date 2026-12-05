@@ -1,7 +1,8 @@
 """Does exact KV point the target at its span? Copy rates of the recomputed text, from records.
 
     R=kvroute/data/evidence_runpod_2026-12-01/recompute
-    python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" --out results/pointer_2026-12-01
+    python -m kvroute.labels.pointer "$R/labels_evidence_*.src.jsonl" \\
+        --out archive/preliminary/results/pointer_2026-12-01
 
 Written 2026-12-01 for the evidence study (RESULTS.md). On QuAC, recomputing the annotated evidence
 beat `cold` itself, which repair cannot do. The hypothesis: in an otherwise translated cache, exact

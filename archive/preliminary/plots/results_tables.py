@@ -1,9 +1,9 @@
 # ruff: noqa: RUF001
 """One plot per table in RESULTS.md, drawn from the CSVs in results/ that the tables were read off.
 
-Reads results/*.csv only -- no model, no GPU, no hand-entered number. Writes plots/table_*.png.
+Reads archive/preliminary/results/*.csv only -- no model, no GPU, no hand-entered number. Writes archive/preliminary/plots/table_*.png.
 
-    python plots/results_tables.py
+    python archive/preliminary/plots/results_tables.py
 
 Needs pandas and matplotlib.
 """

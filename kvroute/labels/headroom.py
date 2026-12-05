@@ -1,7 +1,8 @@
 """Is there anything for a per-turn router to learn? Oracle vs best fixed strategy, from records.
 
     python -m kvroute.labels.headroom 'kvroute/data/recompute/labels_retrieved_*.src.jsonl' \\
-        --candidates hybrid_64,recompute_retrieved --select-by kl --out results/headroom_retrieved
+        --candidates hybrid_64,recompute_retrieved --select-by kl \\
+        --out archive/preliminary/results/headroom_retrieved
 
 Written 2026-12-01. The question for a router that picks, turn by turn, how to repair a translated
 cache (recency `hybrid_64`, BM25 `recompute_retrieved`, ...): if the best SINGLE strategy per

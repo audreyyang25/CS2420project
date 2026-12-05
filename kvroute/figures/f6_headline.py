@@ -1,19 +1,19 @@
 """Figure F6: the four headline results of the evidence-recompute study (3B -> 8B, dev, 2026-12-02).
 
 Reads committed result files only, each written by a script from turn records or annotations, so no
-number here is typed by hand:
+number here is typed by hand. All are in archive/preliminary/results/:
 
-  results/rare20_2026-12-01.csv          accuracy loss vs. cold, 95% conversation-bootstrap CI
+  rare20_2026-12-01.csv          accuracy loss vs. cold, 95% conversation-bootstrap CI
                                          (labels/rebuild.py over the `labels_rare20_*` records)
-  results/rare20_onepass_2026-12-02.csv  time to first token relative to cold (one-pass rebuild)
-  results/rare20_onepass_timing_2026-12-02.csv
+  rare20_onepass_2026-12-02.csv  time to first token relative to cold (one-pass rebuild)
+  rare20_onepass_timing_2026-12-02.csv
                                          median ms per turn: time to first token and its translation
                                          part (one-pass rebuild). Written by this script from the
                                          `labels_rare20_onepass_*` records with --timing-records;
                                          read from the committed file otherwise
-  results/evidence_neural_dev.json       coverage: BM25, our trees, trees + fine-tuned cross-encoder
+  evidence_neural_dev.json       coverage: BM25, our trees, trees + fine-tuned cross-encoder
                                          (Wency, predict/evidence_neural.py)
-  results/evidence_3b_dev.json           coverage: trees + the 3B's attention (Katherine,
+  evidence_3b_dev.json           coverage: trees + the 3B's attention (Katherine,
                                          predict/evidence_3b_eval.py)
 
 Panels, left to right:
@@ -25,7 +25,7 @@ Panels, left to right:
      annotated evidence (accuracy from the rare20 run, time from the one-pass run);
   d  share of the annotated evidence each ranker finds (coverage at 1x the evidence's size).
 
-    python -m kvroute.figures.f6_headline --out results/headline_2026-12-02
+    python -m kvroute.figures.f6_headline --out archive/preliminary/results/headline_2026-12-02
     python -m kvroute.figures.f6_headline --timing-records \\
         'kvroute/data/onepass_runpod_2026-12-02/results/recompute/labels_rare20_onepass_*.src.jsonl'
 
@@ -431,17 +431,17 @@ def plot(rows: list[dict], out: Path) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--accuracy", default="results/rare20_2026-12-01.csv")
-    ap.add_argument("--time", default="results/rare20_onepass_2026-12-02.csv")
-    ap.add_argument("--timing", default="results/rare20_onepass_timing_2026-12-02.csv")
+    ap.add_argument("--accuracy", default="archive/preliminary/results/rare20_2026-12-01.csv")
+    ap.add_argument("--time", default="archive/preliminary/results/rare20_onepass_2026-12-02.csv")
+    ap.add_argument("--timing", default="archive/preliminary/results/rare20_onepass_timing_2026-12-02.csv")
     ap.add_argument(
         "--timing-records",
         nargs="+",
         help="one-pass TurnRecord JSONL paths or globs: rewrite --timing from them first",
     )
-    ap.add_argument("--coverage-neural", default="results/evidence_neural_dev.json")
-    ap.add_argument("--coverage-3b", default="results/evidence_3b_dev.json")
-    ap.add_argument("--out", default="results/headline_2026-12-02", help="output stem")
+    ap.add_argument("--coverage-neural", default="archive/preliminary/results/evidence_neural_dev.json")
+    ap.add_argument("--coverage-3b", default="archive/preliminary/results/evidence_3b_dev.json")
+    ap.add_argument("--out", default="archive/preliminary/results/headline_2026-12-02", help="output stem")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 

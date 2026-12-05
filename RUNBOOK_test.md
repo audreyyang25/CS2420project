@@ -1,6 +1,6 @@
 # Runbook: the final numbers on the test split (test05, then test20)
 
-Written 2026-12-02 (Audrey). Based on `RUNBOOK_phase1_attn.md` (Katherine's), which worked as written.
+Written 2026-12-02 (Audrey). Based on `archive/preliminary/RUNBOOK_phase1_attn.md` (Katherine's), which worked as written.
 
 Every deployable selector on **test**, at 5% and then 20% of the history, rebuilt in one pass, with each
 selector's own compute inside the time to first token (`timing.include_selector: true`):

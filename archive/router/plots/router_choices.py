@@ -2,7 +2,7 @@
 
 Reads the simulator's own CSV (kvroute/data/route/route_sim.csv, copied to results/).
 
-    python plots/router_choices.py results/route_sim_ckpt20.csv plots/router_choices_ckpt20.png
+    python archive/router/plots/router_choices.py archive/router/results/route_sim_ckpt20.csv archive/router/plots/router_choices_ckpt20.png
 """
 
 import sys

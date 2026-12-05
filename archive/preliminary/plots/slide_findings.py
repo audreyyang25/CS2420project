@@ -1,10 +1,10 @@
 """Build presentation figures from the repo's preliminary results.
 
 Run from any directory with the project's plotting environment:
-    .venv/bin/python plots/slide_findings.py
+    .venv/bin/python archive/preliminary/plots/slide_findings.py
 
 Writes PNG, editable SVG and PDF figures, a preview, source data and a ZIP to
-plots/slide_findings/. No model runs, original figures or input files are changed.
+archive/preliminary/plots/slide_findings/. No model runs, original figures or input files are changed.
 The A40 QA figure uses the documented summary in RESULTS.md because its raw
 snapshot is not present in this checkout; the other figures read raw CSV results.
 """
@@ -29,9 +29,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import PercentFormatter
 
-ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "results"
-OUT = ROOT / "plots" / "slide_findings"
+ROOT = Path(__file__).resolve().parents[3]  # the repo root
+RESULTS = ROOT / "archive" / "preliminary" / "results"
+OUT = ROOT / "archive" / "preliminary" / "plots" / "slide_findings"
 INK, MUTED, GRID = "#18252F", "#52616D", "#E3E8EC"
 BLUE, TEAL, ORANGE, GRAY = "#2864B7", "#07856D", "#C95A29", "#A7B2BD"
 PALE = "#E4EAF0"
@@ -128,7 +128,7 @@ def switching_delay():
             weight="bold",
         )
     save(fig, "01_cache_reuse_delay")
-    return {"source": "results/exp1_ttft_summary.csv", "rows": rows}
+    return {"source": "archive/preliminary/results/exp1_ttft_summary.csv", "rows": rows}
 
 
 def switching_overhead():
@@ -183,7 +183,7 @@ def switching_overhead():
         loc="upper left", bbox_to_anchor=(-0.01, 1.2), ncol=2, frameon=False, fontsize=13, handlelength=1.3
     )
     save(fig, "02_switching_overhead")
-    return {"source": "results/exp2_summary.csv", "rows": rows, "kind": "simulation"}
+    return {"source": "archive/preliminary/results/exp2_summary.csv", "rows": rows, "kind": "simulation"}
 
 
 def translation_timing():
@@ -222,7 +222,7 @@ def translation_timing():
     ax.set_xlabel("History length (tokens; each step doubles)", labelpad=15)
     style(ax)
     save(fig, "03_translation_time")
-    return {"source": "results/exp3_timing.csv", "rows": rows, "kind": "measured component timing"}
+    return {"source": "archive/preliminary/results/exp3_timing.csv", "rows": rows, "kind": "measured component timing"}
 
 
 def qa_scores():
@@ -313,7 +313,7 @@ def selective_transfer():
         )
     save(fig, "05_selective_transfer")
     return {
-        "source": "results/exp3b_per_conv.csv",
+        "source": "archive/preliminary/results/exp3b_per_conv.csv",
         "validation": "KL fractions recomputed from CSV and checked against exp3_headline.json",
         "kind": "measured KL; no timing or answer-accuracy claim",
         "transfer_fraction": 0.75,
@@ -373,8 +373,8 @@ def main():
     ]
     files.append(ROOT / "RESULTS.md")
     manifest = {
-        "generator": "plots/slide_findings.py",
-        "command": ".venv/bin/python plots/slide_findings.py",
+        "generator": "archive/preliminary/plots/slide_findings.py",
+        "command": ".venv/bin/python archive/preliminary/plots/slide_findings.py",
         "input_sha256": {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files
         },

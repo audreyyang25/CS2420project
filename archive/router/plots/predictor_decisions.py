@@ -3,7 +3,7 @@
 For the headline model of each direction x handoff: a turn is "says transfer" when predicted
 P(safe) >= 0.5. Joined to the label records for the true `is_safe`. Writes the counts to results/.
 
-    python plots/predictor_decisions.py PREDICT_DIR RECORDS_DIR plots/predictor_decisions.png
+    python archive/router/plots/predictor_decisions.py PREDICT_DIR RECORDS_DIR archive/router/plots/predictor_decisions.png
 """
 
 import collections

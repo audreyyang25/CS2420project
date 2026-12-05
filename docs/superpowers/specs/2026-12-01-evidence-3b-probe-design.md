@@ -106,7 +106,7 @@ Each one scores every unit of a turn. `take()` then fills the character budget a
 - `evaluate`/`summarise` mirror `evidence_model.py`: per benchmark, top-1 and coverage at ×1 and
   ×4 for A_mass, A_density, B, C, trees, trees + 3B and BM25, with each one's gain over the trees,
   paired by turn, with `labels.rebuild.conv_bootstrap_ci` intervals.
-- Output: `results/evidence_3b_dev.{json,txt}`, with a `RunMeta` in the JSON.
+- Output: `archive/preliminary/results/evidence_3b_dev.{json,txt}`, with a `RunMeta` in the JSON.
 - The report also lists the 10 highest-weighted (layer, head) pairs of B for each benchmark. Those
   are the heads that find evidence, and they say something about RaReCache's claim.
 
@@ -118,7 +118,7 @@ benchmarks, and the output directory `kvroute/data/evidence_3b/`.
 ```sh
 python -m kvroute.predict.evidence_3b extract --config evidence_3b_probe --split train   # MPS, resumable
 python -m kvroute.predict.evidence_3b extract --config evidence_3b_probe --split dev
-python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe --out results/evidence_3b_dev
+python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe --out archive/preliminary/results/evidence_3b_dev
 ```
 
 ## Testing (CPU, tiny random Llama; `tests/test_evidence_3b.py`)

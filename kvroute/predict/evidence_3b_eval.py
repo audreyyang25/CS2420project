@@ -1,6 +1,7 @@
 """Rank a turn's evidence from the 3B's reading of the question, and gate it against the trees.
 
-    python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe --out results/evidence_3b_dev
+    python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe \\
+        --out archive/preliminary/results/evidence_3b_dev
 
 Written 2026-12-01 (TODO #4, #5; design: docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md).
 Reads the .npz files `evidence_3b extract` wrote: train to fit, dev to score. numpy and

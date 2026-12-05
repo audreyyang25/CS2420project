@@ -809,7 +809,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'kvroute.predict.evide
 ```python
 """Rank a turn's evidence from the 3B's reading of the question, and gate it against the trees.
 
-    python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe --out results/evidence_3b_dev
+    python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe --out archive/preliminary/results/evidence_3b_dev
 
 Written 2026-12-01 (TODO #4, #5; design: docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md).
 Reads the .npz files `evidence_3b extract` wrote: train to fit, dev to score. numpy and
@@ -1189,8 +1189,8 @@ Progress is in `logs/evidence_3b_extract.log`. If it is interrupted, run the sam
 
 - [ ] **Step 5: Evaluate**
 
-Run: `~/venvs/kvroute/bin/python -m kvroute.predict.evidence_3b_eval --out results/evidence_3b_dev`
-Expected: a table per benchmark and a `gate: GO|NO-GO` line. Check `results/evidence_3b_dev.json`'s `meta.git_dirty` is `false`; commit any code first if it is not.
+Run: `~/venvs/kvroute/bin/python -m kvroute.predict.evidence_3b_eval --out archive/preliminary/results/evidence_3b_dev`
+Expected: a table per benchmark and a `gate: GO|NO-GO` line. Check `archive/preliminary/results/evidence_3b_dev.json`'s `meta.git_dirty` is `false`; commit any code first if it is not.
 
 - [ ] **Step 6: Write the RESULTS.md section and commit**
 
@@ -1204,6 +1204,6 @@ Add a section titled `## Ranking the evidence by reading the 3B, offline (YYYY-M
 Add a row to the commands table at the end of RESULTS.md with the three commands from Steps 3–5.
 
 ```bash
-git add RESULTS.md results/evidence_3b_dev.json results/evidence_3b_dev.txt
+git add RESULTS.md archive/preliminary/results/evidence_3b_dev.json archive/preliminary/results/evidence_3b_dev.txt
 git commit -m "RESULTS: evidence ranking from the 3B's reading, offline gate against the trees"
 ```

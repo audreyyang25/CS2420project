@@ -1,5 +1,5 @@
 {
-  "source": "results/route_sim_ckpt20.csv",
+  "source": "archive/router/results/route_sim_ckpt20.csv",
   "source_sha256": "57cdbdefe17959021ed1dd55eeb6550043cc1f7e57aa08acbfa4f71d67beec79",
   "mu": 0.01,
   "x_axis": "Mean TTFT in ms, log scale; not conversation or wall-clock time",

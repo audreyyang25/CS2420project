@@ -1,6 +1,6 @@
 """Paper-style quality/latency curves from the complete checkpoint sweep.
 
-    .venv/bin/python plots/paper_router_ckpt20.py
+    .venv/bin/python archive/router/plots/paper_router_ckpt20.py
 
 Uses all recorded latency weights at model-cost weight mu=0.01. Points are
 connected in latency-weight order, not chronological order. No confidence
@@ -25,9 +25,9 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FixedLocator, FormatStrFormatter, NullLocator, ScalarFormatter
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "results" / "route_sim_ckpt20.csv"
-OUT = ROOT / "plots" / "paper_router_ckpt20"
+ROOT = Path(__file__).resolve().parents[3]  # the repo root
+SOURCE = ROOT / "archive" / "router" / "results" / "route_sim_ckpt20.csv"
+OUT = ROOT / "archive" / "router" / "plots" / "paper_router_ckpt20"
 MU = 0.01
 STYLE = {
     "ours": {"label": "Our router", "color": "#0072B2", "marker": "o", "ls": "-"},

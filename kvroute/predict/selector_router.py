@@ -2,7 +2,7 @@
 
     python -m kvroute.predict.selector_router 'kvroute/data/recompute/labels_rare20_*.src.jsonl' \\
         --candidates recompute_tail,recompute_predicted,recompute_rare --target dnll \\
-        --out results/selector_router_rare20
+        --out archive/preliminary/results/selector_router_rare20
 
 Written 2026-12-01. labels/headroom.py asked whether choosing a selector turn by turn could beat the
 best single selector per benchmark: an oracle choosing by the gold answer's NLL gains 3-4 points on

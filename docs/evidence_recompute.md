@@ -402,7 +402,7 @@ $$B = \lceil 0.2\cdot(H - \text{floor})\rceil$$
 
 (`selector.fraction: 0.2`, `LabelRunner.selector_budget`). Because B excludes the resident
 prefix, the share of the *whole* history rebuilt comes out at 17.9 / 17.6 / 18.3% (column `rebuilt`
-in `results/rare20_2026-12-01.csv`).
+in `archive/preliminary/results/rare20_2026-12-01.csv`).
 
 `recompute_evidence` has no budget: it rebuilds exactly the annotated spans, which come to
 5.2 / 2.0 / 2.4% of the history.
@@ -569,7 +569,7 @@ Turns with no annotation are skipped. That leaves 378 of 387 CoQA turns and 162 
 ### 7.6 Rankers scored offline only (not yet run on the GPU)
 
 **Cross-encoder rankers (Wency).** Code: `kvroute/predict/evidence_neural.py` on
-`origin/predictors-dense-xenc`; results in `results/evidence_neural_dev.*`.
+`origin/predictors-dense-xenc`; results in `archive/preliminary/results/evidence_neural_dev.*`.
 
 - **Split of train.** Train is split in two by a hash of the `conv_id`. Part A fine-tunes a model,
   part B fits trees, so a learned feature is never scored on its own training data.
@@ -585,7 +585,7 @@ Turns with no annotation are skipped. That leaves 378 of 387 CoQA turns and 162 
   This last version is the "+ cross-encoder" ranker on the slides.
 
 **3B-attention ranker (Katherine).** Code: `kvroute/predict/evidence_3b.py` and
-`evidence_3b_eval.py` on `origin/evidence-3b-probe`; results in `results/evidence_3b_dev.*`.
+`evidence_3b_eval.py` on `origin/evidence-3b-probe`; results in `archive/preliminary/results/evidence_3b_dev.*`.
 
 - **Extraction pass.** One 3B forward pass per conversation over:
   - the system message;
@@ -620,7 +620,7 @@ Given the selected positions $\mathcal S$ (|𝒮| = S), the 8B must:
 
 The first implementation ran one forward pass per contiguous span. RaReCache's scattered picks are
 hundreds of spans, so `recompute_rare` read **17–20× cold's TTFT**
-(`results/rare20_2026-12-01.csv`, column `ttft_vs_cold`). Each 8B pass costs ~40 ms just to stream
+(`archive/preliminary/results/rare20_2026-12-01.csv`, column `ttft_vs_cold`). Each 8B pass costs ~40 ms just to stream
 its weights.
 
 `LabelRunner.rebuild_one_pass` (`rebuild.single_pass: true`) does it in **one** pass:
@@ -689,7 +689,7 @@ its weights.
   the clock") were corrected in TODO.md, RESULTS.md and CLAUDE.md on 2026-12-02. Selection cost
   still has to be measured on its own.
 - **Timing set.** Timing comes from the one-pass study (`labels_rare20_onepass_*`): one dedicated
-  A40, 20 / 10 / 10 dev conversations. `results/rare20_onepass_timing_2026-12-02.csv` holds per
+  A40, 20 / 10 / 10 dev conversations. `archive/preliminary/results/rare20_onepass_timing_2026-12-02.csv` holds per
   condition the medians over turns of `ttft_ms`, `translate_ms`, `prefill_ms`, `history_tokens` and
   `prefill_tokens`. It is built by `kvroute/figures/f6_headline.py --timing-records`.
 
@@ -793,8 +793,8 @@ Coverage is therefore a measure of *ranking quality*, not a prediction of GPU ac
 
 ### 13.1 Coverage of the annotated evidence (dev, offline)
 
-Coverage at ×1 the evidence size. Sources: `results/evidence_neural_dev.txt` and
-`results/evidence_3b_dev.txt`.
+Coverage at ×1 the evidence size. Sources: `archive/preliminary/results/evidence_neural_dev.txt` and
+`archive/preliminary/results/evidence_3b_dev.txt`.
 
 | ranker | ConvFinQA | CoQA | QuAC |
 |---|---|---|---|
@@ -820,7 +820,7 @@ Notes on the table:
 ### 13.2 Accuracy at a 20% rebuild (GPU, dev)
 
 Accuracy loss vs cold, in points, with 95% conversation-bootstrap intervals. 60 / 30 / 30
-conversations. Source: `results/rare20_2026-12-01.csv`.
+conversations. Source: `archive/preliminary/results/rare20_2026-12-01.csv`.
 
 | condition | ConvFinQA | CoQA | QuAC |
 |---|---|---|---|
@@ -868,7 +868,7 @@ Results from earlier studies, for context (RESULTS.md):
 ### 13.3 Time to first token (GPU, dev, single-pass rebuild)
 
 Medians over turns. One A40, 20 / 10 / 10 conversations. Source:
-`results/rare20_onepass_timing_2026-12-02.csv`.
+`archive/preliminary/results/rare20_onepass_timing_2026-12-02.csv`.
 
 | | ConvFinQA | CoQA | QuAC |
 |---|---|---|---|
@@ -883,7 +883,7 @@ What these numbers show:
 
 - **Rebuilding 20% is cheap.** It adds **21.6 / 8.5 / 19.9 ms** over `translated`.
 - **Every selector costs the same, to 0.2 ms.** That is the effect of the single-pass rebuild.
-- **Ratio to cold.** As the median per-turn ratio (`results/rare20_onepass_2026-12-02.csv`),
+- **Ratio to cold.** As the median per-turn ratio (`archive/preliminary/results/rare20_onepass_2026-12-02.csv`),
   translated reads 0.62 / 0.72 / 0.60 of cold's time, and any selector 0.74 / 0.81 / 0.74.
 - **Translation dominates.** At 48–68 ms it is now the largest part, ahead of the 8B pass.
 - **Selection is excluded** (section 9).
@@ -891,7 +891,7 @@ What these numbers show:
 ### 13.4 Figures
 
 `kvroute/figures/f6_headline.py` reads the four results files above and writes
-`results/headline_2026-12-02.{png,pdf,csv,json}`, with one PNG per panel:
+`archive/preliminary/results/headline_2026-12-02.{png,pdf,csv,json}`, with one PNG per panel:
 
 - (a) accuracy loss;
 - (b) timing breakdown;
@@ -940,14 +940,14 @@ python -m kvroute.translate.fit --config translate_fit_primary
 # rankers (CPU)
 python -m kvroute.predict.evidence --split dev                       # BM25 coverage
 python -m kvroute.predict.evidence_model fit
-python -m kvroute.predict.evidence_model eval --split dev --out results/evidence_model_dev
+python -m kvroute.predict.evidence_model eval --split dev --out archive/preliminary/results/evidence_model_dev
 
 # GPU head-to-head at 20%, then the single-pass timing (A40, ~11 h and ~1 h)
 STUDY=rare20 bash runpod_rebuild.sh
 STUDY=rare20_onepass bash runpod_rebuild.sh
 
 # summaries and figures (CPU)
-python -m kvroute.labels.rebuild 'kvroute/data/rare20_runpod_2026-12-01/*.jsonl' --out results/rare20_2026-12-01
+python -m kvroute.labels.rebuild 'kvroute/data/rare20_runpod_2026-12-01/*.jsonl' --out archive/preliminary/results/rare20_2026-12-01
 python -m kvroute.figures.f6_headline --timing-records kvroute/data/onepass_runpod_2026-12-02/*.jsonl
 python -m kvroute.figures.f6_headline
 ```

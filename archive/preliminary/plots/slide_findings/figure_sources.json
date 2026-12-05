@@ -1,17 +1,17 @@
 {
-  "generator": "plots/slide_findings.py",
-  "command": ".venv/bin/python plots/slide_findings.py",
+  "generator": "archive/preliminary/plots/slide_findings.py",
+  "command": ".venv/bin/python archive/preliminary/plots/slide_findings.py",
   "input_sha256": {
-    "results/exp1_ttft_summary.csv": "b7f6f498e65b8d3888d6e21f2b28e6fe8ee45584b5488a0e47f03b17edee0b61",
-    "results/exp2_summary.csv": "237fab9ae8d1bafdc526ed97c63fe69c0a092b25360f5fed0f04bd03ecac3d29",
-    "results/exp3_timing.csv": "762f5e7e9e84447636ce86969ecbc84b08c9781b4d3943ede6b57a5fca0588f4",
-    "results/exp3b_per_conv.csv": "e422b094c7ef3678e7f1ab4b7529b4e8644b6ad36760b814f2ccaf53552909f6",
-    "results/exp3_headline.json": "570743629ab4789bdd23e7b6a2691baddb89fa96da11278dfec234b457d73e58",
-    "RESULTS.md": "d21676da688cff3a7e0229663e4135545f96d6af701c1ab3e1cf98b7c417cd02"
+    "archive/preliminary/results/exp1_ttft_summary.csv": "b7f6f498e65b8d3888d6e21f2b28e6fe8ee45584b5488a0e47f03b17edee0b61",
+    "archive/preliminary/results/exp2_summary.csv": "237fab9ae8d1bafdc526ed97c63fe69c0a092b25360f5fed0f04bd03ecac3d29",
+    "archive/preliminary/results/exp3_timing.csv": "762f5e7e9e84447636ce86969ecbc84b08c9781b4d3943ede6b57a5fca0588f4",
+    "archive/preliminary/results/exp3b_per_conv.csv": "e422b094c7ef3678e7f1ab4b7529b4e8644b6ad36760b814f2ccaf53552909f6",
+    "archive/preliminary/results/exp3_headline.json": "570743629ab4789bdd23e7b6a2691baddb89fa96da11278dfec234b457d73e58",
+    "RESULTS.md": "d789a27695e4537fa6a3f6caf7bb3a094dccbf2a115067c959c7a13c918da6f6"
   },
   "figures": {
     "01_cache_reuse_delay": {
-      "source": "results/exp1_ttft_summary.csv",
+      "source": "archive/preliminary/results/exp1_ttft_summary.csv",
       "rows": [
         {
           "tag": "large",
@@ -55,7 +55,7 @@
       ]
     },
     "02_switching_overhead": {
-      "source": "results/exp2_summary.csv",
+      "source": "archive/preliminary/results/exp2_summary.csv",
       "rows": [
         {
           "dataset": "bfcl_multi_turn_base",
@@ -103,7 +103,7 @@
       "kind": "simulation"
     },
     "03_translation_time": {
-      "source": "results/exp3_timing.csv",
+      "source": "archive/preliminary/results/exp3_timing.csv",
       "rows": [
         {
           "hist_len": "512",
@@ -163,7 +163,7 @@
       ]
     },
     "05_selective_transfer": {
-      "source": "results/exp3b_per_conv.csv",
+      "source": "archive/preliminary/results/exp3b_per_conv.csv",
       "validation": "KL fractions recomputed from CSV and checked against exp3_headline.json",
       "kind": "measured KL; no timing or answer-accuracy claim",
       "transfer_fraction": 0.75,

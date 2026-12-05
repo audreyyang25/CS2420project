@@ -1,6 +1,6 @@
 """Evidence rankers that read the words: TODO.md predictors #2 and #3, scored offline.
 
-    python -m kvroute.predict.evidence_neural --out results/evidence_neural_dev
+    python -m kvroute.predict.evidence_neural --out archive/preliminary/results/evidence_neural_dev
 
 Written 2026-12-02. The boosted trees of `predict/evidence_model.py` (predictor #1) rank a
 document's units (sentences, table rows) from BM25 scores and positions; they never read the words.

@@ -3,7 +3,22 @@
 Shared context for Claude Code. Four-person team writing a paper. Read this before touching
 anything under `kvroute/`.
 
+## Repo layout since 2026-12-05
+
+Every branch is merged into `main` and deleted (tips kept as tags `archive/<branch>`). The main
+question, **which part of a translated cache to recompute**, keeps its latest runs at the top level
+(`results/`, `plots/`); the router and the preliminary work moved to `archive/router/` and
+`archive/preliminary/` (`archive/README.md`). Their code is still in `kvroute/` and still tested:
+move outputs, never code, when setting more aside. `configs/README.md` says which line of work each
+config belongs to. RESULTS.md opens with an index of every section's status. The status notes
+below are dated and partly historical.
+
 ## Status (2026-11-23)
+
+- **Project focus from 2026-12-01: which part of a translated cache to rebuild, chosen from the
+  question.** The plan, the predictors to try and the final analysis (against RaReCache, and
+  against a cold rebuild on accuracy and time to first token) are in **TODO.md**. Read it before
+  starting new work on this branch.
 
 - **Running:** Katherine's Runpod H200 pass. Tonight: the 3B → 8B fit plus labels on 3 test
   conversations per benchmark, for the status slides. Next: 3B ↔ 8B on train, test and dev, then
@@ -32,11 +47,119 @@ anything under `kvroute/`.
   the same test read +8.6. The scorer is now strict (`bench/convfinqa.py::answer_correct`), and
   the probe's stored replies can be rescored with no GPU (`gap_probe --rescore`). **That rescoring
   decides whether the full ConvFinQA labelling is worth running.** RESULTS.md has both.
-- **Planned with the full run: how much of the cache to recompute.** `hybrid_N` (translate the
-  history, recompute its last N tokens) swept over N, from `translated` to `cold`, gives quality
-  (accuracy, KL, ΔNLL of the gold) against TTFT, and needs no capability gap: every handoff is
-  judged against `cold` on its own target. Recomputing a chosen segment (the report's table, say)
-  instead of the tail needs a new condition in `labels/run.py`.
+- **Done 2026-11-30 (A40, dev, 3B → 8B; RESULTS.md, figure F5): how much of a translated cache to
+  rebuild, and which part.** Recomputing the last 64–128 tokens costs ~3 ms over `translated` and
+  recovers most of what translation loses (ConvFinQA: a 12.3-point loss falls to 0.6 at
+  `hybrid_128`); per token, the dialogue is worth far more than the document, and the chat template's
+  special tokens alone recover 6 points on ConvFinQA. So the cheap lossy handoff should be
+  `hybrid_64`/`hybrid_128`, not `translated`. What was run: `hybrid_N` swept over N = 16 … 1024 (HOW MUCH), and the new `recompute_S` (WHICH PART:
+  `system`, the document; `dialogue`, every earlier turn; ConvFinQA's `pretext` / `table` /
+  `posttext`; and, scattered through the dialogue, `questions`, `answers` and `special`, the chat
+  template's special tokens), each judged against `cold` on its own target, so no capability gap is
+  needed. Compare parts per token rebuilt: every rebuilt span, and then the prompt, is its own
+  forward pass (`hybrid_N` runs tail + prompt in one, and each pass of the 8B costs ~20 ms on an A40
+  just to read the weights), so `recompute_S`'s TTFT is an upper bound. Even `recompute_dialogue`
+  reads 0.82× cold where `hybrid_64`, nearly the same tokens, reads 0.61×. (Fixed 2026-12-02 by
+  `rebuild.single_pass: true`: see the one-pass bullet below.)
+  Configs `labels_recompute_{convfinqa,convqa}` (3B → 8B, src rollout, dev; outside the router's
+  globs); `python -m kvroute.labels.rebuild` puts every handoff on quality (accuracy, KL, ΔNLL, the
+  share of the nohist → cold gap closed) against cost (share of the history rebuilt, TTFT vs cold).
+  Needs the 3B → 8B translator on the pod. **Unattended: `bash runpod_rebuild.sh`** on a 48 GB pod
+  (steps in *Pods: code and venv on /root*; link `kvroute/data/recompute` and the translators into
+  `/workspace`): a preflight (translator, data, every model file readable, runpodctl can see the
+  pod), the CPU suite, a smoke run, both studies, the report, then the stop after `HOLD_MIN`, with
+  `MAX_HOURS` (8) as a backstop. It took 1.5 h for ConvFinQA (60 conversations) and 4.7 h for
+  CoQA/QuAC (30 each) on an A40. The records are on Ben's laptop
+  (`kvroute/data/rebuild_runpod_2026-11-30/`); the report with intervals is `results/rebuild_2026-11-30.*`.
+- **Done 2026-12-01 (A40, dev, 3B → 8B; RESULTS.md): does the part the human annotations point at
+  beat recency?** `recompute_evidence` recomputes the document spans each benchmark annotates as
+  supporting this turn's answer (CoQA's rationale, QuAC's gold span, ConvFinQA's `gold_inds`
+  sentences and table rows, per source question via `qa_split`; adapters put them in
+  `conv.meta["evidence"]`). `recompute_decoy` (same span lengths, random elsewhere in the document,
+  seeded) and `recompute_recent` (same token count at the end) rebuild exactly as many tokens;
+  `recompute_A_B` is the union of parts (`evidence_dialogue`). Results: the evidence beats decoy by
+  8–13 points on all three and recent by 6.4 (CoQA) and 12.6 (QuAC); on ConvFinQA it ties recent
+  (whose KL is lower), and evidence + dialogue matches cold at 12% rebuilt. **On QuAC the evidence
+  beats cold itself** (−4.5 [−8.6, −0.1]). `labels/pointer.py` (CPU, from the records) shows a random
+  exact span barely pulls the answer (decoy text +0.01 of its words) while the evidence pulls it hard
+  (+0.09–0.11): exactness helps where the model already looks, so a predictor would earn the gain and
+  a wrong guess costs about what translating does. Still an upper bound until a predictor finds the
+  evidence from the question, the next step. Configs `labels_evidence_*`;
+  `STUDY=evidence bash runpod_rebuild.sh` (~4.3 h on an A40); report `archive/preliminary/results/evidence_2026-12-01.*`;
+  records on Audrey's laptop (`kvroute/data/evidence_runpod_2026-12-01/`).
+- **Done 2026-12-01 (A40, dev, 3B → 8B; RESULTS.md): BM25 does not beat recency.** `recompute_retrieved`
+  recomputes the 64 document tokens (`retrieval.tokens`) that BM25 (`predict/evidence.py`) ranks
+  highest against this question, the previous one and the previous assistant message, the same budget
+  as `hybrid_64`. Score differences vs `hybrid_64` are not significant (−4.9 / −0.7 / +1.6 points,
+  ConvFinQA / CoQA / QuAC) and its KL is significantly worse on all three (on ConvFinQA it equals
+  `translated`'s); the annotated evidence beats BM25 by 4–8 points. `labels/headroom.py`: an oracle
+  choosing recency or BM25 per turn by KL gains nothing significant; by gold ΔNLL, 3–4 points on
+  CoQA/QuAC, an upper bound. Configs `labels_retrieved_*`; `STUDY=retrieved bash runpod_rebuild.sh`
+  (~3 h on an A40); reports `archive/preliminary/results/retrieved_2026-12-01.*`, `archive/preliminary/results/headroom_retrieved_*.txt`;
+  records on Audrey's laptop (`kvroute/data/retrieved_runpod_2026-12-01/`).
+- **Built 2026-12-01: a ranker trained on the annotations** (`predict/evidence_model.py`;
+  RESULTS.md). Gradient boosting over the document's units from pre-answer features (BM25 to each
+  question and the previous answer, position relative to the previous answer, unit shape), one model
+  per benchmark, fit on train. On dev it covers 0.81 / 0.55 / 0.33 of the evidence (ConvFinQA / CoQA /
+  QuAC) against BM25's 0.43 / 0.40 / 0.18. `recompute_predicted` puts it on the GPU (config
+  `evidence_model.path`); `STUDY=rare20*` fits it on the pod first, because scikit-learn pickles do
+  not travel between versions.
+- **Built 2026-12-02, offline only: rankers that read the words** (`predict/evidence_neural.py`;
+  RESULTS.md; TODO.md's predictors #2 and #3). #2 gives the trees a dense-retriever cosine and a
+  zero-shot cross-encoder score per unit; #3 fine-tunes that cross-encoder on the train annotations
+  and is ranked alone or as a feature of the trees. Train is cut in two by a hash of the conv_id:
+  part A fine-tunes, part B fits the trees. On dev, #3 inside the trees covers 0.84 / 0.76 / 0.42 of
+  the evidence against 0.78 / 0.54 / 0.32 for the trees on the same half. Not a `recompute_*`
+  condition yet. Needs torch and transformers; it ran on a laptop (MPS) in about an hour.
+- **RaReCache's selector, reimplemented** (`kvroute/translate/rare.py`): Sarkar et al. 2026 (arXiv
+  2610.11358) Sec. 3.2 from the paper (no code released). A token's score is the part of its centred
+  predicted K/V outside the top-128 principal directions of the map's calibration predictions, summed
+  over layers and K/V. It reads only the translation, never the question or the target.
+  `tests/test_rare.py` checks it against the paper's long-form reduced-rank definition.
+  `recompute_rare` and `recompute_tail` (recency) share the selectors' budget (`selector.tokens` or
+  `selector.fraction`) with `recompute_retrieved` and `recompute_predicted`. `STUDY=rare*` fits the
+  basis first (stage with `STAGE_CALIB=1`); its `--check` read a layer-8-vs-24 overlap of **0.46
+  where the paper gives 0.87**, so call it "RaReCache as we read the paper".
+- **Done 2026-12-01 (A40, dev, 3B → 8B; RESULTS.md): every selector at 20% of the history.**
+  Recency, BM25, the ranker and RaReCache each rebuild 20% (`labels_rare20_*`; `STUDY=rare20`,
+  ~11 h for 60 ConvFinQA + 30 CoQA + 30 QuAC). Loss vs cold, points: recency 1.2 / 3.8 / 2.7, BM25
+  6.7 / 1.9 / 1.7, ranker 3.7 / 0.9 / 4.8, RaReCache 2.5 / 1.4 / 3.3 (ConvFinQA / CoQA / QuAC).
+  **The ranker ties RaReCache and no selector beats recency on accuracy** (no paired difference
+  significant); recency has the lowest KL on all three, significantly below the ranker's. The
+  annotated evidence at 2–5% still beats the ranker and RaReCache at 18% by 3–9 points on CoQA/QuAC,
+  so precision, not budget, is the gap. Per-turn choice among the four (`labels/headroom.py`) is worth
+  at most +2.5 (CoQA, by KL). Reports `archive/preliminary/results/rare20_2026-12-01.*`, `archive/preliminary/results/headroom_rare20_*.txt`;
+  records on Audrey's laptop (`kvroute/data/rare20_runpod_2026-12-01/`).
+- **Done 2026-12-02 (A40; RESULTS.md): the single-pass rebuild and its timing.**
+  `rebuild.single_pass: true` (`LabelRunner.rebuild_one_pass`) rebuilds every selected position and
+  the prompt in **one** forward pass under an additive mask, then scatters the new KV into place; the
+  same cache as span by span (`tests/test_labels.py`), and on the GPU 95–98% identical outputs with
+  KL differences at the bf16 floor. TTFT at 20%: **0.74 / 0.81 / 0.74× cold for every selector**
+  (to 0.1 ms), translated 0.62 / 0.72 / 0.60; these times **exclude choosing the tokens** (`segment_spans` memoises the spans in the first
+  warm-up; selection is still to be timed; 2026-12-05: it is timed now (since the test05/test20 runs of 2026-12-03), with `timing.include_selector`,
+  which adds each selector's own compute once as `features.selector_ms` -- see RESULTS.md "Every
+  selector on all of dev (2026-12-04)");
+  translation (48–68 ms) is now the larger part. So the selectors differ only in accuracy. Configs
+  `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `archive/preliminary/results/rare20_onepass_2026-12-02.*`;
+  records on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`). Any new scattered
+  `recompute_S` timing should use `single_pass`.
+- **Done 2026-12-02 (Ben; A40, dev, 3B → 8B; RESULTS.md): TODO.md #8 and #9, splitting the 20%
+  budget and choosing a selector per turn.** `recompute_split<P>` spends the selector budget on every
+  special token first, then P% of it on recency, then the evidence ranker's units
+  (`LabelRunner.split_spans`; a segment name may now end in a number, `schema.CONDITION_RE`).
+  `STUDY=split20` (~2.7 h on an A40, one pass, rare20's 120 conversations) ran split0/25/50 against
+  `tail` and `predicted`. **No split beats recency on accuracy** (no paired difference significant);
+  **split25 / split50 have the lowest KL of any 20% selector** (split25 0.069 / 0.125 / 0.071 against
+  recency's 0.133 / 0.132 / 0.078; significant against recency on ConvFinQA only, against the ranker
+  on all three).
+  The run also checks the one-pass path: `tail`/`predicted` match rare20's span-by-span KL to three
+  decimals on all 120 conversations, and `recompute_special` matches the 2026-11-30 run turn for turn
+  (same tokens, 97–99% identical outputs; TTFT 450–1,124 ms → 93–123 ms). `python -m
+  kvroute.predict.selector_router` (CPU, from records, cross-validated by conversation) learns which
+  selector to use per turn; on split20's five it beats the best fixed selector on its own target in 1
+  of 18 runs and loses in 2 (3 targets × ridge/trees × 3 benchmarks), i.e. **nothing**. Use a fixed
+  selector. Reports `archive/preliminary/results/split20_2026-12-02.*`, `archive/preliminary/results/selector_router_split20_*`; records on
+  Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.
@@ -53,6 +176,7 @@ At each turn of a conversation a **router** chooses a **target model** and a **h
 | `text` | a summary of the history, written by the source model, cold-prefilled |
 | `hybrid_N` | translate the prefix, cold-prefill the last `N` tokens |
 | `resume_N` | switch to a model that served an **earlier** turn: it still holds a valid cache prefix, so only the `N`-token gap since then is prefilled |
+| `recompute_S` | translate the history, but let the target recompute one **part** of it, segment `S` (`system`, `dialogue`, an adapter-declared part such as ConvFinQA's `table`, or the scattered `questions` / `answers` / `special` tokens), in order, keeping the rest translated. `hybrid_N` asks how much to rebuild; this asks which part |
 | `nohist` | **the quality floor**, not a handoff: the system message and this turn's user message only, no earlier turns. On CoQA/QuAC the passage is in the system message, so this is "passage + question" |
 
 `nohist` (added 2026-11-27) brackets quality from below, as `cold` does from above, so a handoff is
@@ -226,9 +350,12 @@ validates — do not hand-build these dicts.
 
 Field notes:
 
-- `condition` — `warm` | `cold` | `translated` | `text` | `nohist` | `hybrid_N` | `resume_N`. `N` lives in the string
-  (`hybrid_64`) and is read back via the `.hybrid_n` property. `.is_translating` is true for
-  `translated` and every `hybrid_N`.
+- `condition` — `warm` | `cold` | `translated` | `text` | `nohist` | `hybrid_N` | `resume_N` | `recompute_S`. `N` lives in the string
+  (`hybrid_64`) and is read back via the `.hybrid_n` property; `S` via `.segment`. `.is_translating` is true for
+  `translated`, every `hybrid_N` and every `recompute_S`. **Ask `schema.is_translating_condition`**, never match
+  prefixes: labels/ and route/ all do, so a new translating condition cannot be missed by one stage.
+  `recompute_S` records are kept out of the router's tables by living in their own files (the
+  `labels_recompute_*` configs); predict/ ignores them (`condition_kind` is `recompute`, not in LOSSY_KINDS).
 - `src_model` / `tgt_model` — **slugs**, not HF ids; the mapping is `schema.MODEL_SLUGS`. An
   unregistered slug is a validation error, so typos cannot reach the data.
 - `translator` — e.g. `ridge_k8`. Set iff the condition translates.
@@ -611,26 +738,40 @@ kvroute/
   schema.py     TurnRecord + RunMeta
   config.py     `defaults: base` merge, {interpolation}, config_sha256
   provenance.py git sha / RunMeta / the JSONL reader+writer every stage uses
+  check_staged.py  reads every file of a staged checkpoint back (empty / truncated downloads)
+  manifest.py   checksums + library versions of a fitted-model archive, verified on each pod
   translate/    A: pair.py (loading + compat checks), ridge.py (fit/apply/save/load),
                    shards.py (activations to disk), fit.py (CLI)
   labels/       A: run.py (conditions -> turn records), safety.py (the is_safe rule),
                    validate.py (exhibit T1), gap_probe.py (capability gap on gold history,
-                   vLLM; --rescore), gap.py (the same on a downgrade's own-history records)
-  predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features)
+                   vLLM; --rescore), gap.py (the same on a downgrade's own-history records),
+                   rebuild.py (how much / which part of a translated cache to rebuild),
+                   budget.py (loss and TTFT across selector budgets)
+  predict/      B: features.py (pre-commit inputs + leakage guard), train.py (F3, T2 features),
+                   evidence.py / evidence_model.py (what to rebuild), selector_router.py (#9:
+                   which selector, per turn),
+                   evidence_neural.py (evidence rankers #2 and #3: dense, cross-encoder),
+                   xenc_ranker.py (#3 served live: recompute_xenc, recompute_precisexenc),
+                   evidence_3b.py / evidence_3b_eval.py / attn_ranker.py / attn_rows.py (#4, #5)
   route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
                    mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
-  figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline)
+  figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline),
+                   f6_headline.py (the selector headline charts, from committed results),
+                   f5_rebuild.py (how much / which part of a translated cache to rebuild)
   data/         gitignored: turn records, shards, fitted translators
 configs/        one YAML per experiment, all inheriting base.yaml
 splits/         committed conv_id lists, one file per benchmark
 tests/          CPU tests on tiny Llamas; GPU tests marked `gpu`
 tests/fixtures/ dryrun_conversations.jsonl, for --dry-run and the CPU tests
 slurm/          env.sh + sbatch scripts for the HPC cluster (logs/ gitignored)
-preliminary_experiments/   the three pre-proposal experiments (exp1 TTFT, exp2 traces,
-                           exp3 KV translate) + their RESULTS.md. Frozen; not linted.
+results/        committed reports of the main question's latest runs (fulldev, test05/20, rebuild)
+plots/          their figures (f5_rebuild) and the benchmark-shape plots
+archive/router/        the per-turn router's outputs, plots and runbook (code stays in kvroute/)
+archive/preliminary/   exp1-3 (experiments/: the three pre-proposal experiments, frozen) and the
+                       30-60-conversation selector studies superseded by fulldev. Not linted.
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
 third_party_mtrouter/      vendored, commit ee9e457, unmodified. MTRouter's estimator and rule only.
 ```
@@ -837,8 +978,25 @@ CONFIG=gap_probe_convfinqa bash runpod_gap_probe.sh  # e.g.: CPU suite, the prob
   fine-grained ones cannot reach a repo owned by another personal account, and a classic `repo`
   token opens every repo you can access, so revoke it after.
 - **`runpod_gap_probe.sh`** stops the pod like the queue, after `HOLD_MIN` (20) minutes to copy
-  results off (`touch logs/KEEP_POD` keeps it up; `HOLD_MIN=0` for an unattended night). The stop
-  itself has still not run on a real pod: check the console says Stopped.
+  results off (`touch logs/KEEP_POD` keeps it up; `HOLD_MIN=0` for an unattended night). Both it and
+  `runpod_rebuild.sh` **delete a `logs/KEEP_POD` left by an earlier run** at start: `logs/` lives on
+  `/workspace`, and on 2026-11-30 the pilot's KEEP_POD was still there and would have kept the pod
+  up all night.
+- **The in-pod stop, 2026-11-30:** `runpodctl` on the pod (1.14) answered `Unauthorized` / 401 to
+  `get pod`, with the pod's own key and with an account key, so the preflight warned; yet the run's
+  log ends at `stopping pod` with no failure after it, which is what a successful stop looks like
+  (the process dies with the pod). Not yet confirmed from the console. Whether the account key was
+  set to Restricted or All when it got the 401 is not known; `runpodctl` uses the GraphQL API, which
+  a Restricted key may not cover, so create one with **All** and delete it, and the `RunPod-Key-Go`
+  SSH key that `runpodctl config` registers, after the run.
+- **Three things `/workspace` broke on 2026-11-30, now handled:** uv's cache had defaulted to
+  `/workspace/.cache/uv`, where unpacking a wheel failed on `chmod` (`setup_cluster.sh` now puts it
+  beside the venv); `hf download` onto `/workspace` left **every file of the 3B and the 8B empty**
+  without failing, so the labels run died on "config.json is not a valid JSON file"
+  (`stage_models.sh` now downloads with Xet off, which fixed it, and reads every file back with
+  `python -m kvroute.check_staged`, which the rebuild preflight also runs); and the stale KEEP_POD
+  above. In the web terminal, paste with Ctrl+Shift+V: Ctrl+V can paste nothing, which `read -s`
+  hides.
 
 #### Records made before the Runpod pass
 

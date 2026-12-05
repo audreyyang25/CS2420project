@@ -1,0 +1,6 @@
+BM25 evidence retrieval at 1x the evidence's size (query: this question + 1 earlier + the previous gold answer)
+benchmark  turns units |                    coverage |                   precision |                   top-1 hit
+                       |        bm25  random  oracle |        bm25  random  oracle |        bm25  random  oracle
+convfinqa   1841    30 |        0.43    0.09    1.00 |        0.37    0.07    0.97 |        0.47    0.07    1.00
+coqa       20043    15 |        0.40    0.09    0.99 |        0.15    0.04    0.41 |        0.39    0.08    1.00
+quac       11656    23 |        0.18    0.07    0.99 |        0.07    0.04    0.61 |        0.16    0.05    1.00

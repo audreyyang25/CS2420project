@@ -165,9 +165,23 @@ def _strip_trailing_cannotanswer(context: str) -> str:
     return text
 
 
-def _conversation(conv_id, benchmark, task_type, passage, questions, golds, instruction, meta=None):
-    """Shared assembly. `golds[t]` is the list of acceptable answers for turn t."""
+def _evidence_in_system(instruction: str, passage: str, evidence) -> list[list[list[int]]] | None:
+    """Per-turn evidence spans, given as [c0, c1) into `passage`, moved into the system message
+    (`_conversation`'s "{instruction}\n\nPassage:\n{passage}"). Spans outside the passage are
+    dropped, so a turn with none gets []. None when the adapter has no evidence."""
+    if evidence is None:
+        return None
+    off = len(f"{instruction}\n\nPassage:\n")
+    return [[[off + c0, off + c1] for c0, c1 in spans if 0 <= c0 < c1 <= len(passage)] for spans in evidence]
+
+
+def _conversation(
+    conv_id, benchmark, task_type, passage, questions, golds, instruction, meta=None, evidence=None
+):
+    """Shared assembly. `golds[t]` is the list of acceptable answers for turn t; `evidence[t]`, if
+    given, the [c0, c1) spans of `passage` annotated as supporting it (see `meta["evidence"]`)."""
     primary = [(g[0] if g else None) for g in golds]
+    ev = _evidence_in_system(instruction, passage, evidence)
     return Conversation(
         conv_id=conv_id,
         benchmark=benchmark,
@@ -183,6 +197,9 @@ def _conversation(conv_id, benchmark, task_type, passage, questions, golds, inst
             "golds": [list(g) for g in golds],
             "n_turns": len(questions),
             "shared_prefix": instruction,
+            # Human-annotated support for each turn's answer, as [c0, c1) spans of `system`:
+            # labels/run.py's recompute_evidence / _decoy / _recent (EVIDENCE_SEGMENTS).
+            **({"evidence": ev} if ev is not None else {}),
         },
     )
 
@@ -215,6 +232,10 @@ def coqa_adapter(
         questions = [str(q) for q in _as_list(row.questions)]
         ans = row.answers
         texts = _as_list(ans.get("input_text") if isinstance(ans, dict) else ans)
+        # answer_start / answer_end: the rationale, the span of the story the annotator marked as
+        # supporting the answer (-1 for "unknown").
+        starts = _as_list(ans.get("answer_start")) if isinstance(ans, dict) else []
+        ends = _as_list(ans.get("answer_end")) if isinstance(ans, dict) else []
         n = min(len(questions), len(texts))
         if n < min_turns:
             continue
@@ -237,6 +258,10 @@ def coqa_adapter(
                 golds=[[t] for t in texts],
                 instruction=COQA_INSTRUCTION,
                 meta={"source": str(row.source)},
+                evidence=[
+                    [[int(starts[i]), int(ends[i])]] if i < len(starts) and i < len(ends) else []
+                    for i in range(n)
+                ],
             )
         )
         if limit and len(convs) >= limit:
@@ -278,12 +303,20 @@ def quac_adapter(
         raw = _as_list(ans.get("texts") if isinstance(ans, dict) else ans)
         # answers.texts is a list (per turn) of lists (per annotator).
         golds = [[str(x) for x in _as_list(t)] or [CANNOTANSWER] for t in raw]
+        # The first annotator's span (the primary gold) is the turn's evidence; CANNOTANSWER has none.
+        raw_starts = _as_list(ans.get("answer_starts")) if isinstance(ans, dict) else []
+        spans = []
+        for i, g in enumerate(golds):
+            st = _as_list(raw_starts[i]) if i < len(raw_starts) else []
+            ok = g[0] != CANNOTANSWER and st and int(st[0]) >= 0
+            spans.append([[int(st[0]), int(st[0]) + len(g[0])]] if ok else [])
         n = min(len(questions), len(golds))
-        questions, golds = questions[:n], golds[:n]
+        questions, golds, spans = questions[:n], golds[:n], spans[:n]
         if drop_unanswerable:
             keep = [i for i in range(n) if golds[i] != [CANNOTANSWER]]
             questions = [questions[i] for i in keep]
             golds = [golds[i] for i in keep]
+            spans = [spans[i] for i in keep]
         if len(questions) < min_turns:
             continue
 
@@ -298,7 +331,14 @@ def quac_adapter(
             if f in has and getattr(row, f, None)
         ]
         if head:
+            shift = len("\n".join(head) + "\n\n")
             passage = "\n".join(head) + "\n\n" + passage
+            spans = [[[c0 + shift, c1 + shift] for c0, c1 in sp] for sp in spans]
+        # A few raw offsets do not point at their own text (~1%): find the text instead, or drop it.
+        for i, sp in enumerate(spans):
+            if sp and passage[sp[0][0] : sp[0][1]] != golds[i][0]:
+                c0 = passage.find(golds[i][0])
+                spans[i] = [[c0, c0 + len(golds[i][0])]] if c0 >= 0 else []
         n_cannot = sum(1 for g in golds if g == [CANNOTANSWER])
         convs.append(
             _conversation(
@@ -310,6 +350,7 @@ def quac_adapter(
                 golds=golds,
                 instruction=QUAC_INSTRUCTION,
                 meta={"dialogue_id": str(row.dialogue_id), "n_cannotanswer": n_cannot},
+                evidence=spans,
             )
         )
         if limit and len(convs) >= limit:

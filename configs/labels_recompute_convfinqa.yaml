@@ -1,0 +1,34 @@
+# Experiment: how much of a translated cache to rebuild, and which part, on ConvFinQA (2026-11-29).
+# hybrid_N sweeps HOW MUCH (the last N history tokens recomputed by the target); recompute_S asks
+# WHICH PART (S = system: the report; dialogue: every earlier turn; pretext / table / posttext: one
+# part of the report, from the adapter's meta["segments"]; questions / answers: the text of every
+# earlier user / assistant turn; special: the chat template's special tokens, the translator's
+# known weak spot). Every handoff is judged against cold on the same target, so this needs no
+# capability gap between the models. 3B -> 8B, src rollout only. Compare parts per token rebuilt:
+# they differ in size, and the scattered ones (questions, answers, special) take many small
+# forward passes, so their TTFT is an upper bound (see LabelRunner.rebuild_spans).
+#
+#   python -m kvroute.labels.run --config labels_recompute_convfinqa --rollout src --split dev --limit 60
+#   python -m kvroute.labels.rebuild 'kvroute/data/recompute/labels_recompute_*.src*.jsonl' \
+#       --out kvroute/data/recompute/rebuild
+#
+# Dev, not test: this characterises handoffs, and a hybrid level later chosen from it must not have
+# been chosen on test. Writes under kvroute/data/recompute/, outside the `labels_primary*` globs, so
+# the router and the predictor never read these records. A hybrid_N with N >= the history is just
+# cold: run.py skips it on that turn with a [skip] line. Needs the 3B -> 8B translator.
+defaults: base
+benchmarks: [convfinqa]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, hybrid_16, hybrid_32, hybrid_64, hybrid_128, hybrid_256, hybrid_512, hybrid_1024,
+             recompute_system, recompute_dialogue, recompute_pretext, recompute_table, recompute_posttext,
+             recompute_questions, recompute_answers, recompute_special, nohist]
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 128, temperature: 0.0}   # ConvFinQA's prompt asks for one number
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_recompute_convfinqa.jsonl

@@ -53,7 +53,7 @@ import numpy as np
 from kvroute.config import REPO, load_config
 from kvroute.route import policies as P
 from kvroute.route.estimates import LossModel
-from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord
+from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord, is_translating_condition
 
 log = logging.getLogger("kvroute.route.live")
 
@@ -218,7 +218,7 @@ class LiveRouter:
         runner = self.into(to) if prev == to else self.runners[(prev, to)]
         model = runner.pair.load("tgt")
         H, n_prompt = len(hist_ids), len(prompt_ids)
-        translating = cond == "translated" or cond.startswith("hybrid_")
+        translating = is_translating_condition(cond)
         tgt_cache = src_cache = None
         actual = cond
         if prev == to:
@@ -429,7 +429,7 @@ def load_runners(cfg) -> dict:
         tr = None
         if ckpt and (REPO / ckpt).exists():
             tr = RidgeTranslator.load(REPO / ckpt, device=pair.device).bind(pair)
-        elif any(h == "translated" or h.startswith("hybrid_") for h in cfg["handoffs"]):
+        elif any(is_translating_condition(h) for h in cfg["handoffs"]):
             log.warning(
                 "[live] no translator for %s at %s: its translating handoffs are unavailable", name, ckpt
             )

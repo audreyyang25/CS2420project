@@ -1,0 +1,31 @@
+# Experiment: RaReCache's token selector (Sarkar et al. 2026, arXiv 2610.11358; reimplemented in
+# kvroute.translate.rare) against ours, on multi-turn benchmarks (2026-12-01). Same pair, translator
+# and dev conversations as labels_retrieved_*.
+#   recompute_rare        the positions their rank-disagreement score ranks highest (reads only the
+#                         translation: never the question, never the target)
+#   recompute_retrieved   BM25's choice from the question; recompute_evidence the annotated ceiling
+#   recompute_predicted   a ranker trained on the train split's annotations (predict/evidence_model.py)
+#   *_dialogue            each plus every earlier turn
+# Budget: 20% of the translatable history for both selectors, RaReCache's recommended low end
+#   recompute_tail        recency at the same 20%
+# Needs the basis first: python -m kvroute.translate.rare --config labels_rare20_convfinqa
+#
+#   python -m kvroute.labels.run --config labels_rare20_convfinqa --rollout src --split dev --limit 60
+defaults: base
+benchmarks: [convfinqa]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_evidence, recompute_retrieved, recompute_predicted,
+             recompute_rare, recompute_rare_dialogue, recompute_predicted_dialogue, recompute_dialogue, nohist]
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+selector: {fraction: 0.2}   # both selectors rebuild 20% of the history: RaReCache's recommended low end
+rare: {basis: kvroute/data/translators/primary_ridge_k8/rare, r: 128}
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 128, temperature: 0.0}   # as labels_recompute_convfinqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_rare20_convfinqa.jsonl

@@ -1,0 +1,21 @@
+{
+ "meta": {
+  "git_sha": "4d22c04f1a3bd0ee5a0e1d0fc41005fabd27c4d6",
+  "git_dirty": true,
+  "config_name": "figures/f6_headline",
+  "config_sha256": "a4bf13a23d4f77ad8bb27cc2cbfd232ebae08e22e7c310f5108f4f2838d24047",
+  "seed": 0,
+  "created_utc": "2026-12-02T14:47:34Z",
+  "kvroute_version": "0.1.0",
+  "host": "dhcp-10-250-60-33.harvard.edu",
+  "gpu": null,
+  "notes": "sha256 is of the source files' sha256s"
+ },
+ "sources": {
+  "results/rare20_2026-12-01.csv": "eff47b0a50fd18e1fb6fd5099c24f860438f5032f0956c05352570d75b6573dd",
+  "results/rare20_onepass_2026-12-02.csv": "07a527a5c145a334fa2e4cfa122e35bb1eec0a77997b75e3af3c2ac8595c9872",
+  "results/rare20_onepass_timing_2026-12-02.csv": "f3c58bc9cb0c525a8c577578da8f36abde12167395a753f0667133d13b6a12aa",
+  "results/evidence_neural_dev.json": "996b49ad4abe6be7cb752a422178dfc26485f3ea0b97da6ab42f61c93bafe09f",
+  "results/evidence_3b_dev.json": "1ae177e65e0a541cd02328457f904369af85040998ef0a38bfda5a5f2a543765"
+ }
+}

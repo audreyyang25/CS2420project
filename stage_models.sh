@@ -11,6 +11,11 @@ cd "$(dirname "$0")"
 : "${HF_HOME:?set HF_HOME (same value setup_cluster.sh used)}"
 : "${HF_TOKEN:?set HF_TOKEN -- both meta-llama repos are gated}"
 export HF_HUB_ENABLE_HF_TRANSFER=1
+# Xet off: on a Runpod pod (2026-11-30) staging onto the /workspace volume left every file of the 3B
+# and the 8B EMPTY (0 bytes), and nothing failed until the first model load. A retry with Xet off
+# wrote them correctly; the root cause is not established. Plain HTTP is slower, not less correct.
+# The check after the downloads (kvroute.check_staged) catches the failure either way.
+export HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET:-1}"
 mkdir -p "$HF_HOME"
 
 # ~93 GB total: 3B ~6, 8B ~16, 70B-FP8 ~71. FP8 needs Hopper (sm_89+) at run time; it is the
@@ -22,10 +27,38 @@ MODELS=(
 # STAGE_70B=0 skips the ~71 GB 70B: for a pod or machine that only runs the 3B/8B pairs.
 # (STAGE_CALIB=0, further down, skips the UltraChat calibration texts the same way.)
 [[ "${STAGE_70B:-1}" == 1 ]] && MODELS+=(RedHatAI/Meta-Llama-3.1-70B-Instruct-FP8)
+# A complete model is NEVER downloaded again, and a broken one is deleted and fetched into an empty
+# folder. Twice on Runpod's /workspace (2026-11-30, 2026-12-01), `hf download` run over a cache that
+# was already complete (it reported 0 bytes to fetch) left every file of both models EMPTY, Xet off
+# or not; a fresh download into an empty folder wrote them correctly both times. The mechanism is
+# not established, so the rule is: never touch a good cache.
+HUB="${HF_HUB_CACHE:-$HF_HOME/hub}"
 for m in "${MODELS[@]}"; do
+  if python -m kvroute.check_staged "$m" >/dev/null 2>&1; then
+    echo "[stage] $m: already complete here, not downloading it again"
+    continue
+  fi
+  dir="$HUB/models--${m//\//--}"
+  if [[ -d "$dir" ]]; then
+    echo "[stage] $m: incomplete or broken here -- deleting $dir and downloading it fresh"
+    rm -rf "$dir"
+  fi
   echo "[stage] $m"
   hf download "$m" --exclude "original/*" >/dev/null
 done
+# Every file of every model read back: an empty or truncated download fails HERE, not in a GPU job.
+python -m kvroute.check_staged "${MODELS[@]}" \
+  || { echo "[stage] FAILED: a model is incomplete -- delete the folder named above and rerun" >&2; exit 1; }
+
+# The evidence rankers' small encoders (~0.3 GB): recompute_xenc and predict/xenc_ranker read them,
+# and pods run offline (HF_HUB_OFFLINE=1), so they are staged here. STAGE_ENCODERS=0 skips them.
+if [[ "${STAGE_ENCODERS:-1}" == 1 ]]; then
+  for m in BAAI/bge-small-en-v1.5 cross-encoder/ms-marco-MiniLM-L-6-v2; do
+    echo "[stage] $m"
+    hf download "$m" --exclude "onnx/*" "openvino/*" >/dev/null ||
+      echo "[stage] WARNING: $m did not download; recompute_xenc will fail without it" >&2
+  done
+fi
 
 # ---- benchmarks ------------------------------------------------------------------------------
 # CoQA and QuAC are STATIC datasets: download and done. ScienceWorld and tau2 are ENVIRONMENTS --

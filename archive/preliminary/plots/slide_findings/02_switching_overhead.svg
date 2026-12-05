@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="864pt" height="504pt" viewBox="0 0 864 504" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-05T10:53:37.172107</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 504 
+L 864 504 
+L 864 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 164.16 385.56 
+L 820.8 385.56 
+L 820.8 136.08 
+L 164.16 136.08 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <path d="M 164.16 385.56 
+L 164.16 136.08 
+" clip-path="url(#pce5becaa87)" style="fill: none; stroke: #e3e8ec; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_2"/>
+     <g id="text_1">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #52616d" x="164.16" y="406.956484" transform="rotate(-0 164.16 406.956484)">0%</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_3">
+      <path d="M 328.32 385.56 
+L 328.32 136.08 
+" clip-path="url(#pce5becaa87)" style="fill: none; stroke: #e3e8ec; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_4"/>
+     <g id="text_2">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #52616d" x="328.32" y="406.956484" transform="rotate(-0 328.32 406.956484)">25%</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <path d="M 492.48 385.56 
+L 492.48 136.08 
+" clip-path="url(#pce5becaa87)" style="fill: none; stroke: #e3e8ec; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6"/>
+     <g id="text_3">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #52616d" x="492.48" y="406.956484" transform="rotate(-0 492.48 406.956484)">50%</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_7">
+      <path d="M 656.64 385.56 
+L 656.64 136.08 
+" clip-path="url(#pce5becaa87)" style="fill: none; stroke: #e3e8ec; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8"/>
+     <g id="text_4">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #52616d" x="656.64" y="406.956484" transform="rotate(-0 656.64 406.956484)">75%</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_9">
+      <path d="M 820.8 385.56 
+L 820.8 136.08 
+" clip-path="url(#pce5becaa87)" style="fill: none; stroke: #e3e8ec; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_10"/>
+     <g id="text_5">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #52616d" x="820.8" y="406.956484" transform="rotate(-0 820.8 406.956484)">100%</text>
+     </g>
+    </g>
+    <g id="text_6">
+     <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #18252f" x="492.48" y="436.957656" transform="rotate(-0 492.48 436.957656)">Share of estimated prompt-processing time</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_11"/>
+     <g id="text_7">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; fill: #18252f" transform="translate(116.409219 204.032141)">BFCL</text>
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; fill: #18252f" transform="translate(82.734219 222.036243)">(tool use)</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_12"/>
+     <g id="text_8">
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; fill: #18252f" transform="translate(82.7225 312.502292)">UltraChat</text>
+      <text style="font-size: 15px; font-family: 'DejaVu Sans'; fill: #18252f" transform="translate(45.510781 330.506394)">(conversation)</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 164.16 229.906174 
+L 638.362566 229.906174 
+L 638.362566 183.264261 
+L 164.16 183.264261 
+z
+" clip-path="url(#pce5becaa87)" style="fill: #e4eaf0"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 164.16 338.375739 
+L 806.92635 338.375739 
+L 806.92635 291.733826 
+L 164.16 291.733826 
+z
+" clip-path="url(#pce5becaa87)" style="fill: #e4eaf0"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 638.362566 229.906174 
+L 820.8 229.906174 
+L 820.8 183.264261 
+L 638.362566 183.264261 
+z
+" clip-path="url(#pce5becaa87)" style="fill: #c95a29"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 806.92635 338.375739 
+L 820.8 338.375739 
+L 820.8 291.733826 
+L 806.92635 291.733826 
+z
+" clip-path="url(#pce5becaa87)" style="fill: #c95a29"/>
+   </g>
+   <g id="text_9">
+    <text style="font-weight: 700; font-size: 21px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="729.581283" y="212.040296" transform="rotate(-0 729.581283 212.040296)">27.8%</text>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #c95a29" x="808.863175" y="271.106783" transform="rotate(-0 808.863175 271.106783)">2.1% from switching</text>
+   </g>
+   <g id="legend_1">
+    <g id="patch_7">
+     <path d="M 169.2936 107.761969 
+L 186.1936 107.761969 
+L 186.1936 98.661969 
+L 169.2936 98.661969 
+z
+" style="fill: #e4eaf0"/>
+    </g>
+    <g id="text_11">
+     <text style="font-size: 13px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #18252f" x="196.5936" y="107.761969" transform="rotate(-0 196.5936 107.761969)">Process each new turn</text>
+    </g>
+    <g id="patch_8">
+     <path d="M 369.215319 107.761969 
+L 386.115319 107.761969 
+L 386.115319 98.661969 
+L 369.215319 98.661969 
+z
+" style="fill: #c95a29"/>
+    </g>
+    <g id="text_12">
+     <text style="font-size: 13px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #18252f" x="396.515319" y="107.761969" transform="rotate(-0 396.515319 107.761969)">Extra work from switching</text>
+    </g>
+   </g>
+  </g>
+  <g id="text_13">
+   <text style="font-weight: 700; font-size: 24px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #18252f" x="47.52" y="48.47625" transform="rotate(-0 47.52 48.47625)">Switching overhead depends on the workload</text>
+  </g>
+  <g id="text_14">
+   <text style="font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #52616d" x="47.52" y="79.437656" transform="rotate(-0 47.52 79.437656)">Switches caused 28% of estimated prompt-processing time on BFCL</text>
+  </g>
+  <g id="text_15">
+   <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #52616d" x="47.52" y="464.478281" transform="rotate(-0 47.52 464.478281)">Simulation with a simple escalation rule: 200 BFCL traces and 1,000 UltraChat conversations.</text>
+  </g>
+  <g id="text_16">
+   <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #52616d" x="47.52" y="484.638281" transform="rotate(-0 47.52 484.638281)">Prompt processing only, not total response time. Latency fitted from H200 measurements; no cache eviction.</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pce5becaa87">
+   <rect x="164.16" y="136.08" width="656.64" height="249.48"/>
+  </clipPath>
+ </defs>
+</svg>

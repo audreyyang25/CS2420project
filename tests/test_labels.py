@@ -6,6 +6,7 @@ the teacher-forced KL and the record validation are all exercised without a GPU.
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import numpy as np
@@ -1335,3 +1336,1156 @@ def test_runner_rejects_a_timing_block_that_measures_nothing():
 
     with pytest.raises(ValueError):
         LabelRunner(None, None, timing_repeats=0)
+
+
+# ------------------------------------------------------------------- recompute_S: which part to rebuild
+
+
+def _conv_with_segments():
+    from kvroute.bench.base import Conversation
+
+    shared = "answer briefly"
+    system = shared + "\n\nReport:\nrevenue rose\nTable:\n2009 | 7\nsee note"
+    t0 = system.index("Table:")
+    return Conversation(
+        conv_id="seg1",
+        benchmark="stub",
+        task_type="chat",
+        system=system,
+        user_turns=["what rose?", "by how much?"],
+        meta={"shared_prefix": shared, "segments": {"table": [t0, t0 + len("Table:\n2009 | 7")]}},
+    )
+
+
+def _setup_segments(runner):
+    import torch
+
+    runner.shared_prefix_resident = True
+    conv = _conv_with_segments()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    x = torch.tensor([hist_ids])
+    with torch.no_grad():
+        src_cache = runner.pair.src(input_ids=x, use_cache=True).past_key_values
+        true = runner.pair.tgt(input_ids=x, use_cache=True).past_key_values
+    return conv, history, hist_ids, prompt_ids, src_cache, true
+
+
+def _layers(cache):
+    from kvtransfer.hf import cache_layer, cache_num_layers
+
+    return [cache_layer(cache, li) for li in range(cache_num_layers(cache))]
+
+
+def test_recompute_conditions_are_translating_and_named_by_segment():
+    from kvroute.labels.run import conditions_for_rollout
+    from kvroute.schema import CONDITION_RE, is_translating_condition
+
+    for c in ("recompute_table", "recompute_system", "recompute_dialogue"):
+        assert CONDITION_RE.match(c) and is_translating_condition(c)
+    for bad in ("recompute_", "recompute_Table", "recompute_1"):
+        assert not CONDITION_RE.match(bad)
+    assert not is_translating_condition("cold") and not is_translating_condition("resume_4")
+    assert "recompute_table" in conditions_for_rollout(["cold", "recompute_table"], "src")
+    assert "recompute_table" not in conditions_for_rollout(["cold", "recompute_table"], "tgt")
+    rec = _rec(condition="recompute_table", translator="ridge_k8", translate_ms=1.0)
+    assert (rec.condition_kind, rec.segment, rec.is_translating, rec.hybrid_n) == (
+        "recompute",
+        "table",
+        True,
+        None,
+    )
+    with pytest.raises(ValueError):
+        _rec(condition="recompute_table", translator=None)  # a translating condition names its translator
+
+
+@needs_torch
+def test_segment_spans_follow_the_characters(runner_and_conv):
+    """The stub tokenizer is one token per character, so the spans can be checked exactly."""
+    runner, _, _ = runner_and_conv
+    conv, _, hist_ids, _, _, _ = _setup_segments(runner)
+    head = len(runner.chat_ids([{"role": "system", "content": ""}]))  # BOS + the role tag
+    sys_end = len(runner.chat_ids([{"role": "system", "content": conv.system}]))
+    c0, c1 = conv.meta["segments"]["table"]
+    assert runner.segment_span(conv, hist_ids, "table") == (head + c0, head + c1)
+    assert runner.segment_span(conv, hist_ids, "system") == (head + len("answer briefly"), sys_end)
+    assert runner.segment_span(conv, hist_ids, "dialogue") == (sys_end, len(hist_ids))
+    runner.shared_prefix_resident = False
+    assert runner.segment_span(conv, hist_ids, "system")[0] == head, "no resident prefix: the whole message"
+    with pytest.raises(RuntimeError, match="no segment"):
+        runner.segment_span(conv, hist_ids, "footnotes")
+
+
+@needs_torch
+def test_recompute_dialogue_is_hybrid_of_the_same_length(runner_and_conv):
+    """Two names for one cache: rebuilding every earlier turn = hybrid_N with N = their length."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache, _ = _setup_segments(runner)
+    a, b = runner.segment_span(conv, hist_ids, "dialogue")
+    out_r = runner.build_target_cache("recompute_dialogue", hist_ids, prompt_ids, src_cache, conv, 1, history)
+    out_h = runner.build_target_cache(f"hybrid_{b - a}", hist_ids, prompt_ids, src_cache, conv, 1, history)
+    assert torch.allclose(out_r[0], out_h[0], atol=1e-5), "same first-token logits"
+    assert out_r[2] == out_h[2] and out_r[5] == out_h[5], "same length and prefill tokens"
+    for (kr, vr), (kh, vh) in zip(_layers(out_r[1]), _layers(out_h[1]), strict=True):
+        assert torch.allclose(kr, kh, atol=1e-5) and torch.allclose(vr, vh, atol=1e-5)
+
+
+@needs_torch
+def test_recompute_system_makes_the_document_exact_and_keeps_the_dialogue_translated(runner_and_conv):
+    """The resident prefix is exact and the document is computed on top of it, so everything up to
+    the end of the system message is the target's own KV; the dialogue stays translated."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache, true = _setup_segments(runner)
+    a, b = runner.segment_span(conv, hist_ids, "system")
+    H = len(hist_ids)
+    _, cache, past, _, _, prefill_tokens = runner.build_target_cache(
+        "recompute_system", hist_ids, prompt_ids, src_cache, conv, 1, history
+    )
+    translated = runner.tr.apply(src_cache, n_tokens=H)
+    assert past == H + len(prompt_ids) and prefill_tokens == (b - a) + len(prompt_ids)
+    for (k, v), (kt, vt), (tk, tv) in zip(_layers(cache), _layers(true), _layers(translated), strict=True):
+        assert torch.allclose(k[:, :, :b], kt[:, :, :b], atol=1e-5), "document exact"
+        assert torch.allclose(v[:, :, :b], vt[:, :, :b], atol=1e-5)
+        assert torch.equal(k[:, :, b:H], tk[:, :, b:H]), "dialogue untouched"
+        assert torch.equal(v[:, :, b:H], tv[:, :, b:H])
+
+
+@needs_torch
+def test_recompute_of_an_inner_segment_changes_only_that_segment(runner_and_conv):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache, _ = _setup_segments(runner)
+    a, b = runner.segment_span(conv, hist_ids, "table")
+    H, P = len(hist_ids), len(runner.shared_prefix_ids(conv))
+    out = runner.build_target_cache("recompute_table", hist_ids, prompt_ids, src_cache, conv, 1, history)
+    translated = runner.tr.apply(src_cache, n_tokens=H)
+    for (k, _), (tk, _) in zip(_layers(out[1]), _layers(translated), strict=True):
+        assert torch.equal(k[:, :, P:a], tk[:, :, P:a]), "before the segment: translated (after the prefix)"
+        assert not torch.allclose(k[:, :, a:b], tk[:, :, a:b], atol=1e-5), "the segment: recomputed"
+        assert torch.equal(k[:, :, b:H], tk[:, :, b:H]), "after the segment: translated, untouched"
+
+
+@needs_torch
+def test_run_turn_records_recompute_and_skips_an_unknown_segment(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_segments()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    conds = ["cold", "recompute_table", "recompute_dialogue", "recompute_footnotes"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert set(by) == {"cold", "recompute_table", "recompute_dialogue"}, "an unknown segment is skipped"
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    a, b = runner.segment_span(conv, hist_ids, "table")
+    r = by["recompute_table"]
+    assert r.translator == runner.tr.name and r.translate_ms >= 0
+    assert r.prefill_tokens == (b - a) + len(prompt_ids)
+    assert r.kl_cold_vs_cond is not None and r.kl_cold_vs_cond >= 0
+
+
+# --------------------------------------------- recompute_S, scattered: questions / answers / special
+
+
+def test_runs_and_lcp():
+    from kvroute.labels.run import _lcp, _runs
+
+    assert _runs([3, 4, 5, 9]) == [(3, 6), (9, 10)] and _runs([]) == []
+    assert _lcp([1, 2, 3], [1, 2, 4]) == 2 and _lcp([1, 2], [1, 2, 3]) == 2
+
+
+@needs_torch
+def test_question_and_answer_spans_are_exactly_their_text(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _, _ = _setup_segments(runner)
+    enc = runner.pair.tok.encode
+    (q,) = runner.segment_spans(conv, hist_ids, history, "questions")
+    (a,) = runner.segment_spans(conv, hist_ids, history, "answers")
+    assert hist_ids[q[0] : q[1]] == enc("what rose?")[1:]
+    assert hist_ids[a[0] : a[1]] == enc("revenue")[1:]
+    assert q[1] <= a[0], "the question comes first, and the two never overlap"
+
+
+@needs_torch
+def test_special_spans_are_the_tokenizers_special_tokens(runner_and_conv):
+    """The stub has no special tokens of its own; mark its role-tag brackets special instead."""
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _, _ = _setup_segments(runner)
+    lt, gt = runner.pair.tok.encode("<")[1], runner.pair.tok.encode(">")[1]
+    runner._special = {lt, gt}
+    spans = runner.segment_spans(conv, hist_ids, history, "special")
+    covered = {i for a, b in spans for i in range(a, b)}
+    floor = len(runner.shared_prefix_ids(conv))
+    assert covered == {i for i, t in enumerate(hist_ids) if t in (lt, gt) and i >= floor}
+    with pytest.raises(RuntimeError, match="empty"):
+        runner._special = set()
+        runner._span_memo.clear()
+        runner.segment_spans(conv, hist_ids, history, "special")
+
+
+@needs_torch
+def test_rebuilding_everything_after_the_prefix_reproduces_the_targets_own_cache(runner_and_conv):
+    """Spans are rebuilt in order, each on top of the ones before, so two adjacent spans covering
+    the whole history after the exact prefix must give exactly what the target computes itself."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, _, hist_ids, _, src_cache, true = _setup_segments(runner)
+    P, H = len(runner.shared_prefix_ids(conv)), len(hist_ids)
+    m = (P + H) // 2
+    cache, _, _ = runner.rebuild_spans(src_cache, conv, hist_ids, [(P, m), (m, H)])
+    for (k, v), (kt, vt) in zip(_layers(cache), _layers(true), strict=True):
+        assert k.shape[2] == H
+        assert torch.allclose(k, kt, atol=1e-5) and torch.allclose(v, vt, atol=1e-5)
+
+
+@needs_torch
+def test_a_scattered_rebuild_changes_only_its_spans(runner_and_conv):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache, _ = _setup_segments(runner)
+    P, H = len(runner.shared_prefix_ids(conv)), len(hist_ids)
+    spans = runner.segment_spans(conv, hist_ids, history, "questions") + runner.segment_spans(
+        conv, hist_ids, history, "answers"
+    )
+    cache, _, _ = runner.rebuild_spans(src_cache, conv, hist_ids, spans)
+    translated = runner.tr.apply(src_cache, n_tokens=H)
+    inside = {i for a, b in spans for i in range(a, b)}
+    outside = [i for i in range(P, H) if i not in inside]
+    for (k, _), (tk, _) in zip(_layers(cache), _layers(translated), strict=True):
+        assert torch.equal(k[:, :, outside], tk[:, :, outside]), "outside the spans: translated, untouched"
+        ins = sorted(inside)
+        assert not torch.allclose(k[:, :, ins], tk[:, :, ins], atol=1e-5), "inside: recomputed"
+
+
+@needs_torch
+def test_run_turn_records_questions_and_answers(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    runner.shared_prefix_resident = True
+    conv = _conv_with_segments()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    conds = ["cold", "recompute_questions", "recompute_answers", "recompute_special"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    # the stub tokenizer has no special tokens, so recompute_special is empty here and skipped
+    assert set(by) == {"cold", "recompute_questions", "recompute_answers"}
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    for name in ("questions", "answers"):
+        spans = runner.segment_spans(conv, hist_ids, history, name)
+        rec = by[f"recompute_{name}"]
+        assert rec.prefill_tokens == sum(b - a for a, b in spans) + len(prompt_ids)
+        assert rec.segment == name and rec.kl_cold_vs_cond is not None
+
+
+# ------------------------------------- recompute_S from human annotations: evidence / decoy / recent
+
+
+def _conv_with_evidence():
+    from kvroute.bench.base import Conversation
+
+    shared = "answer briefly"
+    doc = "revenue rose sharply this year\nTable:\n2009 | 7\n2010 | 9\nsee note four for the details"
+    system = shared + "\n\nReport:\n" + doc
+    ev = system.index("2010 | 9")
+    return Conversation(
+        conv_id="ev1",
+        benchmark="stub",
+        task_type="chat",
+        system=system,
+        user_turns=["what rose?", "by how much in 2010?"],
+        meta={"shared_prefix": shared, "evidence": [[], [[ev, ev + len("2010 | 9")]]]},
+    )
+
+
+def _setup_evidence(runner):
+    import torch
+
+    runner.shared_prefix_resident = True
+    conv = _conv_with_evidence()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    hist_ids, prompt_ids = runner.split_prompt(conv, 1, history)
+    with torch.no_grad():
+        src_cache = runner.pair.src(input_ids=torch.tensor([hist_ids]), use_cache=True).past_key_values
+    return conv, history, hist_ids, prompt_ids, src_cache
+
+
+def test_union_and_evidence_conditions_are_valid_recompute_conditions():
+    from kvroute.schema import is_translating_condition
+
+    for c in ("recompute_evidence", "recompute_decoy", "recompute_recent", "recompute_evidence_dialogue"):
+        rec = _rec(condition=c, translator="ridge_k8", translate_ms=1.0)
+        assert rec.condition_kind == "recompute" and is_translating_condition(c)
+        assert rec.segment == c[len("recompute_") :]
+    for bad in ("recompute_evidence_", "recompute__dialogue", "recompute_evidence_64"):
+        with pytest.raises(ValueError):
+            _rec(condition=bad, translator="ridge_k8", translate_ms=1.0)
+
+
+@needs_torch
+def test_evidence_spans_are_the_annotated_text(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    (ev,) = runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1)
+    assert hist_ids[ev[0] : ev[1]] == runner.pair.tok.encode("2010 | 9")[1:]
+
+
+@needs_torch
+def test_decoy_and_recent_match_evidence_in_size_and_decoy_avoids_it(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    size = lambda sp: sum(b - a for a, b in sp)  # noqa: E731
+    ev = runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1)
+    decoy = runner.segment_spans(conv, hist_ids, history, "decoy", turn_idx=1)
+    recent = runner.segment_spans(conv, hist_ids, history, "recent", turn_idx=1)
+    assert size(ev) == size(decoy) == size(recent)
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    evset = {i for a, b in ev for i in range(a, b)}
+    for a, b in decoy:
+        assert doc_a <= a < b <= doc_b, "decoys stay in the document"
+        assert not evset & set(range(a, b)), "decoys never sit on the evidence"
+    assert recent == [(len(hist_ids) - size(ev), len(hist_ids))]
+    runner._span_memo.clear()
+    assert runner.segment_spans(conv, hist_ids, history, "decoy", turn_idx=1) == decoy, "seeded"
+
+
+@needs_torch
+def test_union_is_the_merged_runs_of_its_parts(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    ev = runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1)
+    dlg = runner.segment_spans(conv, hist_ids, history, "dialogue", turn_idx=1)
+    both = runner.segment_spans(conv, hist_ids, history, "evidence_dialogue", turn_idx=1)
+    assert {i for a, b in both for i in range(a, b)} == {i for a, b in ev + dlg for i in range(a, b)}
+    assert all(b0 < a1 for (_, b0), (a1, _) in itertools.pairwise(both)), "disjoint and sorted"
+
+
+@needs_torch
+def test_run_turn_records_evidence_and_skips_a_turn_without_any(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, _ = _setup_evidence(runner)
+    conds = ["cold", "recompute_evidence", "recompute_decoy", "recompute_recent"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert set(by) == set(conds)
+    n = sum(b - a for a, b in runner.segment_spans(conv, hist_ids, history, "evidence", turn_idx=1))
+    for c in conds[1:]:
+        assert by[c].prefill_tokens == n + len(prompt_ids), f"{c}: same budget as evidence"
+    conv.meta["evidence"] = [[], []]  # no annotation on this turn: all three are skipped
+    runner._span_memo.clear()
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == {"cold"}
+
+
+# ------------------------------------- recompute_retrieved: BM25's choice of document tokens
+
+
+@needs_torch
+def test_retrieved_spans_fill_the_budget_from_bm25s_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import rank
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    spans = runner.segment_spans(conv, hist_ids, history, "retrieved", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    assert len(covered) == 3 and all(doc_a <= i < doc_b for i in covered)
+    c0, c1 = rank(conv, 1, last_answer="revenue")[0]  # the history's previous answer is "revenue"
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert all(i in top for i in covered), "a 3-token budget is filled from the best-ranked unit"
+
+
+@needs_torch
+def test_run_turn_records_retrieved_at_hybrids_budget(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, prompt_ids, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 4
+    conds = ["cold", "recompute_retrieved", "hybrid_4"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert by["recompute_retrieved"].prefill_tokens == by["hybrid_4"].prefill_tokens == 4 + len(prompt_ids)
+
+
+# --------------------------------- recompute_predicted: the learned evidence ranker's choice
+
+
+class _LastUnitModel:
+    """A stand-in EvidenceModel that ranks the document's last unit first."""
+
+    def rank(self, conv, t, last_answer=None):
+        from kvroute.predict.evidence import units
+
+        return list(reversed(units(conv)))
+
+
+@needs_torch
+def test_predicted_spans_fill_the_budget_from_the_models_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.evidence_model = _LastUnitModel()
+    spans = runner.segment_spans(conv, hist_ids, history, "predicted", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(i in top for i in covered)
+    runner.evidence_model = None
+    runner._span_memo.clear()
+    with pytest.raises(RuntimeError, match="evidence_model"):
+        runner.segment_spans(conv, hist_ids, history, "predicted", turn_idx=1)
+
+
+# ------------------------------- the single-pass rebuild agrees with rebuilding span by span
+
+
+@needs_torch
+@pytest.mark.parametrize(
+    "cond", ["recompute_evidence", "recompute_evidence_dialogue", "recompute_questions", "recompute_attn"]
+)
+def test_single_pass_rebuild_matches_span_by_span(runner_and_conv, cond):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, src_cache = _setup_evidence(runner)
+    runner.attn_ranker = _ReversedRanker()
+    spans = runner.segment_spans(conv, hist_ids, history, cond[len("recompute_") :], 1, src_cache)
+    assert len(spans) >= 1
+    got = {}
+    for single in (False, True):
+        runner.single_pass_rebuild = single
+        logits, cache, past, _, _, n_prefill = runner.build_target_cache(
+            cond, hist_ids, prompt_ids, src_cache, conv, 1, history
+        )
+        got[single] = (logits, cache, past, n_prefill)
+    runner.single_pass_rebuild = False
+    (l0, c0, p0, n0), (l1, c1, p1, n1) = got[False], got[True]
+    assert (p0, n0) == (p1, n1)
+    assert c1.get_seq_length() == c0.get_seq_length() == len(hist_ids) + len(prompt_ids)
+    assert torch.allclose(l0, l1, atol=1e-4), (l0 - l1).abs().max()
+    from kvtransfer.hf import cache_layer, cache_num_layers
+
+    for li in range(cache_num_layers(c0)):
+        for a, b in zip(cache_layer(c0, li), cache_layer(c1, li), strict=True):
+            assert torch.allclose(a.float(), b.float(), atol=1e-4), (li, (a - b).abs().max())
+
+
+@needs_torch
+def test_single_pass_rebuild_of_everything_is_cold(runner_and_conv):
+    """Rebuilding every position after the resident prefix in one pass reproduces cold."""
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, _, hist_ids, prompt_ids, src_cache = _setup_evidence(runner)
+    floor = len(runner.shared_prefix_ids(conv)) or 1
+    logits, *_ = runner.rebuild_one_pass(src_cache, conv, hist_ids, [(floor, len(hist_ids))], prompt_ids)
+    cold, _, _ = runner._prefill(runner.pair.tgt, hist_ids + prompt_ids)
+    assert torch.allclose(logits, cold, atol=1e-4)
+
+
+# ------------------------------- recompute_attn: the 3B probe's attention, ranked by the attn ranker
+
+
+class _ReversedRanker:
+    """A stand-in AttnRanker that ranks the document's units in reverse order; it records what
+    it was given."""
+
+    def __init__(self):
+        self.calls = []
+
+    def rank(self, conv, t, last_answer, masses):
+        from kvroute.predict.evidence import units
+
+        self.calls.append((t, last_answer, masses.shape))
+        return list(reversed(units(conv)))
+
+
+class _MassRanker:
+    """A stand-in AttnRanker that ranks units by their total attention mass."""
+
+    def rank(self, conv, t, last_answer, masses):
+        from kvroute.predict.evidence import units
+
+        us, tot = units(conv), masses.sum((1, 2))
+        return [us[i] for i in sorted(range(len(us)), key=lambda i: (-tot[i], i))]
+
+
+@needs_torch
+def test_attn_spans_fill_the_budget_from_the_rankers_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.attn_ranker = ranker = _ReversedRanker()
+    spans = runner.segment_spans(conv, hist_ids, history, "attn", turn_idx=1, src_cache=src_cache)
+    covered = [i for a, b in spans for i in range(a, b)]
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(doc_a <= i < doc_b and i in top for i in covered)
+    # the 3B's own previous answer, and masses of [units, src layers, src query heads]
+    cfg = runner.pair.src.config
+    assert ranker.calls == [
+        (1, "revenue", (len(units(conv)), cfg.num_hidden_layers, cfg.num_attention_heads))
+    ]
+    # the source cache handed in is left as it was: the probe ran on a copy
+    assert src_cache.get_seq_length() == len(hist_ids)
+
+
+@needs_torch
+def test_attn_needs_a_ranker_and_a_source_cache(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    runner.attn_ranker = None
+    with pytest.raises(RuntimeError, match="attn_ranker"):
+        runner.segment_spans(conv, hist_ids, history, "attn", turn_idx=1, src_cache=src_cache)
+    runner._span_memo.clear()
+    runner.attn_ranker = _ReversedRanker()
+    with pytest.raises(RuntimeError, match="source cache"):
+        runner.segment_spans(conv, hist_ids, history, "attn", turn_idx=1, src_cache=None)
+
+
+@needs_torch
+def test_attn_reads_no_annotation_or_gold(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    runner.retrieval_tokens = 5
+    runner.attn_ranker = _MassRanker()
+    before = runner.attn_spans(conv, hist_ids, history, 1, src_cache)
+    conv.meta["evidence"] = [[], [[0, 3]]]
+    conv.reference = ["something", "else entirely"]
+    after = runner.attn_spans(conv, hist_ids, history, 1, src_cache)
+    assert before == after and sum(b - a for a, b in before) == 5
+
+
+@needs_torch
+def test_selector_time_is_added_to_ttft_only_with_the_flag(runner_and_conv, monkeypatch):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    now = [0.0]
+
+    def clock():  # 5 ms per reading
+        now[0] += 0.005
+        return now[0]
+
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    conds = ["cold", "recompute_tail"]
+    got = {}
+    for flag in (False, True):
+        runner.include_selector_time = flag
+        _reset_selection(runner)
+        recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+        got[flag] = {r.condition: r for r in recs}
+    for k in ("selector_ms", "selection_total_ms"):
+        assert k not in got[False]["recompute_tail"].features
+        assert k not in got[True]["cold"].features
+    # `tail` runs no model or ranker: nothing is charged to TTFT, but the whole computation
+    # (boundaries, two clock readings = 5 ms) is kept for the record
+    feats = got[True]["recompute_tail"].features
+    assert feats["selector_ms"] == 0.0 and feats["selection_total_ms"] == pytest.approx(5.0)
+    # quality is untouched by the flag
+    for c in conds:
+        assert got[True][c].output == got[False][c].output
+        assert got[True][c].kl_cold_vs_cond == got[False][c].kl_cold_vs_cond
+
+
+@needs_torch
+def test_the_pinned_date_reaches_every_rendering(runner_and_conv):
+    from kvroute.labels.run import LabelRunner
+
+    class Recording(StubTokenizer):
+        def __init__(self):
+            self.kws = []
+
+        def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=True, **kw):
+            self.kws.append(kw)
+            return super().apply_chat_template(messages, add_generation_prompt, tokenize, **kw)
+
+    runner, _, _ = runner_and_conv
+    conv = _conv_with_evidence()
+    history = [conv.user_turns[0], {"role": "assistant", "content": "revenue"}]
+    for date, want in (("26 Jul 2024", {"date_string": "26 Jul 2024"}), (None, {})):
+        runner.pair.tok = tok = Recording()
+        LabelRunner(runner.pair, None, date_string=date).split_prompt(conv, 1, history)
+        assert tok.kws and all(kw == want for kw in tok.kws)
+
+
+def _reset_selection(runner):
+    runner.__dict__.pop("_span_memo", None)  # created on first use
+    runner._selection_total_ms.clear()
+    runner._selector_core_ms.clear()
+
+
+class _Clock:
+    """A stub clock that moves only when a stand-in selector says so."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def spend(self, ms):
+        self.now += ms / 1e3
+
+
+class _FrozenTime:
+    """`time` for run.py with a clock that never moves: every measured wall time is 0."""
+
+    @staticmethod
+    def perf_counter():
+        return 0.0
+
+
+@needs_torch
+def test_selector_ms_is_the_rankers_own_compute_added_once_to_ttft(runner_and_conv, monkeypatch):
+    import kvroute.labels.run as run_mod
+    import kvroute.predict.evidence as evidence
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+
+    class Timed(_LastUnitModel):
+        def rank(self, conv, t, last_answer=None):
+            clock.spend(7.0)
+            return super().rank(conv, t, last_answer)
+
+    bm25 = evidence.rank
+
+    def timed_bm25(*a, **kw):
+        clock.spend(3.0)
+        return bm25(*a, **kw)
+
+    monkeypatch.setattr(evidence, "rank", timed_bm25)
+    runner.evidence_model = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", "recompute_predicted", "recompute_predicted_tail", "recompute_retrieved_predicted"]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert set(recs) == set(conds)
+    # every other wall time is 0 under the frozen clock, so TTFT is exactly the selector's time
+    assert recs["cold"].ttft_ms == 0.0
+    assert recs["recompute_predicted"].features["selector_ms"] == pytest.approx(7.0)
+    assert recs["recompute_predicted"].ttft_ms == pytest.approx(7.0)
+    # a union sums its parts' own compute, even a part memoised by an earlier condition
+    assert recs["recompute_predicted_tail"].features["selector_ms"] == pytest.approx(7.0)
+    assert recs["recompute_predicted_tail"].ttft_ms == pytest.approx(7.0)
+    assert recs["recompute_retrieved_predicted"].features["selector_ms"] == pytest.approx(10.0)
+    assert recs["recompute_retrieved_predicted"].ttft_ms == pytest.approx(10.0)
+    # the whole first computation, kept for the record and never added to TTFT
+    assert recs["recompute_predicted"].features["selection_total_ms"] == pytest.approx(7.0)
+
+
+@needs_torch
+def test_attn_selector_ms_times_the_probe_and_the_ranker(runner_and_conv, monkeypatch):
+    import kvroute.labels.run as run_mod
+    import kvroute.predict.attn_rows as attn_rows
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+    masses = attn_rows.question_unit_masses
+
+    def timed_masses(*a, **kw):
+        clock.spend(2.0)
+        return masses(*a, **kw)
+
+    monkeypatch.setattr(attn_rows, "question_unit_masses", timed_masses)
+    copy = runner._prefix_copy_src
+
+    def timed_copy(*a, **kw):  # the cache copy is not the selector's compute
+        clock.spend(100.0)
+        return copy(*a, **kw)
+
+    monkeypatch.setattr(runner, "_prefix_copy_src", timed_copy)
+
+    class Timed(_ReversedRanker):
+        def rank(self, conv, t, last_answer, masses):
+            clock.spend(5.0)
+            return super().rank(conv, t, last_answer, masses)
+
+    runner.attn_ranker = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", "recompute_attn"]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert recs["recompute_attn"].features["selector_ms"] == pytest.approx(7.0)
+    assert recs["recompute_attn"].ttft_ms == pytest.approx(7.0)
+    assert recs["recompute_attn"].features["selection_total_ms"] == pytest.approx(107.0)
+
+
+# ------------------------------- robustness: a bad attn turn is a skip; a mismatched ranker fails fast
+
+
+@needs_torch
+@pytest.mark.parametrize("exc", [ValueError, KeyError, IndexError])
+def test_an_attn_ranker_failure_is_a_skip_not_an_abort(runner_and_conv, exc):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer, masses):
+            raise exc("masses of the wrong shape")
+
+    runner.attn_ranker = Broken()
+    conds = ["cold", "recompute_tail", "recompute_attn"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == {"cold", "recompute_tail"}
+
+
+@needs_torch
+def test_attn_selector_errors_name_the_turn(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer, masses):
+            raise KeyError("no attn ranker for benchmark 'stub'")
+
+    runner.attn_ranker = Broken()
+    with pytest.raises(RuntimeError, match=r"ev1 turn 1: attn selector: .*stub"):
+        runner.attn_spans(conv, hist_ids, history, 1, src_cache)
+
+
+class _WidthRanker:
+    def __init__(self, widths):
+        self.models = dict.fromkeys(widths)
+        self._w = widths
+
+    def n_features(self, bench):
+        return self._w[bench]
+
+
+@needs_torch
+def test_check_attn_ranker_accepts_a_matching_ranker():
+    from kvroute.labels.run import check_attn_ranker
+
+    check_attn_ranker(_WidthRanker({"coqa": 28 * 24, "quac": 28 * 24}), ["coqa", "quac"], 28, 24)
+
+
+@needs_torch
+def test_check_attn_ranker_refuses_a_missing_benchmark():
+    from kvroute.labels.run import check_attn_ranker
+
+    with pytest.raises(SystemExit, match="quac"):
+        check_attn_ranker(_WidthRanker({"coqa": 28 * 24}), ["coqa", "quac"], 28, 24)
+
+
+@needs_torch
+def test_check_attn_ranker_refuses_a_ranker_fitted_on_another_model():
+    from kvroute.labels.run import check_attn_ranker
+
+    # fitted on the 3B (28 x 24), run with the 8B (32 x 32) as the source, as in a *_down pair
+    with pytest.raises(SystemExit, match=r"672.*1024"):
+        check_attn_ranker(_WidthRanker({"coqa": 28 * 24}), ["coqa"], 32, 32)
+
+
+# ------------------------- recompute_split<P>: special tokens, then recency, then the ranker (#8)
+
+
+def test_split_conditions_are_valid_and_say_when_they_need_the_ranker():
+    from kvroute.labels.run import needs_evidence_model
+    from kvroute.schema import is_translating_condition
+
+    for c in ("recompute_split0", "recompute_split25", "recompute_split100", "recompute_split25_dialogue"):
+        rec = _rec(condition=c, translator="ridge_k8", translate_ms=1.0)
+        assert rec.condition_kind == "recompute" and is_translating_condition(c)
+        assert rec.segment == c[len("recompute_") :]
+    for bad in ("recompute_25", "recompute_split_25", "recompute_split25_"):
+        with pytest.raises(ValueError):
+            _rec(condition=bad, translator="ridge_k8", translate_ms=1.0)
+    assert needs_evidence_model("recompute_predicted") and needs_evidence_model("recompute_split0")
+    assert needs_evidence_model("recompute_split99_dialogue")
+    assert not needs_evidence_model("recompute_split100"), "all recency after the special tokens"
+    assert not any(needs_evidence_model(c) for c in ("cold", "recompute_tail", "recompute_rare", "hybrid_64"))
+
+
+def _split_setup(runner, extra):
+    conv, history, hist_ids, prompt_ids, _ = _setup_evidence(runner)
+    floor = len(runner.shared_prefix_ids(conv)) or 1
+    special = [i for i in range(floor, len(hist_ids)) if hist_ids[i] in runner._special_ids()]
+    runner.retrieval_tokens = len(special) + extra
+    runner.evidence_model = _LastUnitModel()
+    return conv, history, hist_ids, prompt_ids, floor, special
+
+
+@needs_torch
+def test_split_selector_ms_times_the_ranker(runner_and_conv, monkeypatch):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _, _ = _split_setup(runner, extra=4)
+    runner.include_selector_time = True
+    clock = iter([0.0, 0.1, 0.103, 0.2])  # total start, ranker start, ranker end, total end (s)
+    monkeypatch.setattr(runner, "_sync_clock", lambda: next(clock))
+    runner.segment_spans(conv, hist_ids, history, "split10", turn_idx=1)
+    key = (conv.conv_id, len(hist_ids), 1, "split10", runner.shared_prefix_resident)
+    assert runner._selector_core_ms[key] == pytest.approx(3.0)
+    assert runner._selection_total_ms[key] == pytest.approx(200.0)
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_split_spends_the_budget_specials_then_recency_then_the_rankers_top_unit(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, floor, special = _split_setup(runner, extra=6)
+    budget = runner.retrieval_tokens
+    spans = runner.segment_spans(conv, hist_ids, history, "split10", turn_idx=1)
+    got = {i for a, b in spans for i in range(a, b)}
+    assert len(got) == budget and min(got) >= floor, "exactly the budget, never the resident prefix"
+    assert set(special) <= got, "every special token first"
+    n_recent = -(-10 * budget // 100)  # ceil
+    newest = [i for i in range(len(hist_ids) - 1, floor - 1, -1) if i not in special]
+    assert set(newest[:n_recent]) <= got, "then the recency share"
+    c0, c1 = units(conv)[-1]  # _LastUnitModel ranks the document's last unit first
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    rest = got - set(special) - set(newest[:n_recent])
+    assert rest and all(i in top for i in rest), "the rest from the ranker's best unit"
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_split0_is_specials_plus_ranker_and_split100_needs_no_ranker(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, floor, special = _split_setup(runner, extra=3)
+    s0 = {
+        i for a, b in runner.segment_spans(conv, hist_ids, history, "split0", turn_idx=1) for i in range(a, b)
+    }
+    order = list(dict.fromkeys(runner._ranked_doc_positions(conv, hist_ids, history, 1, learned=True)))
+    assert s0 == set(special) | set([i for i in order if i not in special][:3])
+    runner.evidence_model = None  # split100 must not touch the ranker
+    s100 = {
+        i
+        for a, b in runner.segment_spans(conv, hist_ids, history, "split100", turn_idx=1)
+        for i in range(a, b)
+    }
+    newest = [i for i in range(len(hist_ids) - 1, floor - 1, -1) if i not in special]
+    assert s100 == set(special) | set(newest[:3])
+    with pytest.raises(RuntimeError, match="evidence_model"):
+        runner.segment_spans(conv, hist_ids, history, "split50", turn_idx=1)
+
+
+@needs_torch
+def test_run_turn_records_split_at_the_selectors_budget(runner_and_conv):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, prompt_ids, _, _ = _split_setup(runner, extra=4)
+    conds = ["cold", "recompute_tail", "recompute_split0", "recompute_split50"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    by = {r.condition: r for r in recs}
+    assert set(by) == set(conds)
+    n = runner.retrieval_tokens + len(prompt_ids)
+    assert by["recompute_tail"].prefill_tokens == by["recompute_split0"].prefill_tokens == n
+    assert by["recompute_split50"].prefill_tokens == n
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_split_rebuilds_the_same_in_one_pass(runner_and_conv):
+    import torch
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, prompt_ids, _, _ = _split_setup(runner, extra=4)
+    _, _, _, _, src_cache = _setup_evidence(runner)
+    got = {}
+    for single in (False, True):
+        runner.single_pass_rebuild = single
+        logits, _cache, past, _, _, n = runner.build_target_cache(
+            "recompute_split25", hist_ids, prompt_ids, src_cache, conv, 1, history
+        )
+        got[single] = (logits, past, n)
+    runner.single_pass_rebuild = False
+    runner.evidence_model = None
+    (l0, p0, n0), (l1, p1, n1) = got[False], got[True]
+    assert (p0, n0) == (p1, n1)
+    assert torch.allclose(l0, l1, atol=1e-4), (l0 - l1).abs().max()
+
+
+# ------------------------------ recompute_xenc and "small and precise" (recompute_precise<ranker>)
+
+
+class _XencStub:
+    """A stand-in XencRanker: ranks the document's units in reverse; records calls."""
+
+    def __init__(self):
+        self.prepared, self.calls, self.models = [], [], {"stub": object()}
+
+    def prepare(self, conv):
+        self.prepared.append(conv.conv_id)
+
+    def rank(self, conv, t, last_answer):
+        from kvroute.predict.evidence import units
+
+        self.calls.append((t, last_answer))
+        return list(reversed(units(conv)))
+
+
+def test_new_selector_conditions_are_valid_and_say_what_they_need():
+    from kvroute.labels.run import needs_evidence_model, needs_xenc_ranker
+    from kvroute.schema import is_translating_condition
+
+    for c in ("recompute_xenc", "recompute_precisexenc", "recompute_precisetrees"):
+        assert is_translating_condition(c)
+    assert needs_xenc_ranker("recompute_xenc") and needs_xenc_ranker("recompute_precisexenc")
+    assert not needs_xenc_ranker("recompute_precisetrees") and not needs_xenc_ranker("recompute_tail")
+    assert needs_evidence_model("recompute_precisetrees") and not needs_evidence_model(
+        "recompute_precisexenc"
+    )
+
+
+@needs_torch
+def test_xenc_spans_fill_the_budget_from_the_rankers_top_unit_with_the_own_answer(runner_and_conv):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.xenc_ranker = stub = _XencStub()
+    spans = runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    covered = [i for a, b in spans for i in range(a, b)]
+    c0, c1 = units(conv)[-1]
+    top = range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+    assert len(covered) == 3 and all(i in top for i in covered)
+    assert stub.calls == [(1, "revenue")], "the history's own previous answer, never gold"
+    assert stub.prepared == [conv.conv_id]
+    runner.xenc_ranker = None
+
+
+@needs_torch
+def test_xenc_needs_a_ranker(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.xenc_ranker = None
+    with pytest.raises(RuntimeError, match="xenc_ranker"):
+        runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+
+
+@needs_torch
+@pytest.mark.parametrize("name", ["precisexenc", "precisetrees"])
+def test_precise_is_specials_plus_recent_plus_the_top_units(runner_and_conv, name):
+    from kvroute.predict.evidence import units
+
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.xenc_ranker = _XencStub()
+    runner.evidence_model = _LastUnitModel()
+    runner.precise_top_units, runner.precise_recent_tokens = 1, 3
+    runner.selector_fraction = None
+    floor = len(runner.shared_prefix_ids(conv)) or 1
+    H = len(hist_ids)
+    got = {i for a, b in runner.segment_spans(conv, hist_ids, history, name, turn_idx=1) for i in range(a, b)}
+    special = {i for i in range(floor, H) if hist_ids[i] in runner._special_ids()}
+    recent = set(range(H - 3, H))
+    c0, c1 = units(conv)[-1]  # both stand-ins rank the last unit first
+    doc_a, doc_b = runner.segment_span(conv, hist_ids, "system")
+    top = {
+        i
+        for i in range(runner.system_char_pos(conv, hist_ids, c0), runner.system_char_pos(conv, hist_ids, c1))
+        if max(doc_a, floor) <= i < doc_b
+    }
+    assert got == special | recent | top
+    assert top - (special | recent), "the top-unit part must add positions of its own"
+    assert min(got) >= floor
+    runner.xenc_ranker = runner.evidence_model = None
+
+
+@needs_torch
+def test_precise_ignores_the_percentage_budget(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.evidence_model = _LastUnitModel()
+    runner.precise_top_units, runner.precise_recent_tokens = 1, 3
+    runner.selector_fraction = None
+    a = runner.segment_spans(conv, hist_ids, history, "precisetrees", turn_idx=1)
+    runner._span_memo.clear()
+    runner.selector_fraction = 0.9
+    b = runner.segment_spans(conv, hist_ids, history, "precisetrees", turn_idx=1)
+    assert a == b
+    runner.selector_fraction = None
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_xenc_selector_ms_times_the_ranking_not_the_unit_embedding(runner_and_conv, monkeypatch):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.retrieval_tokens = 3
+    runner.include_selector_time = True
+    stub = _XencStub()
+    clock = iter([0.0, 0.1, 0.105, 0.3])  # total start, ranking start, ranking end, total end (s)
+    monkeypatch.setattr(runner, "_sync_clock", lambda: next(clock))
+    runner.xenc_ranker = stub
+    runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    key = (conv.conv_id, len(hist_ids), 1, "xenc", runner.shared_prefix_resident)
+    assert runner._selector_core_ms[key] == pytest.approx(5.0)
+    assert runner._selection_total_ms[key] == pytest.approx(300.0)
+    runner.xenc_ranker = None
+
+
+@needs_torch
+@pytest.mark.parametrize("sel", ["precisetrees", "predicted"])
+def test_a_trees_ranker_error_names_the_turn(runner_and_conv, sel):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer):
+            raise KeyError("no trees for benchmark 'stub'")
+
+    runner.evidence_model = Broken()
+    with pytest.raises(RuntimeError, match=r"ev1 turn 1: .*selector: .*stub"):
+        runner.segment_spans(conv, hist_ids, history, sel, turn_idx=1)
+    runner.evidence_model = None
+
+
+@needs_torch
+@pytest.mark.parametrize("exc", [ValueError, KeyError, IndexError])
+def test_a_trees_ranker_failure_is_a_skip_not_an_abort(runner_and_conv, exc):
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+
+    class Broken:
+        def rank(self, conv, t, last_answer):
+            raise exc("unseen benchmark")
+
+    runner.evidence_model = Broken()
+    conds = ["cold", "recompute_tail", "recompute_precisetrees"]
+    recs = runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    assert {r.condition for r in recs} == {"cold", "recompute_tail"}
+    runner.evidence_model = None
+
+
+@needs_torch
+def test_precisexenc_selector_ms_times_only_the_ranking(runner_and_conv, monkeypatch):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+    runner.precise_top_units, runner.precise_recent_tokens = 1, 3
+    runner.include_selector_time = True
+    clock = iter([0.0, 0.1, 0.105, 0.3])
+    monkeypatch.setattr(runner, "_sync_clock", lambda: next(clock))
+    runner.xenc_ranker = _XencStub()
+    runner.segment_spans(conv, hist_ids, history, "precisexenc", turn_idx=1)
+    key = (conv.conv_id, len(hist_ids), 1, "precisexenc", runner.shared_prefix_resident)
+    assert runner._selector_core_ms[key] == pytest.approx(5.0)
+    assert runner._selection_total_ms[key] == pytest.approx(300.0)
+    runner.xenc_ranker = None
+
+
+@needs_torch
+def test_an_xenc_ranker_failure_is_a_skip_not_an_abort(runner_and_conv):
+    runner, _, _ = runner_and_conv
+    conv, history, hist_ids, _, _ = _setup_evidence(runner)
+
+    class Broken(_XencStub):
+        def rank(self, conv, t, last_answer):
+            raise KeyError("no xenc ranker for benchmark 'stub'")
+
+    runner.xenc_ranker = Broken()
+    with pytest.raises(RuntimeError, match="xenc selector"):
+        runner.segment_spans(conv, hist_ids, history, "xenc", turn_idx=1)
+    runner.xenc_ranker = None
+
+
+def test_check_xenc_ranker_refuses_a_missing_benchmark():
+    from kvroute.labels.run import check_xenc_ranker
+
+    class R:
+        models = {"coqa": object()}  # noqa: RUF012
+
+    check_xenc_ranker(R(), ["coqa"])
+    with pytest.raises(SystemExit, match="quac"):
+        check_xenc_ranker(R(), ["coqa", "quac"])
+
+
+def test_warm_xenc_ranker_turns_a_model_that_cannot_load_into_a_startup_exit():
+    """A missing or broken model stops the shard before labelling, not on its first xenc turn."""
+    from kvroute.labels.run import warm_xenc_ranker
+
+    class Ok:
+        warmed = 0
+
+        def warm(self):
+            self.warmed += 1
+
+    class Broken:
+        def warm(self):
+            raise OSError("/workspace/models/xenc/dense is not a model folder")
+
+    ok = Ok()
+    warm_xenc_ranker(ok, "x.pkl")
+    assert ok.warmed == 1
+    with pytest.raises(SystemExit, match=r"cannot load.*dense is not a model folder"):
+        warm_xenc_ranker(Broken(), "x.pkl")
+
+
+@needs_torch
+@pytest.mark.parametrize("cond", ["recompute_xenc", "recompute_precisexenc"])
+def test_xenc_selector_ms_is_the_rankers_time_and_is_in_ttft(runner_and_conv, monkeypatch, cond):
+    """Ported from evidence-recompute (503a518) onto our XencRanker: with timing.include_selector,
+    the ranker's own time is features.selector_ms and is added once to TTFT; prepare (the unit
+    embeddings, once per conversation) is outside it."""
+    import kvroute.labels.run as run_mod
+    from kvroute.bench.base import no_scorer
+
+    runner, _, _ = runner_and_conv
+    conv, history, _, _, _ = _setup_evidence(runner)
+    clock = _Clock()
+    monkeypatch.setattr(runner, "_sync_clock", clock)
+    monkeypatch.setattr(run_mod, "time", _FrozenTime)
+
+    class Timed(_XencStub):
+        def prepare(self, conv):
+            clock.spend(50.0)  # not charged: once per conversation, before the timed ranking
+            super().prepare(conv)
+
+        def rank(self, conv, t, last_answer):
+            clock.spend(9.0)
+            return super().rank(conv, t, last_answer)
+
+    runner.xenc_ranker = Timed()
+    runner.include_selector_time = True
+    _reset_selection(runner)
+    conds = ["cold", cond]
+    recs = {
+        r.condition: r
+        for r in runner.run_turn(conv, 1, history, conds, no_scorer, seed=0, sha="abc", want=set(conds))
+    }
+    assert recs[cond].features["selector_ms"] == pytest.approx(9.0)
+    assert recs[cond].ttft_ms == pytest.approx(9.0)
+    runner.include_selector_time = False
+    runner.xenc_ranker = None

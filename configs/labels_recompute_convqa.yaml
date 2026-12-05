@@ -1,0 +1,28 @@
+# Experiment: how much of a translated cache to rebuild, and which part, on CoQA and QuAC
+# (2026-11-29). The same study as labels_recompute_convfinqa.yaml; see it for what the conditions
+# mean. Here the system message is the passage, so the parts are `system` (the passage), `dialogue`
+# (every earlier turn) and its scattered pieces `questions`, `answers` and `special`; CoQA/QuAC
+# declare no finer segments. QuAC's answers are long copied spans and its questions short, so
+# compare per token rebuilt. 3B -> 8B, src rollout only.
+#
+#   python -m kvroute.labels.run --config labels_recompute_convqa --rollout src --split dev --limit 30
+#   python -m kvroute.labels.rebuild 'kvroute/data/recompute/labels_recompute_*.src*.jsonl' \
+#       --out kvroute/data/recompute/rebuild
+#
+# 30 conversations per benchmark: CoQA averages ~15 turns, QuAC ~7, so this is ~600 turns.
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, hybrid_16, hybrid_32, hybrid_64, hybrid_128, hybrid_256, hybrid_512, hybrid_1024,
+             recompute_system, recompute_dialogue, recompute_questions, recompute_answers, recompute_special,
+             nohist]
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}   # as labels_primary_convqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_recompute_convqa.jsonl

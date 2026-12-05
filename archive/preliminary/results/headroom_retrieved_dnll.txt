@@ -1,0 +1,23 @@
+candidates: hybrid_64, recompute_retrieved; the oracle chooses each turn by dnll
+
+convfinqa: 163 turns, 60 conversations; best fixed = hybrid_64; oracle picks hybrid_64 54%, recompute_retrieved 46%
+                           drop (pts)        kl      dnll
+  hybrid_64                     2.454     0.133    -0.161
+  recompute_retrieved           7.362     0.446     0.012
+  per-turn oracle              -0.613     0.220    -0.476
+  headroom (fixed - oracle): drop +3.067 [-1.864, +7.927]; kl -0.087 [-0.162, -0.030]; dnll +0.315 [+0.225, +0.419]
+
+coqa: 387 turns, 30 conversations; best fixed = recompute_retrieved; oracle picks hybrid_64 39%, recompute_retrieved 61%
+                           drop (pts)        kl      dnll
+  hybrid_64                     2.600     0.150    -0.092
+  recompute_retrieved           3.297     0.182    -0.158
+  per-turn oracle              -0.579     0.155    -0.305
+  headroom (fixed - oracle): drop +3.877 [+2.431, +5.333]; kl +0.027 [+0.006, +0.048]; dnll +0.148 [+0.111, +0.190]
+
+quac: 196 turns, 30 conversations; best fixed = hybrid_64; oracle picks hybrid_64 67%, recompute_retrieved 33%
+                           drop (pts)        kl      dnll
+  hybrid_64                     4.698     0.100     0.036
+  recompute_retrieved           3.073     0.137     0.090
+  per-turn oracle               1.305     0.108    -0.002
+  headroom (fixed - oracle): drop +3.393 [+1.095, +5.848]; kl -0.008 [-0.016, +0.000]; dnll +0.038 [+0.022, +0.059]
+

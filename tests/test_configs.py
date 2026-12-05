@@ -82,3 +82,30 @@ def test_every_labelled_pair_has_a_translator_fit(path):
     fits = {yaml.safe_load(p.read_text()).get("pair") for p in CONFIGS if p.name.startswith("translate_fit_")}
     assert cfg["pair"] in fits, f"nothing fits the {cfg['pair']} translator that {path.name} loads"
     assert cfg["translator_ckpt"] == f"kvroute/data/translators/{cfg['pair']}_ridge_k8"
+
+
+def test_fulldev_configs_run_the_ten_conditions_on_all_of_dev():
+    from kvroute.config import load_config
+
+    want = [
+        "cold",
+        "translated",
+        "recompute_evidence",
+        "recompute_tail",
+        "recompute_predicted",
+        "recompute_split25",
+        "recompute_attn",
+        "recompute_xenc",
+        "recompute_precisexenc",
+        "recompute_precisetrees",
+    ]
+    for name, benches in (
+        ("labels_fulldev_convfinqa", ["convfinqa"]),
+        ("labels_fulldev_convqa", ["coqa", "quac"]),
+    ):
+        cfg = load_config(name)
+        assert cfg["conditions"] == want and cfg["benchmarks"] == benches
+        assert cfg["splits"] == ["dev"] and cfg.get_path("selector.fraction") == 0.2
+        assert cfg.get_path("rebuild.single_pass") is True and cfg.get_path("timing.include_selector") is True
+        assert cfg.get_path("precise.top_units") == 2 and cfg.get_path("precise.recent_tokens") == 64
+        assert cfg["date_string"] == "26 Jul 2024"

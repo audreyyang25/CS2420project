@@ -99,3 +99,39 @@ def test_convqa_declares_its_shared_prefix():
     conv = _conversation("c", "coqa", "t", "a passage", ["q?"], [["a"]], COQA_INSTRUCTION)
     assert conv.meta["shared_prefix"] == COQA_INSTRUCTION
     assert conv.system.startswith(conv.meta["shared_prefix"])
+
+
+# ---------------------------------------------------- evidence: the annotated support for each answer
+
+
+def test_coqa_evidence_is_the_rationale_and_unknown_has_none(tmp_path):
+    row = {
+        "source": "race",
+        "story": "Tom went to the park.",
+        "questions": ["Who went?", "Did he swim?"],
+        "answers": {"input_text": ["Tom", "unknown"], "answer_start": [0, -1], "answer_end": [8, -1]},
+    }
+    pd.DataFrame([row]).to_parquet(tmp_path / "train-0.parquet")
+    c = coqa_adapter(root=tmp_path).conversations[0]
+    ((a, b),) = c.meta["evidence"][0]
+    assert c.system[a:b] == "Tom went" and c.meta["evidence"][1] == []
+
+
+def test_quac_evidence_is_the_gold_span_after_the_prepended_title(tmp_path):
+    ctx = "He was born in 1950. He moved to Paris in 1970. CANNOTANSWER"
+    row = {
+        "dialogue_id": "C_1_0",
+        "wikipedia_page_title": "Some Person",
+        "context": ctx,
+        "questions": ["Where was he born?", "When did he move?", "Did he marry?"],
+        "answers": {
+            "texts": [["He was born in 1950."], ["He moved to Paris in 1970."], [CANNOTANSWER]],
+            # the second offset is wrong on purpose: the adapter finds the text instead
+            "answer_starts": [[0], [3], [ctx.index(CANNOTANSWER)]],
+        },
+    }
+    pd.DataFrame([row]).to_parquet(tmp_path / "train-0.parquet")
+    c = quac_adapter(root=tmp_path).conversations[0]
+    ev = c.meta["evidence"]
+    assert [c.system[a:b] for a, b in ev[0] + ev[1]] == ["He was born in 1950.", "He moved to Paris in 1970."]
+    assert ev[2] == [], "CANNOTANSWER has no evidence"

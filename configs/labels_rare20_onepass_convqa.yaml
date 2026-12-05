@@ -1,0 +1,27 @@
+# Experiment: TIMING of the 20% selectors with the rebuild in one forward pass (2026-12-01).
+# labels_rare20_convqa rebuilds every scattered span in its own pass, so its TTFT for every selector
+# but recency is an upper bound. This reruns the same selectors at the same 20% budget with
+# `rebuild.single_pass` (LabelRunner.rebuild_one_pass): the same cache up to floating-point order,
+# so its quality fields should match labels_rare20_convqa closely, and its TTFT is the fair one.
+# Fewer conversations (LIMIT_CFQ / LIMIT_CQA) and no unions or nohist: it is for time.
+#
+#   python -m kvroute.labels.run --config labels_rare20_onepass_convqa --rollout src --split dev --limit 10
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_tail, recompute_retrieved, recompute_predicted, recompute_rare,
+             recompute_evidence]
+rebuild: {single_pass: true}   # every recompute_S in ONE forward pass: the TTFT a server would see
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # fit on the pod: evidence_model fit
+selector: {fraction: 0.2}   # both selectors rebuild 20% of the history: RaReCache's recommended low end
+rare: {basis: kvroute/data/translators/primary_ridge_k8/rare, r: 128}
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}   # as labels_recompute_convqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_rare20_onepass_convqa.jsonl

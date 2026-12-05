@@ -103,3 +103,17 @@ def test_crop_cache_on_a_real_dynamic_cache():
     from kvtransfer.hf import cache_layer
 
     assert cache_layer(cache, 0)[0].flatten().tolist() == [0.0, 1.0, 2.0, 3.0]
+
+
+def test_template_kwargs_reach_apply_chat_template():
+    from kvroute.translate.pair import chat_token_ids
+
+    seen = {}
+
+    class Rec(_Tok):
+        def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=True, **kw):
+            seen.update(kw)
+            return self.out
+
+    assert chat_token_ids(Rec(IDS), MSGS, date_string="26 Jul 2024") == IDS
+    assert seen == {"date_string": "26 Jul 2024"}

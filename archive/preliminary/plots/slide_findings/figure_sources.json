@@ -1,0 +1,185 @@
+{
+  "generator": "archive/preliminary/plots/slide_findings.py",
+  "command": ".venv/bin/python archive/preliminary/plots/slide_findings.py",
+  "input_sha256": {
+    "archive/preliminary/results/exp1_ttft_summary.csv": "b7f6f498e65b8d3888d6e21f2b28e6fe8ee45584b5488a0e47f03b17edee0b61",
+    "archive/preliminary/results/exp2_summary.csv": "237fab9ae8d1bafdc526ed97c63fe69c0a092b25360f5fed0f04bd03ecac3d29",
+    "archive/preliminary/results/exp3_timing.csv": "762f5e7e9e84447636ce86969ecbc84b08c9781b4d3943ede6b57a5fca0588f4",
+    "archive/preliminary/results/exp3b_per_conv.csv": "e422b094c7ef3678e7f1ab4b7529b4e8644b6ad36760b814f2ccaf53552909f6",
+    "archive/preliminary/results/exp3_headline.json": "570743629ab4789bdd23e7b6a2691baddb89fa96da11278dfec234b457d73e58",
+    "RESULTS.md": "d789a27695e4537fa6a3f6caf7bb3a094dccbf2a115067c959c7a13c918da6f6"
+  },
+  "figures": {
+    "01_cache_reuse_delay": {
+      "source": "archive/preliminary/results/exp1_ttft_summary.csv",
+      "rows": [
+        {
+          "tag": "large",
+          "scenario": "cold",
+          "missed_len": "0",
+          "history_len": "32768",
+          "median": "6.565768043976277",
+          "p90": "6.569521163939498",
+          "n": "6",
+          "server_ttft_median": "6.5458738803863525",
+          "cached_tokens_median": "0.0",
+          "prompt_len": "32883",
+          "prefill_tok_per_s": "5008.248811069148"
+        },
+        {
+          "tag": "large",
+          "scenario": "switchback",
+          "missed_len": "2048",
+          "history_len": "32768",
+          "median": "0.6404123048996553",
+          "p90": "0.6439495855011046",
+          "n": "6",
+          "server_ttft_median": "0.6216633319854736",
+          "cached_tokens_median": "30736.0",
+          "prompt_len": "32883",
+          "prefill_tok_per_s": ""
+        },
+        {
+          "tag": "large",
+          "scenario": "warm",
+          "missed_len": "0",
+          "history_len": "32768",
+          "median": "0.08161645440850407",
+          "p90": "0.08386026998050511",
+          "n": "6",
+          "server_ttft_median": "0.06261992454528809",
+          "cached_tokens_median": "32784.0",
+          "prompt_len": "32883",
+          "prefill_tok_per_s": ""
+        }
+      ]
+    },
+    "02_switching_overhead": {
+      "source": "archive/preliminary/results/exp2_summary.csv",
+      "rows": [
+        {
+          "dataset": "bfcl_multi_turn_base",
+          "policy": "heuristic",
+          "traces": "200",
+          "turns": "3.67",
+          "switches_per_trace": "0.225",
+          "prefill_tokens": "1299406",
+          "switch_tokens": "225654",
+          "esc_full": "194285",
+          "esc_partial": "0",
+          "back_full": "30284",
+          "back_partial": "1085",
+          "prefill_s": "96.95186408122612",
+          "switch_s": "26.93660035499061",
+          "ideal_prefill_s": "70.0152637262355",
+          "frac_large": "0.2990833333333333",
+          "frac_tokens_from_switches": "0.17365934896406512",
+          "frac_latency_from_switches": "0.27783478543974327",
+          "ideal_transfer_saving": "0.2778347854397434",
+          "switch_rate_per_turn": "0.06130790190735695"
+        },
+        {
+          "dataset": "ultrachat_200k",
+          "policy": "heuristic",
+          "traces": "1000",
+          "turns": "3.181",
+          "switches_per_trace": "0.059",
+          "prefill_tokens": "362970",
+          "switch_tokens": "72363",
+          "esc_full": "1651",
+          "esc_partial": "0",
+          "back_full": "69985",
+          "back_partial": "727",
+          "prefill_s": "81.8631127180747",
+          "switch_s": "1.72962383004332",
+          "ideal_prefill_s": "80.13348888803138",
+          "frac_large": "0.1828452380952381",
+          "frac_tokens_from_switches": "0.1993635837672535",
+          "frac_latency_from_switches": "0.021128244121377433",
+          "ideal_transfer_saving": "0.021128244121377482",
+          "switch_rate_per_turn": "0.01854762653253694"
+        }
+      ],
+      "kind": "simulation"
+    },
+    "03_translation_time": {
+      "source": "archive/preliminary/results/exp3_timing.csv",
+      "rows": [
+        {
+          "hist_len": "512",
+          "translate_s": "0.013574999058619142",
+          "prefill_8b_s": "0.018388652009889483",
+          "prefill_3b_s": "0.014267730992287397",
+          "speedup": "1.3545969270777976"
+        },
+        {
+          "hist_len": "1024",
+          "translate_s": "0.013644017977640033",
+          "prefill_8b_s": "0.03095413208939135",
+          "prefill_3b_s": "0.01674117404036224",
+          "speedup": "2.2686962257100016"
+        },
+        {
+          "hist_len": "2048",
+          "translate_s": "0.014033918036147952",
+          "prefill_8b_s": "0.05943656899034977",
+          "prefill_3b_s": "0.03019301500171423",
+          "speedup": "4.235208502519087"
+        },
+        {
+          "hist_len": "4096",
+          "translate_s": "0.020367424003779888",
+          "prefill_8b_s": "0.12077426980249584",
+          "prefill_3b_s": "0.05991041497327387",
+          "speedup": "5.929776381150702"
+        },
+        {
+          "hist_len": "8192",
+          "translate_s": "0.03719350090250373",
+          "prefill_8b_s": "0.2544290190562606",
+          "prefill_3b_s": "0.12838461506180465",
+          "speedup": "6.840684874575315"
+        }
+      ],
+      "kind": "measured component timing"
+    },
+    "04_qa_scores_snapshot": {
+      "source": "RESULTS.md, Ridge transfer beside Heo et al., A40 snapshot",
+      "source_line": "| Accuracy kept, small \u2192 large | 42\u201398% over six pairs (four at 73\u201398%) | 98% CoQA (F1 0.685 vs 0.702), 87% QuAC (0.308 vs 0.355) |",
+      "kind": "documented summary; raw snapshot absent",
+      "split": "train + test pooled",
+      "conversations_per_benchmark": 40,
+      "rows": [
+        {
+          "benchmark": "CoQA",
+          "translated_f1": 0.685,
+          "cold_f1": 0.702
+        },
+        {
+          "benchmark": "QuAC",
+          "translated_f1": 0.308,
+          "cold_f1": 0.355
+        }
+      ]
+    },
+    "05_selective_transfer": {
+      "source": "archive/preliminary/results/exp3b_per_conv.csv",
+      "validation": "KL fractions recomputed from CSV and checked against exp3_headline.json",
+      "kind": "measured KL; no timing or answer-accuracy claim",
+      "transfer_fraction": 0.75,
+      "relative_kl_reduction_vs_random": 0.21149876570901938,
+      "rows": {
+        "random": {
+          "loss_incurred": 0.6939059513473492,
+          "mean_kl_over_all_conversations": 0.03149141440478464
+        },
+        "probe_rel_l2_64": {
+          "loss_incurred": 0.547145699119242,
+          "mean_kl_over_all_conversations": 0.024831019127741456
+        }
+      },
+      "random_baseline": "single fixed-seed ranking, matching original analysis",
+      "timing_panel_removed": "Original saving model omitted translation on rejected conversations"
+    }
+  }
+}

@@ -90,3 +90,51 @@ def test_cold_comes_from_the_src_rollout_only(tmp_path):
     rows = quality_table(recs)
     src_rows = [r["condition"] for r in rows if r["rollout"] == "src"]
     assert src_rows == ["cold", "translated", "hybrid_64", "text"], "rows follow the fixed order"
+
+
+def test_f5_rebuild_writes_plot_and_the_summary_it_plots(tmp_path):
+    from kvroute.figures.f5_rebuild import main as f5_main
+    from kvroute.provenance import JsonlWriter, run_meta
+
+    H, P = 64, 4
+    p = tmp_path / "labels_recompute_convfinqa.src.jsonl"
+    with JsonlWriter(p, run_meta("labels_recompute_convfinqa.yaml", "sha", 0)) as w:
+        for c in range(4):
+            for t in (1, 2):
+                for cond, score, rebuilt in (
+                    ("cold", 1.0, H),
+                    ("nohist", 0.0, 0),
+                    ("translated", 0.5, 0),
+                    ("hybrid_16", 0.8, 16),
+                    ("recompute_table", 0.7, 24),
+                ):
+                    translating = cond not in ("cold", "nohist")
+                    w.write(
+                        _rec(
+                            f"c{c}",
+                            t,
+                            cond,
+                            "src",
+                            50.0,
+                            benchmark="convfinqa",
+                            history_tokens=H,
+                            translator="ridge_k8" if translating else None,
+                            translate_ms=1.0 if translating else 0.0,
+                            prefill_tokens=rebuilt + P,
+                            features={"prompt_tokens": float(P)},
+                            task_score=score + 0.1 * (c % 2),
+                            score_drop=None,
+                            score_reference=None,
+                            is_safe=None,
+                            label_rule=None,
+                        )
+                    )
+    out = tmp_path / "fig" / "f5"
+    assert f5_main([str(tmp_path / "labels_recompute_*.jsonl"), "--out", str(out)]) == 0
+    for suffix in (".pdf", ".png", ".csv", ".json"):
+        assert out.with_suffix(suffix).exists()
+    rows = out.with_suffix(".csv").read_text().splitlines()
+    assert rows[0].startswith("benchmark,condition") and "drop_lo" in rows[0]
+    assert any(r.startswith("convfinqa,recompute_table") for r in rows)
+    sidecar = json.loads(out.with_suffix(".json").read_text())
+    assert sidecar["meta"]["config_name"] == "figures/f5_rebuild" and len(sidecar["sources"]) == 1

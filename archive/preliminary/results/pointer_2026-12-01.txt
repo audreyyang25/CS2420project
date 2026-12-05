@@ -1,0 +1,33 @@
+turns: {'ok': 703}
+
+copy score of each condition's answer (CoQA/QuAC: share of its words in the span; ConvFinQA: its number is in the span)
+benchmark  condition             on evidence  on decoy
+convfinqa  cold                        0.294     0.025
+convfinqa  translated                  0.306     0.031
+convfinqa  recompute_recent            0.296     0.025
+convfinqa  recompute_decoy             0.300     0.037
+convfinqa  recompute_evidence          0.319     0.025
+coqa       cold                        0.563     0.037
+coqa       translated                  0.521     0.038
+coqa       recompute_recent            0.529     0.035
+coqa       recompute_decoy             0.513     0.046
+coqa       recompute_evidence          0.614     0.032
+quac       cold                        0.292     0.077
+quac       translated                  0.235     0.046
+quac       recompute_recent            0.233     0.052
+quac       recompute_decoy             0.230     0.059
+quac       recompute_evidence          0.350     0.056
+
+the pointer tests: paired by turn; positive = the condition's answer draws more on that span
+convfinqa  recompute_decoy vs translated, on decoy text    159 turns  +0.000 [+0.000, +0.000]
+convfinqa  recompute_decoy vs cold, on decoy text          160 turns  +0.013 [+0.000, +0.033]
+convfinqa  recompute_evidence vs translated, on evidence text  160 turns  +0.013 [-0.025, +0.053]
+convfinqa  recompute_evidence vs cold, on evidence text    163 turns  +0.025 [-0.013, +0.061]
+coqa       recompute_decoy vs translated, on decoy text    378 turns  +0.008 [+0.002, +0.017]
+coqa       recompute_decoy vs cold, on decoy text          377 turns  +0.009 [-0.001, +0.022]
+coqa       recompute_evidence vs translated, on evidence text  378 turns  +0.093 [+0.062, +0.126]
+coqa       recompute_evidence vs cold, on evidence text    377 turns  +0.049 [+0.018, +0.081]
+quac       recompute_decoy vs translated, on decoy text    162 turns  +0.014 [+0.002, +0.028]
+quac       recompute_decoy vs cold, on decoy text          162 turns  -0.018 [-0.037, +0.001]
+quac       recompute_evidence vs translated, on evidence text  162 turns  +0.114 [+0.068, +0.156]
+quac       recompute_evidence vs cold, on evidence text    162 turns  +0.057 [+0.015, +0.097]

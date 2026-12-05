@@ -1,0 +1,70 @@
+{
+ "meta": {
+  "git_sha": "59a09c5384013919431b5001bf5ebf5a4ff14914",
+  "git_dirty": false,
+  "config_name": "evidence_retrieval",
+  "config_sha256": "",
+  "seed": 0,
+  "created_utc": "2026-12-01T04:19:46Z",
+  "kvroute_version": "0.1.0",
+  "host": "dhcp-10-250-60-33.harvard.edu",
+  "gpu": null,
+  "notes": "predict.evidence: split dev, limit None, prev 1, previous gold answer in query True, budget x1, BM25 k1=1.5 b=0.75"
+ },
+ "summary": [
+  {
+   "benchmark": "convfinqa",
+   "n_turns": 1841,
+   "n_conv": 691,
+   "units_median": 30,
+   "bm25_coverage": 0.42971594437471267,
+   "bm25_precision": 0.3728375324018405,
+   "bm25_top1": 0.4703965236284628,
+   "bm25_budget_used": 2.0772498057847137,
+   "random_coverage": 0.0854795865256347,
+   "random_precision": 0.0660775792095681,
+   "random_top1": 0.07007061379684953,
+   "random_budget_used": 2.2745101403790673,
+   "oracle_coverage": 0.9992964344807294,
+   "oracle_precision": 0.9674515273119375,
+   "oracle_top1": 1.0,
+   "oracle_budget_used": 1.1120956487256863
+  },
+  {
+   "benchmark": "coqa",
+   "n_turns": 20043,
+   "n_conv": 1419,
+   "units_median": 15,
+   "bm25_coverage": 0.4027804683101307,
+   "bm25_precision": 0.1516430570246584,
+   "bm25_top1": 0.38542134411016316,
+   "bm25_budget_used": 5.895999891103164,
+   "random_coverage": 0.08830243548490872,
+   "random_precision": 0.03624295136197044,
+   "random_top1": 0.07548770144189991,
+   "random_budget_used": 5.161252470664438,
+   "oracle_coverage": 0.9911469974241646,
+   "oracle_precision": 0.40536037433296085,
+   "oracle_top1": 1.0,
+   "oracle_budget_used": 6.191259977754537
+  },
+  {
+   "benchmark": "quac",
+   "n_turns": 11656,
+   "n_conv": 2303,
+   "units_median": 23.0,
+   "bm25_coverage": 0.17959929236469815,
+   "bm25_precision": 0.07035178193321782,
+   "bm25_top1": 0.1582875772134523,
+   "bm25_budget_used": 3.5037988545167673,
+   "random_coverage": 0.06601180251815608,
+   "random_precision": 0.037338276528736114,
+   "random_top1": 0.04993136582017845,
+   "random_budget_used": 3.1461143025744636,
+   "oracle_coverage": 0.9895820853485683,
+   "oracle_precision": 0.6094636476660179,
+   "oracle_top1": 1.0,
+   "oracle_budget_used": 3.3609278539823646
+  }
+ ]
+}

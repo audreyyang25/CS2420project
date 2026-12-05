@@ -13,3 +13,8 @@ venv/
 
 # run logs (tee'd on the GPU machine, sometimes synced back)
 logs/
+
+# pod transfer archives: git bundles and translator tarballs
+*.bundle
+*.tar
+fulldev_models.tgz

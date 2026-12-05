@@ -17,8 +17,11 @@ fmt:  ## ruff autofix + format
 	$(PY) -m ruff check --fix kvroute tests
 	$(PY) -m ruff format kvroute tests
 
-figures:  ## regenerate every paper figure from the turn records in kvroute/data
-	$(PY) -m kvroute.figures.make_all
+figures:  ## regenerate every figure whose inputs are committed (the rest need turn records; see RESULTS.md)
+	$(PY) -m kvroute.figures.f6_headline
+	$(PY) archive/preliminary/plots/results_tables.py
+	$(PY) archive/preliminary/plots/slide_findings.py
+	$(PY) archive/router/plots/paper_router_ckpt20.py
 
 clean:  ## remove caches (never touches kvroute/data)
 	rm -rf .pytest_cache .ruff_cache

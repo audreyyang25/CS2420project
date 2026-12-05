@@ -1,0 +1,31 @@
+evidence rankers on held-out annotations; gain is against trees_B [95% CI, by conv.]
+convfinqa: 1841 turns, 691 conversations
+                                              top1   coverage_x1   coverage_x4   gain in coverage_x1
+  BM25 (no training)                         0.470         0.430         0.572   -0.354 [-0.381, -0.326]
+  dense retriever, zero-shot                 0.549         0.509         0.703   -0.275 [-0.302, -0.248]
+  cross-encoder, zero-shot                   0.510         0.458         0.627   -0.326 [-0.354, -0.296]
+  #1 trees (all of train)                    0.844         0.816         0.936   +0.032 [+0.018, +0.045]
+  #1 trees (part B of train)                 0.814         0.784         0.920
+  #2 trees + dense + cross-encoder           0.850         0.799         0.931   +0.015 [+0.001, +0.029]
+  #3 fine-tuned cross-encoder                0.837         0.782         0.919   -0.002 [-0.022, +0.020]
+  #3 inside the trees (+ dense)              0.877         0.840         0.951   +0.056 [+0.040, +0.074]
+coqa: 20043 turns, 1419 conversations
+                                              top1   coverage_x1   coverage_x4   gain in coverage_x1
+  BM25 (no training)                         0.385         0.403         0.557   -0.137 [-0.144, -0.130]
+  dense retriever, zero-shot                 0.416         0.444         0.609   -0.096 [-0.106, -0.087]
+  cross-encoder, zero-shot                   0.488         0.505         0.660   -0.036 [-0.045, -0.026]
+  #1 trees (all of train)                    0.541         0.548         0.669   +0.007 [+0.004, +0.011]
+  #1 trees (part B of train)                 0.534         0.540         0.662
+  #2 trees + dense + cross-encoder           0.672         0.678         0.780   +0.137 [+0.130, +0.144]
+  #3 fine-tuned cross-encoder                0.745         0.745         0.829   +0.205 [+0.197, +0.213]
+  #3 inside the trees (+ dense)              0.760         0.759         0.843   +0.219 [+0.211, +0.227]
+quac: 11656 turns, 2303 conversations
+                                              top1   coverage_x1   coverage_x4   gain in coverage_x1
+  BM25 (no training)                         0.158         0.180         0.328   -0.139 [-0.149, -0.129]
+  dense retriever, zero-shot                 0.150         0.179         0.331   -0.140 [-0.150, -0.130]
+  cross-encoder, zero-shot                   0.169         0.192         0.345   -0.127 [-0.137, -0.117]
+  #1 trees (all of train)                    0.316         0.333         0.525   +0.014 [+0.009, +0.020]
+  #1 trees (part B of train)                 0.300         0.319         0.505
+  #2 trees + dense + cross-encoder           0.336         0.357         0.549   +0.039 [+0.031, +0.046]
+  #3 fine-tuned cross-encoder                0.329         0.338         0.519   +0.020 [+0.009, +0.031]
+  #3 inside the trees (+ dense)              0.402         0.418         0.619   +0.100 [+0.091, +0.108]

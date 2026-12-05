@@ -241,6 +241,84 @@ def render_report(pre_text: list[str], table: list[list[str]], post_text: list[s
     ).strip()
 
 
+def report_segments(
+    pre_text: list[str], table: list[list[str]], post_text: list[str]
+) -> dict[str, list[int]]:
+    """Character spans [c0, c1) of the report's parts in `render_report`'s output: `pretext` (the
+    text before the table), `table` ("Table:" and its rows) and `posttext`. A part that is empty in
+    this report is left out. labels/run.py's `recompute_<part>` hands exactly that span back to the
+    target to recompute (see `LabelRunner.segment_span`)."""
+    report = render_report(pre_text, table, post_text)
+    pre = " ".join(s.strip() for s in pre_text if s.strip())
+    rows = "\n".join(" | ".join(str(c).strip() for c in row) for row in table)
+    post = " ".join(s.strip() for s in post_text if s.strip())
+    out: dict[str, list[int]] = {}
+    if pre:
+        out["pretext"] = [0, len(pre)]
+    if rows.strip():
+        block = f"Table:\n{rows}".strip()
+        t0 = report.find(block, len(pre))
+        if t0 >= 0:
+            out["table"] = [t0, t0 + len(block)]
+    if post:
+        out["posttext"] = [len(report) - len(post), len(report)]
+    return out
+
+
+def evidence_char_spans(
+    pre_text: list[str], table: list[list[str]], post_text: list[str], gold_inds: dict
+) -> list[list[int]]:
+    """FinQA's `gold_inds` as character spans [c0, c1) of `render_report`'s output. Keys are
+    `text_<i>`, an index into pre_text + post_text, and `table_<i>`, a row of the table; each is
+    found where `render_report` put it (sentences joined by spaces, empty ones skipped; one row per
+    line). A key that does not resolve is left out."""
+    report = render_report(pre_text, table, post_text)
+    pre = [x.strip() for x in pre_text]
+    post = [x.strip() for x in post_text]
+    rows = [" | ".join(str(c).strip() for c in row) for row in table]
+
+    def sentence_starts(sents, base):  # character start of each sentence in the joined text
+        out, pos = {}, base
+        for i, x in enumerate(sents):
+            if x:
+                out[i] = pos
+                pos += len(x) + 1
+        return out
+
+    pre_at = sentence_starts(pre, 0)
+    block = "Table:\n" + "\n".join(rows)
+    t0 = report.find(block, len(" ".join(x for x in pre if x)))
+    post_joined = " ".join(x for x in post if x)
+    post_at = sentence_starts(post, len(report) - len(post_joined))
+    spans = []
+    for key in gold_inds or {}:
+        kind, _, idx = str(key).partition("_")
+        if not idx.isdigit():
+            continue
+        i = int(idx)
+        if kind == "text" and i < len(pre) and i in pre_at:
+            spans.append([pre_at[i], pre_at[i] + len(pre[i])])
+        elif kind == "text" and 0 <= i - len(pre) < len(post) and i - len(pre) in post_at:
+            j = i - len(pre)
+            spans.append([post_at[j], post_at[j] + len(post[j])])
+        elif kind == "table" and i < len(rows) and t0 >= 0:
+            r0 = t0 + len("Table:\n") + sum(len(r) + 1 for r in rows[:i])
+            spans.append([r0, r0 + len(rows[i])])
+    return sorted(spans)
+
+
+def _turn_evidence(raw: dict, n: int) -> list[list[list[int]]]:
+    """Per turn, the gold_inds of the FinQA question the turn decomposes (`qa_split`: 0 or 1 for a
+    Double conversation, always 0 for a Single one, whose question is under `qa`)."""
+    split = list((raw.get("annotation") or {}).get("qa_split") or [0] * n)
+    out = []
+    for t in range(n):
+        s = int(split[t]) if t < len(split) else 0
+        qa = raw.get(f"qa_{s}") or (raw.get("qa") if s == 0 else None) or {}
+        out.append(evidence_char_spans(raw["pre_text"], raw["table"], raw["post_text"], qa.get("gold_inds")))
+    return out
+
+
 def _conversation(raw: dict, source_split: str) -> Conversation | None:
     ann = raw.get("annotation") or {}
     questions = [str(q).strip() for q in ann.get("dialogue_break") or []]
@@ -251,14 +329,18 @@ def _conversation(raw: dict, source_split: str) -> Conversation | None:
     questions, answers = questions[:n], answers[:n]
     kind = "double" if str(raw["id"]).startswith("Double") else "single"
     golds = [_format_gold(a) for a in answers]
+    head = f"{INSTRUCTION}\n\nReport:\n"
+    parts = report_segments(raw["pre_text"], raw["table"], raw["post_text"])
     return Conversation(
         conv_id=f"convfinqa_{raw['id']}",
         benchmark="convfinqa",
         task_type=f"convfinqa_{kind}",
         user_turns=questions,
         reference=golds,
-        system=f"{INSTRUCTION}\n\nReport:\n{render_report(raw['pre_text'], raw['table'], raw['post_text'])}",
+        system=head + render_report(raw["pre_text"], raw["table"], raw["post_text"]),
         meta={
+            # character spans in `system`, for recompute_pretext / _table / _posttext
+            "segments": {k: [len(head) + c0, len(head) + c1] for k, (c0, c1) in parts.items()},
             "answers": [a.strip().lower() if isinstance(a, str) else float(a) for a in answers],
             "golds": [[g] for g in golds],
             "programs": list(ann.get("turn_program") or [])[:n],
@@ -266,6 +348,12 @@ def _conversation(raw: dict, source_split: str) -> Conversation | None:
             "n_turns": n,
             "source_split": source_split,
             "shared_prefix": INSTRUCTION,
+            # The sentences and table rows FinQA annotated as supporting the question each turn
+            # decomposes, as [c0, c1) spans of `system`, for recompute_evidence / _decoy / _recent.
+            # Per source question, not per turn: every turn of one chain shares them.
+            "evidence": [
+                [[len(head) + c0, len(head) + c1] for c0, c1 in sp] for sp in _turn_evidence(raw, n)
+            ],
         },
     )
 

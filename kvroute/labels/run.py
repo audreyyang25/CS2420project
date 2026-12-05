@@ -35,10 +35,12 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import re
 import statistics
 import sys
 import time
 import zlib
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -60,7 +62,7 @@ from kvroute.bench.base import Conversation, load_benchmark  # noqa: E402
 from kvroute.config import load_config  # noqa: E402
 from kvroute.labels.safety import SafetyThresholds, score_drop  # noqa: E402
 from kvroute.provenance import JsonlWriter, existing_keys, git_sha, run_meta  # noqa: E402
-from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord  # noqa: E402
+from kvroute.schema import CONDITION_RE, MODEL_RANK, TurnRecord, is_translating_condition  # noqa: E402
 from kvroute.translate.pair import ModelPair, chat_token_ids, crop_cache, resolve_pair  # noqa: E402
 from kvroute.translate.ridge import RidgeTranslator  # noqa: E402
 
@@ -105,7 +107,7 @@ ROLLOUT_CONDITIONS = {
     #   resume_N lives on the tgt rollout: it needs the target to hold a cache of its own.
     #   nohist ignores the history, so it is the same on either trajectory; it lives on src, beside
     #        the handoffs it is the floor for, and is not run twice.
-    "src": ("cold", "translated", "text", "nohist"),  # plus any hybrid_N
+    "src": ("cold", "translated", "text", "nohist"),  # plus any hybrid_N and recompute_S
     "tgt": ("warm", "cold"),  # plus any resume_N
 }
 
@@ -116,7 +118,7 @@ def conditions_for_rollout(conditions: list[str], rollout: str) -> list[str]:
         c
         for c in conditions
         if c in allowed
-        or (rollout == "src" and c.startswith("hybrid_"))
+        or (rollout == "src" and is_translating_condition(c))
         or (rollout == "tgt" and c.startswith("resume_"))
     ]
     if "cold" not in keep:
@@ -141,6 +143,95 @@ def _resume_prefix_len(history_tokens: int, gap: int) -> int:
             f"just 'cold'. Skip this condition for short histories."
         )
     return n_warm
+
+
+SCATTERED_SEGMENTS = ("questions", "answers", "special")
+"""`recompute_S` segments spread across the dialogue rather than one stretch of it (see
+`LabelRunner.segment_spans`). Reserved: an adapter's `meta["segments"]` must not use these names,
+nor `system` / `dialogue`, nor the `EVIDENCE_SEGMENTS`."""
+
+EVIDENCE_SEGMENTS = ("evidence", "decoy", "recent")
+"""`recompute_S` segments from the benchmarks' human annotations (added 2026-11-30), all three the
+same number of tokens on a given turn, so they compare at an equal budget:
+  `evidence`  the document spans annotated as supporting THIS turn's answer, from the adapter's
+              `conv.meta["evidence"][turn_idx]` (character spans in the system message). Known
+              before answering only to a predictor of it, so on its own it is an upper bound;
+  `decoy`     as many spans of the same lengths, placed at random elsewhere in the document
+              (never on the evidence), seeded by conversation and turn: the floor that says
+              whether recomputing ANY such spans helps as much;
+  `recent`    the same number of tokens at the end of the history: what recency would buy.
+A turn with no annotated evidence (QuAC's CANNOTANSWER, a CoQA answer with no rationale) skips all
+three with a [skip] line.
+
+Two more selectors share `selector_budget` (added 2026-12-01): `rare`, RaReCache's rank-disagreement
+score over the translation (kvroute.translate.rare), and `tail`, the last positions of the history at
+the same budget, i.e. recency, so all three compare at an equal count of recomputed tokens even when
+the budget is a fraction of the history rather than a fixed N.
+
+`retrieved` (added 2026-12-01) is the deployable counterpart: `retrieval_tokens` document tokens
+chosen with no annotation, by BM25 between the document's sentences / table rows and this question,
+the previous question and the previous assistant message as the history holds it
+(`kvroute.predict.evidence`). Units are taken best first and the last one is cut to land exactly on
+the budget, so `recompute_retrieved` and `hybrid_<retrieval_tokens>` rebuild the same number of
+tokens: BM25's choice against recency's. Ranking is CPU text work, done once per turn outside the
+timed repeats (as all span finding is), so TTFT leaves out its ~1 ms.
+
+`predicted` (added 2026-12-01) is the same with BM25 replaced by a ranker trained on the train
+split's annotations (`kvroute.predict.evidence_model`, loaded from `evidence_model.path`): the same
+units, budget and previous assistant message, a learned order. Its features are BM25 scores, the
+unit's place relative to the previous answer and question, and the unit's shape; no annotation of
+the labelled conversation is read.
+
+`split<P>` (added 2026-12-01, TODO.md #8) spends the same selector budget in three parts: the chat
+template's special tokens first (the translator's weak spot), then P% of the budget on the most
+recent tokens (the last answer and question), then the learned ranker's units (`predicted`) for the
+rest. See `LabelRunner.split_spans`."""
+
+SPLIT_RE = re.compile(r"split([0-9]+)")
+"""`recompute_split<P>`: P is the percent of the selector budget given to recency."""
+
+
+def needs_evidence_model(condition: str) -> bool:
+    """True if `condition` ranks the document with the learned evidence model: `predicted`, and every
+    `split<P>` but `split100`, which spends what the special tokens leave entirely on recency."""
+    parts = condition.removeprefix("recompute_").split("_") if condition.startswith("recompute_") else []
+    return any(
+        p in ("predicted", "precisetrees") or ((m := SPLIT_RE.fullmatch(p)) and int(m.group(1)) < 100)
+        for p in parts
+    )
+
+
+PRECISE_RE = re.compile(r"precise(xenc|trees)")
+"""`recompute_precise<ranker>` (added 2026-12-03, "small and precise"): every special token of the
+chat template + the last `precise_recent_tokens` history positions + the top `precise_top_units`
+document units of the ranker (`xenc`: the cross-encoder inside the trees; `trees`: Audrey's evidence
+model, as `predicted`). No percentage budget: the record's rebuilt share says what it came to.
+`recompute_xenc` (added 2026-12-03) is `predicted` with the cross-encoder ranker (predict.xenc_ranker).
+Neither reads an annotation or a gold answer of the labelled conversation."""
+
+
+def needs_xenc_ranker(condition: str) -> bool:
+    """True if `condition` ranks the document with the cross-encoder ranker."""
+    parts = condition.removeprefix("recompute_").split("_") if condition.startswith("recompute_") else []
+    return any(p in ("xenc", "precisexenc") for p in parts)
+
+
+def _lcp(ids: list[int], ref: list[int]) -> int:
+    """Length of the longest common prefix of two token lists."""
+    return next(
+        (i for i, (x, y) in enumerate(zip(ids, ref, strict=False)) if x != y), min(len(ids), len(ref))
+    )
+
+
+def _runs(positions: list[int]) -> list[tuple[int, int]]:
+    """Sorted positions as maximal [a, b) runs: [3, 4, 5, 9] -> [(3, 6), (9, 10)]."""
+    out: list[tuple[int, int]] = []
+    for p in positions:
+        if out and out[-1][1] == p:
+            out[-1] = (out[-1][0], p + 1)
+        else:
+            out.append((p, p + 1))
+    return out
 
 
 def _clamp_kl(kl: float, condition: str, conv_id: str, turn_idx: int) -> float:
@@ -186,8 +277,51 @@ class LabelRunner:
         shared_prefix_resident: bool = False,
         timing_warmup: int = 0,
         timing_repeats: int = 1,
+        retrieval_tokens: int = 64,
+        selector_fraction: float | None = None,
+        rare_basis=None,
+        evidence_model=None,
+        single_pass_rebuild: bool = False,
+        attn_ranker=None,
+        date_string: str | None = None,
+        include_selector_time: bool = False,
+        xenc_ranker=None,
+        precise_top_units: int = 2,
+        precise_recent_tokens: int = 64,
     ):
         self.pair = pair
+        # recompute_xenc / recompute_precisexenc's ranker (kvroute.predict.xenc_ranker.XencRanker).
+        self.xenc_ranker = xenc_ranker
+        # "small and precise": the top units and recent positions it rebuilds (PRECISE_RE).
+        self.precise_top_units = int(precise_top_units)
+        self.precise_recent_tokens = int(precise_recent_tokens)
+        # recompute_attn's ranker (kvroute.predict.attn_ranker.AttnRanker): trees + learned heads
+        # over the 3B's own question->unit attention, recomputed at each turn.
+        self.attn_ranker = attn_ranker
+        # A pinned date for the chat template (Llama 3.x stamps today's date into the system header
+        # otherwise), passed to every rendering. None keeps the template's own default.
+        self.date_string = date_string
+        # Add a selector's own compute (ranker / probe / scorer, CUDA-synchronised; boundaries and
+        # cache copies excluded) to the TTFT of its recompute_* records as features["selector_ms"],
+        # and keep the whole first computation as features["selection_total_ms"] (never added to
+        # TTFT). Off: records unchanged.
+        self.include_selector_time = bool(include_selector_time)
+        self._selection_total_ms: dict = {}  # memo key -> the whole first segment_spans computation
+        self._selector_core_ms: dict = {}  # memo key -> that selector's own compute (unions: the sum)
+        self._core_key = None  # the memo key `_core_timer` charges, set by segment_spans
+        # recompute_S in ONE forward pass (rebuild_one_pass) instead of one pass per span
+        # (rebuild_spans). Same cache up to floating-point order; a TTFT a server could reach.
+        self.single_pass_rebuild = bool(single_pass_rebuild)
+        # The budget of the token SELECTORS, `recompute_retrieved` (BM25) and `recompute_rare`
+        # (RaReCache): `retrieval_tokens` positions (64 compares token for token with hybrid_64), or,
+        # with `selector_fraction`, that share of the translatable history (RaReCache reports 20-50%).
+        self.retrieval_tokens = int(retrieval_tokens)
+        self.selector_fraction = selector_fraction
+        # RaReCache's per-layer mean and subspace (kvroute.translate.rare.RareBasis), for recompute_rare.
+        self.rare_basis = rare_basis
+        # The learned evidence ranker (kvroute.predict.evidence_model.EvidenceModel), for
+        # recompute_predicted: BM25's place taken by a model trained on the annotations.
+        self.evidence_model = evidence_model
         # The config's `timing:` block. Each handoff is run `warmup + repeats` times and the
         # MEDIAN of the last `repeats` is recorded: one unwarmed reading of a 20-90 ms operation
         # is mostly allocator and first-call noise. Only the handoff is repeated -- the decode,
@@ -197,6 +331,11 @@ class LabelRunner:
                 f"timing needs warmup >= 0 and repeats >= 1, got {timing_warmup}/{timing_repeats}"
             )
         self.timing_warmup, self.timing_repeats = timing_warmup, timing_repeats
+        if self.include_selector_time and timing_warmup == 0:
+            log.warning(
+                "timing.include_selector with warmup 0: the selection runs inside the first timed "
+                "repeat, so it can be counted twice; use warmup >= 1"
+            )
         # The benchmark's shared system-prompt prefix (`conv.meta["shared_prefix"]`) is treated as
         # resident on the target, as under any prefix cache: translating conditions get the
         # target's own exact KV for it and translate only what is conversation-specific. Without
@@ -234,7 +373,8 @@ class LabelRunner:
     # ---- tokenisation --------------------------------------------------------------------
 
     def chat_ids(self, messages, add_generation_prompt: bool = False) -> list[int]:
-        return chat_token_ids(self.pair.tok, messages, add_generation_prompt)
+        kw = {} if self.date_string is None else {"date_string": self.date_string}
+        return chat_token_ids(self.pair.tok, messages, add_generation_prompt, **kw)
 
     def shared_prefix_ids(self, conv: Conversation) -> list[int]:
         """Token ids of the history that every conversation of this benchmark shares: the chat
@@ -253,6 +393,623 @@ class LabelRunner:
         b = self.chat_ids([{"role": "system", "content": shared}])
         n = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
         return a[:n]
+
+    def segment_span(self, conv: Conversation, hist_ids: list[int], name: str) -> tuple[int, int]:
+        """[a, b): the history positions that `recompute_<name>` hands back to the target.
+
+        `system`    the system message after its shared prefix when that is resident (else after
+                    the template header), through its end-of-turn token: the conversation's own
+                    document -- CoQA's passage, ConvFinQA's report.
+        `dialogue`  every earlier turn: from the end of the system message to the end of the history.
+        other       a segment the adapter declares as character offsets into the system message,
+                    `conv.meta["segments"][name] = [c0, c1]` (ConvFinQA: pretext, table, posttext).
+
+        Character offsets become token positions the way `shared_prefix_ids` finds its boundary: the
+        longest common token prefix of the history and the system message cut at that character, so
+        a BPE merge across a boundary moves it by a token rather than misaligning it. Raises
+        RuntimeError for an unknown or empty segment, which `run_turn` logs and skips.
+        """
+        if not conv.system:
+            raise RuntimeError(f"{conv.conv_id}: no system message, so no segment {name!r}")
+
+        def at(c: int) -> int:  # the token boundary at character c of the system message
+            return self.system_char_pos(conv, hist_ids, c)
+
+        sys_end = _lcp(self.chat_ids([{"role": "system", "content": conv.system}]), hist_ids)
+        segments = conv.meta.get("segments") or {}
+        if name == "dialogue":
+            a, b = sys_end, len(hist_ids)
+        elif name == "system":
+            shared = conv.meta.get("shared_prefix") or ""
+            resident = self.shared_prefix_resident and shared and conv.system.startswith(shared)
+            a, b = at(len(shared) if resident else 0), sys_end
+        elif name in segments:
+            c0, c1 = segments[name]
+            a, b = at(int(c0)), at(int(c1))
+        else:
+            raise RuntimeError(
+                f"{conv.conv_id}: no segment {name!r}; known: system, dialogue, {', '.join(sorted(segments))}"
+            )
+        if not 0 < a < b <= len(hist_ids):
+            raise RuntimeError(
+                f"{conv.conv_id}: segment {name!r} is empty here ([{a}, {b}) of {len(hist_ids)})"
+            )
+        return a, b
+
+    def system_char_pos(self, conv: Conversation, hist_ids: list[int], c: int) -> int:
+        """The history position where character `c` of the system message starts: the longest
+        common token prefix of the history and the system message cut at `c` (see `segment_span`)."""
+        return _lcp(self.chat_ids([{"role": "system", "content": conv.system[: int(c)]}]), hist_ids)
+
+    def evidence_spans(
+        self, conv: Conversation, hist_ids: list[int], turn_idx: int, name: str
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs for `evidence`, `decoy` or `recent` at `turn_idx` (see EVIDENCE_SEGMENTS)."""
+        per_turn = conv.meta.get("evidence")
+        if per_turn is None:
+            raise RuntimeError(f"{conv.conv_id}: the adapter declares no evidence, so no {name!r}")
+        chars = per_turn[turn_idx] if turn_idx < len(per_turn) else []
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
+        doc_a = max(doc_a, lo)
+        pos = lambda c: self.system_char_pos(conv, hist_ids, c)  # noqa: E731
+        ev = _runs(
+            sorted({i for c0, c1 in chars or [] for i in range(pos(c0), pos(c1)) if doc_a <= i < doc_b})
+        )
+        if not ev:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no annotated evidence, so no {name!r}")
+        if name == "evidence":
+            return ev
+        n = sum(b - a for a, b in ev)
+        if name == "recent":
+            return [(len(hist_ids) - n, len(hist_ids))]
+        # decoy: the same span lengths, longest first, each at a random free place in the document
+        import random
+
+        rng = random.Random(f"decoy|{conv.conv_id}|{turn_idx}")
+        taken = {i for a, b in ev for i in range(a, b)}
+        out: list[tuple[int, int]] = []
+        for size in sorted((b - a for a, b in ev), reverse=True):
+            starts = [
+                s for s in range(doc_a, doc_b - size + 1) if not any(i in taken for i in range(s, s + size))
+            ]
+            if not starts:
+                raise RuntimeError(
+                    f"{conv.conv_id} turn {turn_idx}: no room in the document for a {size}-token decoy"
+                )
+            s0 = rng.choice(starts)
+            out.append((s0, s0 + size))
+            taken |= set(range(s0, s0 + size))
+        return _runs(sorted(i for a, b in out for i in range(a, b)))
+
+    def selector_budget(self, history_tokens: int, floor: int) -> int:
+        """How many positions a token selector may hand back (see `retrieval_tokens`)."""
+        if self.selector_fraction:
+            return max(1, math.ceil(self.selector_fraction * max(0, history_tokens - floor)))
+        return self.retrieval_tokens
+
+    def rare_spans(self, conv: Conversation, hist_ids: list[int], src_cache) -> list[tuple[int, int]]:
+        """[a, b) runs of the positions RaReCache's rank-disagreement score ranks highest
+        (kvroute.translate.rare), never the target's BOS or the resident shared prefix, which the
+        target already holds exactly. The score reads only the translation, never the target."""
+        from kvroute.translate.rare import scores, select
+
+        if self.rare_basis is None or self.tr is None or src_cache is None:
+            raise RuntimeError(
+                f"{conv.conv_id}: recompute_rare needs a translator, a source cache and rare.basis"
+            )
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        H = len(hist_ids)
+        # Only the scoring is charged: the map's predictions are the translation itself, which
+        # translate_ms already bills (see kvroute.translate.rare.scores).
+        s = scores(self.tr, self.rare_basis, src_cache, H, timer=self._core_timer)
+        with self._core_timer():
+            chosen = select(s, self.selector_budget(H, floor), floor)
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id}: nothing to recompute after the resident prefix")
+        return _runs(chosen)
+
+    def retrieved_spans(
+        self,
+        conv: Conversation,
+        hist_ids: list[int],
+        history: list[dict],
+        turn_idx: int,
+        learned: bool = False,
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs of the selector budget's worth of document positions ranked highest for this
+        turn: by BM25 (`retrieved`), or with `learned` by the evidence model trained on the train
+        split's annotations (`predicted`). No annotation of THIS conversation is read."""
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        budget = self.selector_budget(len(hist_ids), lo)
+        chosen: dict[int, None] = {}
+        for i in self._ranked_doc_positions(conv, hist_ids, history, turn_idx, learned):
+            if len(chosen) >= budget:
+                break
+            chosen.setdefault(i)
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to retrieve")
+        return _runs(sorted(chosen))
+
+    def _ranked_doc_positions(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, learned: bool
+    ):
+        """The document's history positions in the ranker's order, unit by unit, best unit first:
+        BM25 (`learned=False`) or the learned evidence model. Positions in the resident prefix are
+        left out (the target holds them exactly). A position can repeat if two units overlap."""
+        from kvroute.predict.evidence import rank
+
+        last = self._last_assistant(history)
+        doc_a, doc_b = self._doc_bounds(conv, hist_ids)
+        if learned:
+            if self.evidence_model is None:
+                raise RuntimeError(f"{conv.conv_id}: recompute_predicted needs evidence_model.path")
+            name, ranker = "predicted", lambda: self.evidence_model.rank(conv, turn_idx, last)
+        else:
+            name, ranker = "retrieved", lambda: rank(conv, turn_idx, prev=1, last_answer=last)
+        try:
+            with self._core_timer():
+                ranked = ranker()
+        except (ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: {name} selector: {e}") from e
+        for c0, c1 in ranked:
+            a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
+            yield from (i for i in range(a, b) if doc_a <= i < doc_b)
+
+    def split_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, recent_pct: int
+    ) -> list[tuple[int, int]]:
+        """`recompute_split<P>` (TODO.md #8): one selector budget, spent in this order --
+          1. every special token of the chat template, newest first: the translator's weak spot
+             (on their own worth 6 points on ConvFinQA in the 2026-11-30 rebuild study);
+          2. P% of the budget on the most recent positions not yet taken (the previous answer and
+             question, which is why recency won at 64 tokens on ConvFinQA);
+          3. the learned evidence ranker's units, best first, for the rest;
+          4. if the document runs out first, more recency, so the budget is always spent in full.
+        The budget is `selector_budget`, the one `tail`, `predicted` and `rare` use, so all of them
+        compare token for token. P = 0 is special tokens + ranker; P = 100 is special tokens +
+        recency and reads no ranker. Positions in the resident prefix are never handed back."""
+        if not 0 <= recent_pct <= 100:
+            raise ValueError(f"split{recent_pct}: the recency share is a percent, 0 to 100")
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        H = len(hist_ids)
+        budget = self.selector_budget(H, floor)
+        special = self._special_ids()
+        chosen: dict[int, None] = {}
+
+        def take(positions, limit: int) -> None:
+            for i in positions:
+                if len(chosen) >= limit:
+                    return
+                if floor <= i < H:
+                    chosen.setdefault(i)
+
+        newest = range(H - 1, floor - 1, -1)
+        take((i for i in newest if hist_ids[i] in special), budget)
+        take(newest, min(budget, len(chosen) + math.ceil(recent_pct * budget / 100)))
+        if len(chosen) < budget and recent_pct < 100:
+            take(self._ranked_doc_positions(conv, hist_ids, history, turn_idx, learned=True), budget)
+        take(newest, budget)
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: nothing to recompute after the prefix")
+        return _runs(sorted(chosen))
+
+    @staticmethod
+    def _last_assistant(history: list[dict]) -> str | None:
+        return next(
+            (
+                m.get("content")
+                for m in reversed(history)
+                if isinstance(m, dict) and m.get("role") == "assistant"
+            ),
+            None,
+        )
+
+    def _xenc_ranked(self, conv: Conversation, history: list[dict], turn_idx: int) -> list[tuple[int, int]]:
+        """The cross-encoder ranker's units for this turn, best first. The document's unit embeddings
+        are computed once per conversation outside the timed compute; the ranking is inside it."""
+        if self.xenc_ranker is None:
+            raise RuntimeError(f"{conv.conv_id}: recompute_xenc needs xenc_ranker.path")
+        last = self._last_assistant(history)
+        try:
+            self.xenc_ranker.prepare(conv)
+            with self._core_timer():
+                return self.xenc_ranker.rank(conv, turn_idx, last)
+        except (ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: xenc selector: {e}") from e
+
+    def _doc_bounds(self, conv: Conversation, hist_ids: list[int]) -> tuple[int, int]:
+        """[lo, hi) of the document in the history: after the resident prefix, inside the system message."""
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        doc_a, doc_b = self.segment_span(conv, hist_ids, "system")
+        return max(doc_a, lo), doc_b
+
+    def _unit_positions(
+        self, conv: Conversation, hist_ids: list[int], unit, bounds: tuple[int, int]
+    ) -> list[int]:
+        doc_a, doc_b = bounds
+        a = self.system_char_pos(conv, hist_ids, unit[0])
+        b = self.system_char_pos(conv, hist_ids, unit[1])
+        return [i for i in range(a, b) if doc_a <= i < doc_b]
+
+    def xenc_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs of the selector budget's worth of document positions the cross-encoder ranker
+        ranks highest (`predicted` with predict.xenc_ranker in place of the trees)."""
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        budget = self.selector_budget(len(hist_ids), lo)
+        chosen: set[int] = set()
+        bounds = self._doc_bounds(conv, hist_ids)
+        for unit in self._xenc_ranked(conv, history, turn_idx):
+            new = [i for i in self._unit_positions(conv, hist_ids, unit, bounds) if i not in chosen]
+            chosen.update(new[: budget - len(chosen)])
+            if len(chosen) >= budget:
+                break
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to rebuild")
+        return _runs(sorted(chosen))
+
+    def precise_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, ranker: str
+    ) -> list[tuple[int, int]]:
+        """`recompute_precise<ranker>` (PRECISE_RE): special tokens + the last precise_recent_tokens
+        positions + the ranker's top precise_top_units units. No percentage budget."""
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        H = len(hist_ids)
+        special = self._special_ids()
+        chosen = {i for i in range(floor, H) if hist_ids[i] in special}
+        chosen |= set(range(max(floor, H - self.precise_recent_tokens), H))
+        if ranker == "xenc":
+            ranked = self._xenc_ranked(conv, history, turn_idx)
+        else:
+            if self.evidence_model is None:
+                raise RuntimeError(f"{conv.conv_id}: recompute_precisetrees needs evidence_model.path")
+            try:
+                with self._core_timer():
+                    ranked = self.evidence_model.rank(conv, turn_idx, self._last_assistant(history))
+            except (ValueError, KeyError, IndexError) as e:
+                raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: precisetrees selector: {e}") from e
+        bounds = self._doc_bounds(conv, hist_ids)
+        for unit in ranked[: self.precise_top_units]:
+            chosen.update(self._unit_positions(conv, hist_ids, unit, bounds))
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: nothing to recompute after the prefix")
+        return _runs(sorted(chosen))
+
+    def attn_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, src_cache
+    ) -> list[tuple[int, int]]:
+        """[a, b) runs of the selector budget's worth of document positions the 3B probe ranks
+        highest: the 3B (the source) runs this turn's prompt on a copy of its own history cache, its
+        question->unit attention is recomputed (predict.attn_rows), and trees + learned heads rank
+        the units (predict.attn_ranker). No annotation or gold answer of THIS conversation is read."""
+        from kvroute.predict import attn_rows
+        from kvroute.predict.evidence_3b import message_spans
+
+        if self.attn_ranker is None or src_cache is None:
+            raise RuntimeError(f"{conv.conv_id}: recompute_attn needs attn_ranker.path and a source cache")
+        last = self._last_assistant(history)
+        _, prompt_ids = self.split_prompt(conv, turn_idx, history)
+        ids, uspans, qspans = message_spans(
+            self.pair.tok, conv, conv.prompt_messages(turn_idx, history), self.date_string
+        )
+        H = len(hist_ids)
+        if not uspans or not qspans or ids[:H] != hist_ids:
+            raise RuntimeError(
+                f"{conv.conv_id} turn {turn_idx}: no units, no question, or a misaligned rendering"
+            )
+        model, cache = self.pair.load("src"), self._prefix_copy_src(src_cache, H)
+        # A shape, unit or benchmark the ranker cannot handle is this turn's failure, not the run's:
+        # as a RuntimeError `run_turn` logs it as a [skip] and labels the other conditions.
+        try:
+            with self._core_timer():
+                masses = attn_rows.question_unit_masses(model, cache, prompt_ids, H, qspans[-1], uspans)
+                ranked = self.attn_ranker.rank(conv, turn_idx, last, masses)
+        except (ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: attn selector: {e}") from e
+        del cache
+        lo = len(self.shared_prefix_ids(conv)) or 1
+        doc_a, doc_b = self._doc_bounds(conv, hist_ids)
+        budget = self.selector_budget(H, lo)
+        chosen: set[int] = set()
+        for c0, c1 in ranked:
+            a, b = self.system_char_pos(conv, hist_ids, c0), self.system_char_pos(conv, hist_ids, c1)
+            new = [i for i in range(a, b) if doc_a <= i < doc_b and i not in chosen]
+            chosen.update(new[: budget - len(chosen)])
+            if len(chosen) >= budget:
+                break
+        if not chosen:
+            raise RuntimeError(f"{conv.conv_id} turn {turn_idx}: no document units to rebuild")
+        return _runs(sorted(chosen))
+
+    def _sync_clock(self) -> float:
+        """time.perf_counter(), after the GPU has finished what it was given."""
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        return time.perf_counter()
+
+    @contextmanager
+    def _core_timer(self):
+        """Charge the enclosed block (a selector's own compute) to the memo key segment_spans is
+        computing, CUDA-synchronised. A no-op unless include_selector_time is on."""
+        key = self._core_key
+        if not self.include_selector_time or key is None:
+            yield
+            return
+        t0 = self._sync_clock()
+        try:
+            yield
+        finally:
+            self._selector_core_ms[key] = (
+                self._selector_core_ms.get(key, 0.0) + (self._sync_clock() - t0) * 1e3
+            )
+
+    def segment_spans(
+        self,
+        conv: Conversation,
+        hist_ids: list[int],
+        history: list[dict],
+        name: str,
+        turn_idx: int | None = None,
+        src_cache=None,
+    ) -> list[tuple[int, int]]:
+        """Every [a, b) that `recompute_<name>` hands back to the target, sorted and disjoint.
+
+        One span for the segments `segment_span` knows. Many for the parts scattered through the
+        dialogue (`SCATTERED_SEGMENTS`):
+          `questions`  the text of every earlier user message;
+          `answers`    the text of every earlier assistant message;
+          `special`    every special token of the chat template (<|start_header_id|>,
+                       <|end_header_id|>, <|eot_id|>, ...): the translator's known weak spot.
+        A message's role header and end-of-turn token are template, not text, so `questions`,
+        `answers` and `special` never overlap. Positions inside the resident shared prefix (exact
+        already) and position 0 (the target's own BOS) are never handed back.
+
+        The annotation-based `evidence`, `decoy` and `recent` need `turn_idx` (EVIDENCE_SEGMENTS).
+        A name with parts joined by `_` is their union (`evidence_dialogue`), merged into runs.
+
+        Remembered per turn: finding the boundaries re-renders the chat template, which must not be
+        charged to TTFT. The first (warm-up) repeat computes them; the timed repeats reuse them.
+        With include_selector_time, each part's own compute (`_core_timer`) is kept per memo key
+        for `_one` to charge to TTFT (a union: the sum of its parts), and the whole first
+        computation as `selection_total_ms`.
+        """
+        memo = self.__dict__.setdefault("_span_memo", {})
+        key = (conv.conv_id, len(hist_ids), turn_idx, name, self.shared_prefix_resident)
+        if key in memo:
+            return memo[key]
+        # The whole first computation (later repeats read the memo), kept as selection_total_ms.
+        t0 = self._sync_clock()
+        if "_" in name:
+            parts = [
+                self.segment_spans(conv, hist_ids, history, p, turn_idx, src_cache) for p in name.split("_")
+            ]
+            spans = _runs(sorted({i for ps in parts for a, b in ps for i in range(a, b)}))
+            self._selection_total_ms[key] = (self._sync_clock() - t0) * 1e3
+            # each part's own compute, recorded when it was computed (here or memoised earlier)
+            self._selector_core_ms[key] = sum(
+                self._selector_core_ms.get((*key[:3], p, key[4]), 0.0) for p in name.split("_")
+            )
+            memo[key] = spans
+            return spans
+        self._selector_core_ms[key] = 0.0  # stays 0 for selectors that run no model or ranker
+        self._core_key = key
+        try:
+            spans = self._segment_spans_uncached(conv, hist_ids, history, name, turn_idx, src_cache)
+        finally:
+            self._core_key = None
+        self._selection_total_ms[key] = (self._sync_clock() - t0) * 1e3
+        memo[key] = spans
+        return spans
+
+    def _segment_spans_uncached(
+        self,
+        conv: Conversation,
+        hist_ids: list[int],
+        history: list[dict],
+        name: str,
+        turn_idx: int | None,
+        src_cache,
+    ) -> list[tuple[int, int]]:
+        """`segment_spans` for one (non-union) name, without the memo."""
+        if name == "rare":
+            spans = self.rare_spans(conv, hist_ids, src_cache)
+        elif name == "tail":  # recency at the selectors' budget: hybrid_N with N = selector_budget
+            floor = len(self.shared_prefix_ids(conv)) or 1
+            n = self.selector_budget(len(hist_ids), floor)
+            spans = [(max(floor, len(hist_ids) - n), len(hist_ids))]
+        elif name in ("retrieved", "predicted"):
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.retrieved_spans(conv, hist_ids, history, turn_idx, learned=name == "predicted")
+        elif name == "attn":
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment 'attn' needs the turn index")
+            spans = self.attn_spans(conv, hist_ids, history, turn_idx, src_cache)
+        elif name == "xenc":
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment 'xenc' needs the turn index")
+            spans = self.xenc_spans(conv, hist_ids, history, turn_idx)
+        elif m := PRECISE_RE.fullmatch(name):
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.precise_spans(conv, hist_ids, history, turn_idx, m.group(1))
+        elif m := SPLIT_RE.fullmatch(name):
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.split_spans(conv, hist_ids, history, turn_idx, int(m.group(1)))
+        elif name in EVIDENCE_SEGMENTS:
+            if turn_idx is None:
+                raise RuntimeError(f"{conv.conv_id}: segment {name!r} needs the turn index")
+            spans = self.evidence_spans(conv, hist_ids, turn_idx, name)
+        elif name in ("questions", "answers"):
+            role = "user" if name == "questions" else "assistant"
+            spans = [(a, b) for r, a, b in self._message_spans(conv, hist_ids, history) if r == role]
+        elif name == "special":
+            special = self._special_ids()
+            spans = _runs([i for i, t in enumerate(hist_ids) if t in special])
+        else:
+            spans = [self.segment_span(conv, hist_ids, name)]
+        floor = len(self.shared_prefix_ids(conv)) or 1
+        spans = [(max(a, floor), b) for a, b in spans if b > max(a, floor)]
+        if not spans:
+            raise RuntimeError(f"{conv.conv_id}: segment {name!r} is empty here")
+        return spans
+
+    def _message_spans(
+        self, conv: Conversation, hist_ids: list[int], history: list[dict]
+    ) -> list[tuple[str, int, int]]:
+        """(role, text_start, text_end) of every earlier message, in history positions. The text
+        starts where the same message with empty content stops matching the history, and ends
+        before any special tokens that close the message (Llama 3: <|eot_id|>)."""
+        head = [{"role": "system", "content": conv.system}] if conv.system else []
+        special = self._special_ids()
+        out = []
+        for k, msg in enumerate(history):
+            prefix = head + list(history[:k])
+            c0 = _lcp(self.chat_ids([*prefix, {"role": msg["role"], "content": ""}]), hist_ids)
+            c1 = _lcp(self.chat_ids([*prefix, msg]), hist_ids)
+            while c1 > c0 and hist_ids[c1 - 1] in special:
+                c1 -= 1
+            if c1 > c0:
+                out.append((msg["role"], c0, c1))
+        return out
+
+    def _special_ids(self) -> set[int]:
+        """The tokenizer's special tokens: its added tokens marked special (Llama 3's chat-template
+        tokens are among them) and its named ones (BOS, EOS, ...)."""
+        if getattr(self, "_special", None) is None:
+            tok = self.pair.tok
+            added = getattr(tok, "added_tokens_decoder", None) or {}
+            ids = {int(i) for i, t in added.items() if getattr(t, "special", False)}
+            self._special = ids | set(getattr(tok, "all_special_ids", None) or [])
+        return self._special
+
+    @torch.no_grad()
+    def rebuild_spans(self, src_cache, conv: Conversation, hist_ids: list[int], spans: list[tuple[int, int]]):
+        """The translated history with `spans` recomputed by the target. Returns
+        (cache over the H history positions, translate_ms, rebuild_ms).
+
+        In order: each span is computed on top of everything before it -- translated KV, the
+        resident prefix, and the spans already rebuilt -- so rebuilding every position after the
+        resident prefix reproduces the target's own cache. Between spans, the translated KV is
+        re-attached; HF caches grow by concatenation, so each re-attach is a copy, timed inside TTFT
+        like every other append here. Many small spans therefore mean many small forward passes:
+        a serving system that batched them would be faster, so TTFT is an upper bound for the
+        scattered segments, and the share of tokens rebuilt is the fairer cost.
+        """
+        H = len(hist_ids)
+        tgt = self.pair.load("tgt")
+        full = self.tr.apply(src_cache, n_tokens=H)
+        translate_ms = float(self.tr.last_translate_ms or 0.0)
+        kvs = cache_to_list(full, clone=False)
+        a0 = spans[0][0]
+        # Views, not copies: the first update concatenates into new tensors, and the only in-place
+        # write (the resident prefix) lands in [0, P) with P <= a0.
+        cache = list_to_cache([(k[:, :, :a0], v[:, :, :a0]) for k, v in kvs], tgt)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        self.splice_shared_prefix(cache, conv, hist_ids, a0)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        self.last_resident_ms = (time.perf_counter() - t0) * 1e3
+        rebuild_ms, pos = 0.0, a0
+        for a, b in spans:
+            if a > pos:
+                cache = self._append_kv(cache, kvs, pos, a)
+            _, cache, ms = self._prefill(tgt, hist_ids[a:b], cache=cache, past_len=a)
+            rebuild_ms += ms
+            pos = b
+        if pos < H:
+            cache = self._append_kv(cache, kvs, pos, H)
+        return cache, translate_ms, rebuild_ms
+
+    @torch.no_grad()
+    def rebuild_one_pass(
+        self, src_cache, conv: Conversation, hist_ids: list[int], spans: list[tuple[int, int]], prompt_ids
+    ):
+        """`rebuild_spans` followed by the prompt's prefill, in ONE forward pass of the target.
+        Returns (logits_last, cache over H + len(prompt) positions, translate_ms, prefill_ms).
+
+        The selected history tokens and the prompt go in together, each at its own position (RoPE
+        uses the true position ids), on top of the whole translated history. A custom attention mask
+        reproduces the causal structure of the per-span version exactly: a selected token or a
+        prompt token attends to
+          - translated positions before it, EXCEPT the selected ones (their translated KV is being
+            replaced, so it must not be read), and
+          - the selected tokens and prompt tokens at or before its own position, as computed in
+            this same pass (layer by layer, so a later span sees earlier spans' rebuilt KV at every
+            layer, as when spans are prefilled in order).
+        The new KV lands after the H translated positions (HF caches append); it is then copied
+        into the selected slots and the prompt's KV moved up to H, so the cache comes out laid out
+        exactly as `rebuild_spans` + prompt prefill leaves it. Those copies, the mask and the pass
+        are all inside `prefill_ms`. `tests/test_labels.py` checks the two agree.
+
+        This is what a serving system would run, so its TTFT is a fair one; `rebuild_spans` makes
+        one pass per span and is an upper bound. A float additive mask is passed, which the SDPA
+        and eager attention paths of transformers 4.x and 5.x accept unchanged (flash attention
+        would not).
+        """
+        H, P = len(hist_ids), len(prompt_ids)
+        tgt = self.pair.load("tgt")
+        full = self.tr.apply(src_cache, n_tokens=H)
+        translate_ms = float(self.tr.last_translate_ms or 0.0)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        self.splice_shared_prefix(full, conv, hist_ids, H)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        self.last_resident_ms = (time.perf_counter() - t0) * 1e3
+
+        sel = [i for a, b in spans for i in range(a, b)]
+        S = len(sel)
+        ids = [hist_ids[i] for i in sel] + list(prompt_ids)
+        dev = self.dev
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        qpos = torch.tensor(sel + list(range(H, H + P)), device=dev)
+        keep = torch.ones(H, dtype=torch.bool, device=dev)
+        if S:
+            keep[torch.tensor(sel, device=dev)] = False
+        old = (torch.arange(H, device=dev)[None, :] < qpos[:, None]) & keep[None, :]
+        new = qpos[None, :] <= qpos[:, None]
+        allow = torch.cat([old, new], dim=1)
+        dtype = next(tgt.parameters()).dtype
+        mask = torch.zeros(allow.shape, dtype=dtype, device=dev).masked_fill(~allow, torch.finfo(dtype).min)
+        out = tgt(
+            input_ids=torch.tensor([ids], device=dev),
+            past_key_values=full,
+            attention_mask=mask[None, None],
+            position_ids=qpos[None],
+            cache_position=torch.arange(H, H + S + P, device=dev),
+            use_cache=True,
+        )
+        cache = out.past_key_values
+        if S:
+            idx = torch.tensor(sel, device=dev)
+            for li in range(cache_num_layers(cache)):
+                for t in cache_layer(cache, li):
+                    t[:, :, idx] = t[:, :, H : H + S]
+                    t[:, :, H : H + P] = t[:, :, H + S : H + S + P].clone()
+            crop_cache(cache, H + P)
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize()
+        prefill_ms = (time.perf_counter() - t0) * 1e3
+        return out.logits[0, -1].float(), cache, translate_ms, prefill_ms
+
+    def _append_kv(self, cache, kvs, lo: int, hi: int):
+        """`cache` with positions [lo, hi) of the per-layer (K, V) list `kvs` appended."""
+        return list_to_cache(
+            [
+                (torch.cat([k, tk[:, :, lo:hi]], dim=2), torch.cat([v, tv[:, :, lo:hi]], dim=2))
+                for (k, v), (tk, tv) in zip(cache_to_list(cache, clone=False), kvs, strict=True)
+            ],
+            self.pair.load("tgt"),
+        )
 
     @torch.no_grad()
     def splice_shared_prefix(self, cache, conv: Conversation, hist_ids: list[int], n_positions: int) -> int:
@@ -485,6 +1242,34 @@ class LabelRunner:
         if self.tr is None:
             raise RuntimeError(f"condition {condition!r} needs a translator; pass --translator")
 
+        if m and m.group("seg"):
+            # recompute_S: WHICH part to rebuild, where hybrid_N asks how much. Translate the whole
+            # history and give the target back the spans of segment S to compute itself, in order;
+            # everything else keeps the translated KV from the source's own pass.
+            spans = self.segment_spans(conv, hist_ids, history, m.group("seg"), turn_idx, src_cache)
+            if self.single_pass_rebuild:
+                logits, cache, translate_ms, prefill_ms = self.rebuild_one_pass(
+                    src_cache, conv, hist_ids, spans, prompt_ids
+                )
+                return (
+                    logits,
+                    cache,
+                    H + len(prompt_ids),
+                    (translate_ms, prefill_ms),
+                    summary_tokens,
+                    sum(b - a for a, b in spans) + len(prompt_ids),
+                )
+            cache, translate_ms, rebuild_ms = self.rebuild_spans(src_cache, conv, hist_ids, spans)
+            logits, cache, prompt_ms = self._prefill(tgt, prompt_ids, cache=cache, past_len=H)
+            return (
+                logits,
+                cache,
+                H + len(prompt_ids),
+                (translate_ms, rebuild_ms + prompt_ms),
+                summary_tokens,
+                sum(b - a for a, b in spans) + len(prompt_ids),
+            )
+
         n_cold = int(m.group("n")) if m and m.group("n") else 0
         n_translate = max(H - n_cold, 0)
         if n_translate == 0:
@@ -656,7 +1441,7 @@ class LabelRunner:
         # baseline that was fixed before any of them ran. None on an escalation, where cold is it.
         ref_score = self._reference_score(conv, turn_idx, history, scorer, rollout_answer)
 
-        needs_translation = any(c == "translated" or c.startswith("hybrid_") for c in conditions)
+        needs_translation = any(is_translating_condition(c) for c in conditions)
         needs_tgt_cache = "warm" in conditions or (with_probe and needs_translation)
 
         # the source's cache for exactly this history: re-prefilled rather than carried forward, so
@@ -759,6 +1544,15 @@ class LabelRunner:
             for k, v in cache_to_list(cache, clone=False)
         ]
         return list_to_cache(kvs, self.pair.tgt)
+
+    @torch.no_grad()
+    def _prefix_copy_src(self, cache, n_tokens: int):
+        """`_prefix_copy` of a SOURCE cache, rebuilt in the source model's cache layout."""
+        kvs = [
+            (k[:, :, :n_tokens].clone(), v[:, :, :n_tokens].clone())
+            for k, v in cache_to_list(cache, clone=False)
+        ]
+        return list_to_cache(kvs, self.pair.src)
 
     @torch.no_grad()
     def _reference_score(
@@ -889,6 +1683,16 @@ class LabelRunner:
             del start
         # each component's own median: they are separate measurements of separate things
         ttft_ms, translate_ms, prefill_ms = (statistics.median(x) for x in zip(*samples, strict=True))
+        extra = dict(extra_features or {})
+        m = CONDITION_RE.match(cond)
+        if self.include_selector_time and m and m.group("seg"):
+            # the selection ran once, in the first (warm-up) repeat; charge only the selector's own
+            # compute to every timed one. The whole computation is recorded, never added to TTFT.
+            key = (conv.conv_id, len(hist_ids), turn_idx, m.group("seg"), self.shared_prefix_resident)
+            sel_ms = float(self._selector_core_ms.get(key, 0.0))
+            ttft_ms += sel_ms
+            extra["selector_ms"] = sel_ms
+            extra["selection_total_ms"] = float(self._selection_total_ms.get(key, 0.0))
 
         ids, text = self._greedy(self.pair.tgt, logits, cache, past_len, self.max_new_tokens)
         assert ids[0] == first
@@ -932,7 +1736,7 @@ class LabelRunner:
             src_model=self.history_model_slug,
             tgt_model=self.pair.tgt_slug,
             condition=cond,
-            translator=(self.tr.name if (cond == "translated" or cond.startswith("hybrid_")) else None),
+            translator=(self.tr.name if is_translating_condition(cond) else None),
             ttft_ms=ttft_ms,
             prefill_ms=prefill_ms,
             prefill_tokens=prefill_tokens,
@@ -947,7 +1751,7 @@ class LabelRunner:
                 "history_tokens": float(H),
                 "turn_idx": float(turn_idx),
                 "prompt_tokens": float(len(prompt_ids)),
-                **(extra_features or {}),
+                **extra,
             },
             seed=seed,
             git_sha=sha,
@@ -971,6 +1775,46 @@ def timing_note(warmup: int, repeats: int) -> str:
     if repeats == 1 and warmup == 0:
         return "single shot, no warmup"
     return f"median of {repeats} after {warmup} warmup"
+
+
+def check_xenc_ranker(ranker, benchmarks) -> None:
+    """Refuse to start if the cross-encoder ranker has no model for a benchmark being labelled."""
+    missing = sorted(set(benchmarks) - set(ranker.models))
+    if missing:
+        raise SystemExit(
+            f"recompute_xenc: the xenc ranker has no model for {missing}; it has {sorted(ranker.models)}"
+        )
+
+
+def warm_xenc_ranker(ranker, path) -> None:
+    """Load and run every model of the cross-encoder ranker once, before any labelling: a missing or
+    broken model (an OSError from transformers, e.g. offline with no local copy) stops the shard here
+    with a clear message instead of on its first xenc turn, and no lazy load or first CUDA kernel is
+    charged to a timed turn's TTFT."""
+    try:
+        ranker.warm()
+    except Exception as e:
+        raise SystemExit(f"recompute_xenc: the xenc ranker at {path} cannot load its models: {e}") from e
+
+
+def check_attn_ranker(ranker, benchmarks, src_n_layers: int, src_n_heads: int) -> None:
+    """Refuse, before any labelling, a ranker that lacks one of the run's benchmarks or was fitted
+    on attention of another width than the source model's layers x heads (e.g. on the 3B, for a
+    *_down pair whose source is the 8B). SystemExit names what is wrong."""
+    missing = [b for b in benchmarks if b not in ranker.models]
+    if missing:
+        raise SystemExit(
+            f"recompute_attn: the attn ranker has no model for {missing}; it has {sorted(ranker.models)}"
+        )
+    want = int(src_n_layers) * int(src_n_heads)
+    for b in benchmarks:
+        got = ranker.n_features(b)
+        if got != want:
+            raise SystemExit(
+                f"recompute_attn: the attn ranker for {b!r} was fitted on {got} attention features, but "
+                f"the source model has {src_n_layers} layers x {src_n_heads} heads = {want}; refit it "
+                "on this pair's source model"
+            )
 
 
 def iter_conversations(benchmarks, split, limit, jsonl_path=None):
@@ -1062,6 +1906,11 @@ def main(argv=None) -> int:
         cfg.sha256,
         seed,
         notes=f"rollout={args.rollout}; shard {i}/{n}; conditions {conditions}"
+        + (
+            "; recompute_S rebuilt in one forward pass (rebuild.single_pass)"
+            if cfg.get_path("rebuild.single_pass", False)
+            else ""
+        )
         + (" (dry run)" if args.dry_run else "")
         + (
             "; translator offloaded to host RAM, translate_ms includes the transfer"
@@ -1082,11 +1931,70 @@ def main(argv=None) -> int:
     pair = ModelPair(src_slug, tgt_slug)
     tr = None
     tr_path = args.translator or cfg.get("translator_ckpt")
-    if any(c == "translated" or c.startswith("hybrid_") for c in conditions):
+    if any(is_translating_condition(c) for c in conditions):
         if not tr_path or not Path(tr_path).exists():
             raise SystemExit(f"conditions {conditions} need a fitted translator; {tr_path!r} not found")
         tr = RidgeTranslator.load(tr_path, device=pair.device, offload=args.translator_offload).bind(pair)
         log.info("[run] %s", tr.summary())
+
+    evidence_model = None
+    if any(needs_evidence_model(c) for c in conditions):
+        from kvroute.predict.evidence_model import DEFAULT_PATH, EvidenceModel
+
+        em_path = cfg.get_path("evidence_model.path", DEFAULT_PATH)
+        if not Path(em_path).exists():
+            raise SystemExit(
+                f"recompute_predicted needs the evidence model at {em_path!r}; fit it with "
+                "python -m kvroute.predict.evidence_model fit"
+            )
+        evidence_model = EvidenceModel.load(em_path)
+        log.info("[run] evidence model from %s (%s)", em_path, evidence_model.meta)
+    attn_ranker = None
+    if any("attn" in c.split("_") for c in conditions):
+        from kvroute.predict.attn_ranker import DEFAULT_PATH as AR_PATH
+        from kvroute.predict.attn_ranker import AttnRanker
+
+        ar_path = cfg.get_path("attn_ranker.path", AR_PATH)
+        if not Path(ar_path).exists():
+            raise SystemExit(
+                f"recompute_attn needs the ranker at {ar_path!r}; fit it with "
+                "python -m kvroute.predict.attn_ranker fit"
+            )
+        attn_ranker = AttnRanker.load(ar_path)
+        log.info("[run] attn ranker from %s (%s)", ar_path, attn_ranker.meta)
+        src_cfg = pair.load("src").config  # already loaded by ModelPair; idempotent
+        src_cfg = getattr(src_cfg, "text_config", None) or src_cfg
+        check_attn_ranker(
+            attn_ranker, cfg["benchmarks"], src_cfg.num_hidden_layers, src_cfg.num_attention_heads
+        )
+    xenc_ranker = None
+    if any(needs_xenc_ranker(c) for c in conditions):
+        from kvroute.predict.xenc_ranker import DEFAULT_PATH as XR_PATH
+        from kvroute.predict.xenc_ranker import XencRanker
+
+        xr_path = cfg.get_path("xenc_ranker.path", XR_PATH)
+        if not Path(xr_path).exists():
+            raise SystemExit(
+                f"recompute_xenc needs the ranker at {xr_path!r}; fit it with "
+                "python -m kvroute.predict.xenc_ranker fit"
+            )
+        xenc_ranker = XencRanker.load(xr_path)
+        log.info("[run] xenc ranker from %s (%s)", xr_path, xenc_ranker.meta)
+        check_xenc_ranker(xenc_ranker, cfg["benchmarks"])
+        warm_xenc_ranker(xenc_ranker, xr_path)
+        log.info("[run] xenc ranker warmed (dense %s; cross-encoders loaded)", xenc_ranker.dense)
+    rare_basis = None
+    if any("rare" in c.split("_") for c in conditions):
+        from kvroute.translate.rare import RareBasis
+
+        basis_dir = cfg.get_path("rare.basis")
+        if not basis_dir or not Path(basis_dir).exists():
+            raise SystemExit(
+                f"recompute_rare needs RaReCache's basis at rare.basis ({basis_dir!r}); fit it with "
+                f"python -m kvroute.translate.rare --config {cfg.name}"
+            )
+        rare_basis = RareBasis.load(basis_dir, device=pair.device)
+        log.info("[run] RaReCache basis r=%d from %s", rare_basis.r, basis_dir)
 
     runner = LabelRunner(
         pair,
@@ -1102,6 +2010,17 @@ def main(argv=None) -> int:
         shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)),
         timing_warmup=warmup,
         timing_repeats=repeats,
+        retrieval_tokens=int(cfg.get_path("selector.tokens", cfg.get_path("retrieval.tokens", 64))),
+        selector_fraction=cfg.get_path("selector.fraction"),
+        rare_basis=rare_basis,
+        evidence_model=evidence_model,
+        single_pass_rebuild=bool(cfg.get_path("rebuild.single_pass", False)),
+        attn_ranker=attn_ranker,
+        date_string=cfg.get("date_string"),
+        include_selector_time=bool(cfg.get_path("timing.include_selector", False)),
+        xenc_ranker=xenc_ranker,
+        precise_top_units=int(cfg.get_path("precise.top_units", 2)),
+        precise_recent_tokens=int(cfg.get_path("precise.recent_tokens", 64)),
     )
 
     n_conv = n_rec = 0

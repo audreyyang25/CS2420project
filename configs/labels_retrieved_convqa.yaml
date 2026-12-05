@@ -1,0 +1,25 @@
+# Experiment: the DEPLOYABLE version of the evidence study (2026-12-01). recompute_retrieved recomputes
+# 64 document tokens chosen by BM25 (kvroute.predict.evidence) from this question, the previous one and
+# the previous assistant message as the history holds it: no annotation, nothing unknown before the
+# answer. hybrid_64 recomputes the same number of tokens by recency, so the pair is BM25 vs recency at
+# an equal budget; recompute_evidence (the annotated spans) is the upper bound it is chasing, and
+# *_dialogue adds every earlier turn. Same dev conversations as labels_evidence_*; src rollout, 3B -> 8B.
+#
+#   python -m kvroute.labels.run --config labels_retrieved_convqa --rollout src --split dev --limit 30
+#   (unattended on a pod: STUDY=retrieved bash runpod_rebuild.sh)
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, hybrid_64, hybrid_128, recompute_dialogue, recompute_evidence,
+             recompute_retrieved, recompute_retrieved_dialogue, nohist]
+retrieval: {tokens: 64}   # recompute_retrieved rebuilds as many tokens as hybrid_64
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [dev]
+decode: {max_new_tokens: 512, temperature: 0.0}   # as labels_recompute_convqa.yaml
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median}
+out: kvroute/data/recompute/labels_retrieved_convqa.jsonl

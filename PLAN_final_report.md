@@ -5,7 +5,7 @@
 > (2026-12-04) and reversed section 3's "no selector beats recency" (`split25` and small and precise
 > beat it on all three benchmarks); and the router is set aside (`archive/router/`), so the claim in
 > section 1, the router steps in sections 5 and 8 (5, 7, 9) and the budget-unit decision no longer
-> apply. Read the rest as the 12-03 record.
+> apply. No larger model pair will be run: the missing capability gap is a stated limitation. Read the rest as the 12-03 record.
 
 Katherine's planning notes after the presentation. They cover: what the paper claims and whether it
 is new, where the project stands, what is missing for that claim, and the steps for the last seven
@@ -74,7 +74,6 @@ benchmark, A40, median-of-5 timings, one-pass rebuild):
    median-of-5 on an A40. Relabel on one GPU type.
 3. **No capability gap on 3B ↔ 8B.** The 3B scores higher on CoQA/QuAC, and ConvFinQA's gap is
    +5.3 [−0.6, 11.2]. With nothing gained by switching up, "is the switch worth it" mostly answers no.
-   8B ↔ 70B (FP8, H200) would have a gap but has never run.
 4. **The budget is undefined** (the open μ question).
 5. **Nothing has run on test** for the selectors.
 6. **No paper draft.**
@@ -87,7 +86,7 @@ benchmark, A40, median-of-5 timings, one-pass rebuild):
 | Create one new selection method: top selection + most recent tokens | **Ben already has this**: `recompute_split<P>` on `split-router` (special tokens first, then P% recency, the rest from the ranker; split0/25/50 ran at 20% on dev; split25/50 have the lowest KL, no accuracy gain over recency). A genuinely new variant is TODO #10, **"small and precise"**: only the ranker's top 1–2 units (a fixed count, not a budget share) plus the recent tail |
 | Run the best selectors on the test split | Agreed. Test is what the paper reports, so it deserves the larger sample |
 | When do we choose to switch to a different model? Train a router to switch only when the predicted gain is worth the time | Agreed, reworded: the router **already exists** and already weighs predicted quality against latency and model cost per turn. It only chooses among warm / resume / cold / translated / hybrid. **Next: add the selective-recompute handoffs and a budget, and retrain it**, so it decides both whether to switch and how to hand off. That is the bridge |
-| Missing from the list | the budget definition, the router's relabel run, the 70B go/no-go, the paper draft |
+| Missing from the list | the budget definition, the router's relabel run, the paper draft |
 
 ## 6. Why full dev does not fit on one GPU
 
@@ -156,9 +155,8 @@ Branches ahead of `main` (2026-12-03): `evidence-recompute` (Audrey, 23), `predi
    translated, recency and the chosen selector at ~5% and 20%) on `src`. Roughly 10–12 A40-hours.
    For 8B → 3B, recency and `split*` work as they are; the attention selector cannot (it reads the 3B
    as the source).
-8. **Optional, on a second pod: 8B ↔ 70B on test at `LIMIT=10`** (H200, never run, 12–18 h per
-   direction; go/no-go after a day). Without it, report 3B ↔ 8B as saving cost and TTFT at equal
-   quality, and state that the pair has no capability gap.
+8. Report 3B ↔ 8B as saving cost and TTFT at equal quality, and state that the pair has no
+   capability gap.
 
 **Days 3–4: results**
 9. Simulator on test: quality against budget and against TTFT for `ours` (every handoff),
@@ -177,7 +175,6 @@ combined router. RESULTS.md is close to paper prose.
 ## 9. Decisions needed now
 
 - [ ] **The budget unit:** token pricing with a cached discount (proposed), or raw GPU time?
-- [ ] **The 70B stretch:** a pod-day on it, or "no capability gap" as a stated limitation?
 - [ ] **The dev sample:** full dev sharded over ~8 pods (~$30–40), or ~150 per benchmark on one?
 - [ ] **Who merges**, and who writes `recompute_xenc`?
 

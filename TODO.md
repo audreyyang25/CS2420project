@@ -59,9 +59,6 @@ only at 20%.
       0.87. Until explained, call it "RaReCache as we read the paper".
 - [ ] **RESULTS.md section for test05/test20** (results are committed in `results/test{05,20}_*`,
       no write-up yet).
-- [ ] **The 70B pair, or a stated limitation.** The 3B and 8B score nearly the same, so loss against
-      cold cannot show whether the 8B's extra ability survives translation. Either run 8B → 70B (FP8,
-      H200, never run) or state it; KL and gold ΔNLL against cold are unaffected.
 - [ ] **Re-check novelty on arXiv before submitting** (PLAN section 2). Without the router the claim
       is question-aware selective recompute, so the nearest work is RaReCache (never reads the
       question, single-turn) and RelaxKV (2609.33503) and Budgeted Cache Repair (2610.02233), which
@@ -130,4 +127,6 @@ For each benchmark, with every selector at the same budget (and a sweep over bud
 5. Per-benchmark, never pooled: the three annotate different things.
 6. State the assumptions: the shared prefix is resident on the target, RaReCache is reimplemented,
    QuAC's evidence is the answer, the timings come from one GPU type (A40), the 3B/8B pair is
-   matched-KV, and dev chose the selectors that test reports.
+   matched-KV, and dev chose the selectors that test reports. The 3B and 8B score nearly the same,
+   so loss against cold cannot show whether the 8B's extra ability survives translation (KL and gold
+   ΔNLL against cold are unaffected): state it as a limitation.

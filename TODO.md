@@ -35,10 +35,11 @@ history, selection timed inside TTFT, one A40 type):
 - **The annotated evidence is still the ceiling,** 1.7–4.0 points above the cross-encoder at a tenth
   of the budget.
 
-Test split (2026-12-03, before all of dev picked a winner): the trees at 5% match RaReCache at 20%
-on accuracy at 45–88 ms lower TTFT; the 3B's attention at 5% beats RaReCache at 20% on QuAC (+3.4
-[0.5, 6.5]). Those runs do not include small and precise or the cross-encoder, and have `split25`
-only at 20%.
+Test split (2026-12-03, before all of dev picked a winner; RESULTS.md "Every deployable selector on
+the test split"): RaReCache is the weakest selector at 20%; the trees at 5% match RaReCache at 20%
+on accuracy, and the 3B's attention at 5% beats it on QuAC (+3.4 [0.5, 6.5]); against recency only
+the trees and the attention on CoQA differ significantly (~+4 at 20%). Those runs do not include
+small and precise or the cross-encoder, and have `split25` only at 20%.
 
 ## Still to do (report due 2026-12-10)
 
@@ -57,8 +58,8 @@ only at 20%.
       scorer used to rerun the map; fixed 2026-12-03). Quote none until the sweep remeasures them.
 - [ ] **Check the RaReCache reimplementation:** its layer overlap reads 0.46 where the paper gives
       0.87. Until explained, call it "RaReCache as we read the paper".
-- [ ] **RESULTS.md section for test05/test20** (results are committed in `results/test{05,20}_*`,
-      no write-up yet).
+- [x] **RESULTS.md section for test05/test20** (2026-12-05: "Every deployable selector on the test
+      split, at 5% and 20% (2026-12-03)").
 - [ ] **Re-check novelty on arXiv before submitting** (PLAN section 2). Without the router the claim
       is question-aware selective recompute, so the nearest work is RaReCache (never reads the
       question, single-turn) and RelaxKV (2609.33503) and Budgeted Cache Repair (2610.02233), which

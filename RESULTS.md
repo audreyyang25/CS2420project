@@ -11,7 +11,7 @@ and kept as the tag `archive/<branch>`.
 | Safety predictor, router simulation, ConvFinQA gap | router, set aside | `archive/router/` |
 | Rebuilding part of a translated cache (2026-11-30) | **main** | `results/rebuild_2026-11-30.*`, `plots/f5_rebuild.*` |
 | Evidence, BM25, offline rankers, selectors at 20%, one pass, attention, split budget (2026-12-01/02) | preliminary, superseded by all of dev | `archive/preliminary/results/` |
-| Test split, 5% and 20% (2026-12-03; `RUNBOOK_test.md`) | **main**; results committed, **no section here yet**; its RaReCache TTFTs overstate selection (see the 20% section) | `results/test05_*`, `results/test20_*` |
+| Every deployable selector on the test split, at 5% and 20% (2026-12-03) | **main**; its RaReCache TTFTs overstate selection | `results/test05_*`, `results/test20_*` |
 | Every selector on all of dev (2026-12-04) | **main** | `results/fulldev_2026-12-04.*` |
 | Budget sweep (`RUNBOOK_sweep.md`) | **not run yet** | — |
 
@@ -902,6 +902,97 @@ Cold accuracy: 57.7 / 66.7 / 40.1. TTFT / cold (median per-turn ratio): 0.74 / 0
 
 **Caveats.** Dev only; 30–60 conversations per benchmark; one seed. P was not tuned: {0, 25, 50} were fixed before the run, and calling `split25` / `split50` best by KL picks among three on dev itself. The router was not run on the 20% section's records (RaReCache, BM25), which are on Audrey's laptop. Reports: `archive/preliminary/results/split20_2026-12-02.{csv,json}` (from the pod at 9e9ef3a, clean), `archive/preliminary/results/selector_router_split20_{drop,kl,dnll}_{ridge,gbt}.{txt,json}`. The records and logs are on Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
 
+## Every deployable selector on the test split, at 5% and 20% (2026-12-03)
+
+The first selector numbers on **test** (`RUNBOOK_test.md`). Each study ran once, with dev's settings
+unchanged, and no selector was changed after its records were read. It ran **before** all of dev
+(next section) picked a winner, so it has neither "small and precise" nor the cross-encoder, and has
+`split25` only at 20%.
+- **Conditions:** cold, translated, recency (`tail`), the trees (`predicted`), RaReCache (`rare`) and
+  the 3B's attention (`attn`) at both budgets; the annotated evidence (the ceiling) at 5%, `split25`
+  at 20%.
+- 60 ConvFinQA, 30 CoQA and 30 QuAC **test** conversations (161 / 424 / 189 turns), 3B → 8B, src
+  rollout, rebuilt in one pass, each selector's own compute inside TTFT (`timing.include_selector`),
+  median of 5 after 2 warmup. One A40 (Runpod), commit `9942b86`, clean tree. Cold and translated ran
+  in both studies and score identically turn for turn.
+- Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations]. Cold
+  accuracy: 56.5 / 69.8 / 37.0; cold TTFT 206 / 123 / 183 ms (ConvFinQA / CoQA / QuAC).
+
+**At 5% of the history** (`test05`):
+
+| condition | rebuilt (%) CFQ / CoQA / QuAC | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) | TTFT / cold |
+|---|---|---|---|---|---|---|
+| translated | 0 | 11.2 [5.7, 16.5] | 1.2 [−1.2, 3.6] | 7.6 [3.3, 12.3] | 0.46 / 0.18 / 0.12 | 0.61 / 0.72 / 0.61 |
+| recency (`tail`) | 4.5 / 4.5 / 4.6 | 6.2 [0.6, 11.7] | 0.7 [−1.4, 2.8] | 6.0 [1.8, 11.1] | 0.18 / 0.13 / 0.09 | 0.65 / 0.78 / 0.66 |
+| trees (`predicted`) | 4.5 / 4.5 / 4.6 | 1.9 [−4.4, 8.0] | 0.2 [−2.0, 2.6] | 5.2 [1.3, 9.4] | 0.37 / 0.17 / 0.12 | 0.68 / 0.82 / 0.68 |
+| 3B attention (`attn`) | 4.5 / 4.5 / 4.6 | 1.9 [−4.5, 7.7] | −1.2 [−3.2, 1.0] | 2.9 [−0.6, 6.3] | 0.37 / 0.17 / 0.09 | 0.89 / 1.14 / 0.88 |
+| RaReCache (`rare`) | 4.5 / 4.5 / 4.6 | 11.8 [6.4, 17.5] | −1.0 [−3.3, 1.4] | 6.3 [1.4, 10.9] | 0.31 / 0.16 / 0.11 | 1.05 / 1.19 / 1.05 |
+| annotated evidence (ceiling) | 5.4 / 2.0 / 2.3 | −1.2 [−7.6, 4.8] | −2.1 [−4.8, 0.5] | −3.2 [−6.0, −0.5] | 0.41 / 0.18 / 0.10 | 0.65 / 0.76 / 0.65 |
+
+**At 20% of the history** (`test20`):
+
+| condition | rebuilt (%) CFQ / CoQA / QuAC | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) | TTFT / cold |
+|---|---|---|---|---|---|---|
+| translated | 0 | 11.2 [5.7, 16.5] | 1.2 [−1.2, 3.6] | 7.6 [3.3, 12.3] | 0.46 / 0.18 / 0.12 | 0.60 / 0.71 / 0.61 |
+| recency (`tail`) | 18 | 3.7 [−2.0, 10.1] | 2.1 [−0.5, 4.9] | 2.9 [0.3, 5.9] | 0.12 / 0.10 / 0.05 | 0.74 / 0.80 / 0.74 |
+| trees (`predicted`) | 18 | 1.9 [−3.5, 6.7] | −2.3 [−4.6, −0.2] | −0.2 [−4.5, 4.1] | 0.35 / 0.15 / 0.09 | 0.77 / 0.84 / 0.77 |
+| `split25` | 18 | 0.6 [−3.8, 5.2] | 1.4 [−1.2, 4.2] | 0.8 [−2.1, 4.2] | 0.11 / 0.09 / 0.06 | 0.77 / 0.84 / 0.77 |
+| 3B attention (`attn`) | 18 | 4.3 [−0.7, 9.3] | −2.2 [−4.3, −0.2] | 1.4 [−2.1, 5.0] | 0.34 / 0.11 / 0.08 | 0.96 / 1.13 / 0.98 |
+| RaReCache (`rare`) | 18 | 5.6 [0.7, 10.4] | 0.4 [−1.6, 2.6] | 6.4 [2.2, 10.4] | 0.14 / 0.13 / 0.09 | 1.14 / 1.21 / 1.15 |
+
+Median selection time per turn, inside the TTFT above: the trees and `split25` 4–7 ms, the 3B's
+attention 41–46 ms, RaReCache 48–77 ms (overstated, see the caveats).
+
+Paired by turn, score gain of b over a [95% CI]; rows marked × compare across the two studies (the
+same test turns):
+
+| b vs a | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| 20%: trees vs recency | +1.9 [−3.3, 7.4] | **+4.4** [1.5, 7.5] | +3.2 [−0.3, 7.3] |
+| 20%: attention vs recency | −0.6 [−5.8, 5.0] | **+4.3** [1.7, 7.2] | +1.5 [−1.3, 4.8] |
+| 20%: `split25` vs recency | +3.1 [−1.9, 8.1] | +0.7 [−0.8, 2.3] | +2.1 [−0.0, 4.6] |
+| 20%: RaReCache vs recency | −1.9 [−7.0, 3.1] | +1.7 [−0.9, 4.5] | −3.4 [−6.8, 0.2] |
+| 20%: trees vs RaReCache | +3.7 [−1.2, 8.7] | **+2.7** [0.9, 4.6] | **+6.6** [3.2, 10.5] |
+| 20%: attention vs RaReCache | +1.2 [−3.7, 6.4] | **+2.6** [0.9, 4.3] | **+5.0** [1.0, 9.1] |
+| 20%: `split25` vs RaReCache | **+5.0** [1.3, 8.9] | −1.0 [−3.6, 1.4] | **+5.5** [1.8, 9.3] |
+| 20%: `split25` vs trees | +1.2 [−3.8, 6.4] | **−3.7** [−6.9, −1.0] | −1.1 [−4.3, 1.7] |
+| 5%: trees vs RaReCache | **+9.9** [2.1, 18.0] | −1.2 [−3.0, 0.5] | +1.0 [−2.1, 4.3] |
+| 5%: attention vs RaReCache | **+9.9** [3.0, 17.3] | +0.1 [−1.9, 1.9] | +3.3 [−0.0, 6.8] |
+| 5%: evidence vs trees | +3.1 [−1.4, 8.1] | **+2.3** [0.4, 4.2] | **+10.8** [7.2, 14.6] |
+| × trees at 20% vs trees at 5% | +0.0 [−4.6, 4.8] | **+2.5** [0.2, 5.2] | **+5.5** [2.7, 8.6] |
+| × trees at 5% vs RaReCache at 20% | +3.7 [−2.5, 9.7] | +0.2 [−2.0, 2.2] | +1.1 [−2.1, 4.3] |
+| × attention at 5% vs RaReCache at 20% | +3.7 [−2.0, 9.8] | +1.5 [−0.4, 3.1] | **+3.4** [0.5, 6.5] |
+
+- **RaReCache is the weakest selector on test.** At 20% the trees, the attention or `split25` beat
+  it significantly on at least two benchmarks each; at 5% on ConvFinQA it loses 11.8 points, no
+  better than translating (11.2), and the trees and the attention beat it by 9.9.
+- **Against recency, the test sample is too small to settle most comparisons.** At 20% the trees and
+  the attention gain about 4 points on CoQA; nothing else differs significantly from recency.
+  `split25` points the same way as on all of dev (+3.1 / +0.7 / +2.1) without reaching significance
+  here.
+- **A small budget is enough to match RaReCache at 20%:** the trees at 5% are not significantly
+  different from it on accuracy, and the attention at 5% beats it on QuAC (+3.4).
+- **Going from 5% to 20% helps the trees on CoQA and QuAC** (+2.5, +5.5), not on ConvFinQA (+0.0).
+- **Recency stays closest to cold's predictions:** the trees and the attention have higher KL than
+  recency almost everywhere, while `split25` matches recency's KL (0.11 / 0.09 / 0.06 against 0.12 /
+  0.10 / 0.05).
+- **The annotated evidence is still the ceiling:** at 2–5% of the history it beats cold on QuAC
+  (−3.2 [−6.0, −0.5]) and the trees by 10.8 points there.
+- **Time:** the trees and `split25` cost 0.77–0.84× cold's TTFT at 20% and 0.68–0.82× at 5%. The
+  attention selector's 41–46 ms of 3B prefill puts it at 0.88–1.14× cold, above cold on CoQA.
+
+**Caveats.** 30–60 conversations per benchmark and one seed, greedy decoding, so most intervals are
+wide; all of dev (next section) is where the selectors separate. Dev chose these settings, but this
+run came before dev picked a winner, so it does not test the selectors the paper now favours.
+**RaReCache's selection time here is overstated:** the scorer re-ran the map, charging about one
+more translation to selection (fixed 2026-12-03, after this run; see "Selectors at 20%…"), so its
+TTFT of 1.05–1.21× cold is an upper bound. The rankers were trained with the gold previous answer;
+here they read the 3B's own. The evidence is skipped on turns without an annotation (419 of 424 CoQA
+and 157 of 189 QuAC turns), and QuAC's evidence is its answer span. TTFT from one GPU type (A40).
+Reports: `results/test05_2026-12-03.{csv,json}`, `results/test20_2026-12-03.{csv,json}`; the
+cross-study rows come from the same records. The records are on Audrey's laptop
+(`kvroute/data/test_runpod_2026-12-03/recompute/`).
+
 ## Every selector on all of dev (2026-12-04)
 
 The sections above compare selectors on 30–60 dev conversations per benchmark, where no paired difference against recency was significant. This run puts every selector on **all of dev**: 691 ConvFinQA, 1,421 CoQA and 2,314 QuAC conversations (1,841 / 20,285 / 14,356 labelled turns; 361,859 records), 3B → 8B, src rollout, at one budget, 20% of the history. Design: `docs/superpowers/specs/2026-12-03-fulldev-selectors-design.md` (branch `fulldev-selectors`).
@@ -982,3 +1073,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Evidence rankers #4 and #5, offline | On a GPU pod (a 48 GB A40 took 21 min), branch `evidence-3b-probe`: `python -m kvroute.predict.evidence_3b extract --split train && python -m kvroute.predict.evidence_3b extract --split dev` (writes `kvroute/data/evidence_3b/`; resumes). Then on a laptop, CPU only (~15 min): `python -m kvroute.predict.evidence_3b_eval --out archive/preliminary/results/evidence_3b_dev`; needs scikit-learn |
 | 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `archive/preliminary/RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out archive/preliminary/results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |
 | Evidence rankers #2 and #3, offline | On a laptop or a GPU, with torch and transformers, after `evidence_model fit` (for the all-of-train row): `python -m kvroute.predict.evidence_neural --out archive/preliminary/results/evidence_neural_dev`. About 1 h on an M3 Pro, mostly the three fine-tunes; model scores are cached under `kvroute/data/predict/neural/`, so a rerun takes 2 minutes |
+| Test split, 5% and 20% | On a 48 GB pod: `RUNBOOK_test.md` (`STUDY=test05`, then `STUDY=test20`; ~1.5 h of fits, then ~3 h per study on an A40). Then, on a laptop, with `R=kvroute/data/test_runpod_2026-12-03/recompute`: `python -m kvroute.labels.rebuild "$R/labels_test05_convfinqa.src.jsonl" "$R/labels_test05_convqa.src.jsonl" --out results/test05_2026-12-03` (and `test20`; the committed reports' paired comparisons come from its `--compare` flags). This reproduces both reports exactly from the records (checked 2026-12-05) |

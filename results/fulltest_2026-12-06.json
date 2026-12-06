@@ -1,11 +1,11 @@
 {
   "meta": {
-    "git_sha": "51981b81f87019bb038e468fadf226d7a283e30b",
+    "git_sha": "05397661d12f3deccd056f003790fa6278f038e7",
     "git_dirty": false,
     "config_name": "labels_fulltest_convfinqa.yaml+labels_fulltest_convqa.yaml",
     "config_sha256": "see sources",
     "seed": 0,
-    "created_utc": "2026-12-06T21:01:25Z",
+    "created_utc": "2026-12-06T21:04:35Z",
     "kvroute_version": "0.1.0",
     "host": "dhcp-10-250-60-33.harvard.edu",
     "gpu": null,

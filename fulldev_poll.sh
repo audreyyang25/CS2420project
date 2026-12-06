@@ -36,11 +36,11 @@ STATE=(); BEGIN=(); UNREACH=(); SEEN=(); PRINTED=()
 # fetch_log k host port: the pod's log on stdout; non-zero only if the pod cannot be reached (a missing
 # log is an empty one). mirror k host port: copy the pod's results home. Both replaced in offline checks.
 fetch_log() {
-  ssh -o BatchMode=yes -o ConnectTimeout=20 -p "$3" -i "$HOME/.ssh/id_rsa" "root@$2" "cat $(log_path "$1") 2>/dev/null; true"
+  ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p "$3" -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "root@$2" "cat $(log_path "$1") 2>/dev/null; true"
 }
 mirror() {
   mkdir -p "$DEST/shard$1"
-  rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=20 -p $3 -i $HOME/.ssh/id_rsa" \
+  rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p $3 -i ${SSH_KEY:-$HOME/.ssh/id_rsa}" \
     "root@$2:$RESROOT/shard$1/" "$DEST/shard$1/" || echo "$(date -u +%H:%MZ) !! shard $1 rsync failed"
 }
 

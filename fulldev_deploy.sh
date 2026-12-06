@@ -18,11 +18,12 @@
 # (repo root) and refuses on a mismatch. Each shard writes only /workspace/results/shard<k>/.
 # The code (/root/CS2420project) and venv (/root/venv) are per pod, on the container disk.
 set -euo pipefail
-HOST=$1 PORT=$2 SHARD=$3 SMOKE=${4:-0} REDEPLOY=${REDEPLOY:-0} NSHARD=${NSHARD:-8}  # NSHARD: pods in the run (all deploys must agree)
+HOST=$1 PORT=$2 SHARD=$3 SMOKE=${4:-0} REDEPLOY=${REDEPLOY:-0} NSHARD=${NSHARD:-8} HOLD_MIN=${HOLD_MIN:-90}  # NSHARD: pods in the run (all deploys must agree)
+case "$SMOKE" in smoke|1) SMOKE=1 ;; 0) ;; *) echo "FAILED: 4th argument must be smoke (or 1), got $SMOKE"; exit 1 ;; esac  # runpod_fulldev.sh runs the smoke only on SMOKE=1
 STUDY=${STUDY:-fulldev} BRANCH=${BRANCH:-main}
 case "$STUDY" in fulldev) RESROOT=/workspace/results ;; fulltest) RESROOT=/workspace/results/$STUDY ;;
   *) echo "unknown STUDY=$STUDY (fulldev or fulltest)"; exit 1 ;; esac
-SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p "$PORT" -i "$HOME/.ssh/id_rsa" "root@$HOST")
+SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p "$PORT" -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "root@$HOST")
 RES=$RESROOT/shard$SHARD
 cd "$(dirname "$0")"
 # The pod's shard state: NONE (no tmux session fd), ENDED (session up, the log's latest run has an end
@@ -48,9 +49,9 @@ have=$("${SSH[@]}" "sort /workspace/deploy/SHA256SUMS 2>/dev/null" | sed 's/ \*/
 [[ "$want" == "$have" ]] || {
   echo "the shared volume's /workspace/deploy does not match this Mac's fulldev.bundle / fulldev_models.tgz"
   echo "run: bash fulldev_stage.sh <host0> <port0>   (once, before any deploy)"; exit 1; }
-"${SSH[@]}" bash -s -- "$SHARD" "$SMOKE" "$REDEPLOY" "$NSHARD" "$STUDY" "$BRANCH" "$RES" <<'POD'
+"${SSH[@]}" bash -s -- "$SHARD" "$SMOKE" "$REDEPLOY" "$NSHARD" "$STUDY" "$BRANCH" "$RES" "$HOLD_MIN" <<'POD'
 set -euo pipefail
-SHARD=$1 SMOKE=$2 REDEPLOY=$3 NSHARD=$4 STUDY=$5 BRANCH=$6 RES=$7
+SHARD=$1 SMOKE=$2 REDEPLOY=$3 NSHARD=$4 STUDY=$5 BRANCH=$6 RES=$7 HOLD_MIN=$8
 KEEP=$RES/logs/KEEP_POD
 # the same probe as STATE_SH on the Mac side (keep them in step)
 if ! tmux has-session -t fd 2>/dev/null; then state=NONE
@@ -92,7 +93,7 @@ grep -qx logs .git/info/exclude || echo logs >> .git/info/exclude
 # ids and key go through a private file, not the tmux command line (visible in ps)
 ( umask 077
   { echo "RUNPOD_POD_ID='$PODID'"; if [[ -n "$APIKEY" ]]; then echo "RUNPOD_API_KEY='$APIKEY'"; fi; } > /root/.fd_env )
-tmux new -d -s fd "set -a; source /root/.fd_env; set +a; source /root/venv/bin/activate && export HF_HOME=/workspace/hf && STUDY=$STUDY SHARD=$SHARD NSHARD=$NSHARD SMOKE=$SMOKE bash runpod_fulldev.sh"
+tmux new -d -s fd "set -a; source /root/.fd_env; set +a; source /root/venv/bin/activate && export HF_HOME=/workspace/hf && STUDY=$STUDY SHARD=$SHARD NSHARD=$NSHARD SMOKE=$SMOKE HOLD_MIN=$HOLD_MIN bash runpod_fulldev.sh"
 tmux has-session -t fd 2>/dev/null || { echo "the tmux session did not start"; exit 1; }
 # only now: until the new session runs, a leftover old process must not stop the pod
 rm -f "$KEEP"

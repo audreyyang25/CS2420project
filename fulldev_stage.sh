@@ -21,7 +21,7 @@ BUNDLE=/tmp/fulldev.bundle TGZ=fulldev_models.tgz
 for f in "$BUNDLE" "$TGZ" "$TRANSLATOR/ridge.json"; do
   [[ -f "$f" ]] || { echo "FAILED: missing $f on the Mac"; exit 1; }
 done
-SSHO=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "$HOME/.ssh/id_rsa")
+SSHO=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "${SSH_KEY:-$HOME/.ssh/id_rsa}")
 SSH=(ssh "${SSHO[@]}" -p "$PORT" "root@$HOST")
 RSH="ssh ${SSHO[*]} -p $PORT"
 fail() { echo "FAILED: $*"; exit 1; }

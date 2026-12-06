@@ -22,7 +22,7 @@ precise with the cross-encoder beats the cross-encoder at 20%). Configs `labels_
 (2026-12-03, 60/30/30 conversations) stay in RESULTS.md as the earlier small run.
 
 **Time and cost.** The dev run took ~16.5 h on 8 A40s with 10 conditions; this has 9, without the two
-slowest, so expect ~12–15 h, roughly $45–60 at ~$0.40 per A40-hour, plus the network volume.
+slowest, so expect ~12–15 h, roughly $57–71 at $0.59 per Secure A40-hour (8 × $0.59 = $4.72/h, read 2026-12-05), plus the network volume and the 90-minute hold.
 
 ## 0. What you need on the Mac
 
@@ -33,7 +33,7 @@ slowest, so expect ~12–15 h, roughly $45–60 at ~$0.40 per A40-hour, plus the
   the pods (scikit-learn pickles do not travel across versions; `kvroute.manifest` checks). Ask her
   for it. Only if it is gone: `SKIP_ATTN=1 bash fit_fulldev_models.sh` in a venv matching
   `pod-constraints.txt` (`PY=...`), and say in the paper that test used a refit.
-- Your SSH key at `~/.ssh/id_rsa`, its public half added to your Runpod account.
+- An SSH key whose public half is on your Runpod account, at `~/.ssh/id_rsa` or named by `SSH_KEY=` on every command below (e.g. `SSH_KEY=~/.runpod/ssh/runpodctl-ssh-key`, the key runpodctl registers).
 - `HF_TOKEN` (Meta Llama licence accepted) to set as a pod environment variable.
 
 ## 1. Pack (Mac)

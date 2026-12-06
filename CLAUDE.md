@@ -160,6 +160,20 @@ below are dated and partly historical.
   of 18 runs and loses in 2 (3 targets × ridge/trees × 3 benchmarks), i.e. **nothing**. Use a fixed
   selector. Reports `archive/preliminary/results/split20_2026-12-02.*`, `archive/preliminary/results/selector_router_split20_*`; records on
   Ben's laptop (`kvroute/data/split20_runpod_2026-12-02/`).
+- **Done 2026-12-06 (Audrey; 8 A40s, test, 3B → 8B; RESULTS.md "The dev winners on all of test"):
+  the test run of record.** Every test conversation (690 ConvFinQA, 1,411 CoQA, 2,313 QuAC;
+  36,423 turns) under cold, translated, recency, `split25`, small and precise (trees and
+  cross-encoder), the trees, RaReCache and the evidence ceiling, at 20%, one pass, selection inside
+  TTFT. It ran once, at `fceedb9`. **Test confirms all of dev** (every gain over recency within about
+  a point of dev's): small and precise with the cross-encoder beats recency on all three
+  (+1.9 / +1.5 / +2.1), `split25` on ConvFinQA and QuAC. **RaReCache, now calibrated per benchmark
+  on train as the paper does (`rare.calib: task`), loses to recency** on ConvFinQA (−4.1) and CoQA
+  (−1.1). With the timing fix it costs 0.78–0.86× cold, so the gap is accuracy, not time. Its
+  fidelity check rose to 0.57 / 0.49 / 0.49 (paper 0.87), so it stays "as we read the paper".
+  Configs `labels_fulltest_*`; `RUNBOOK_fulltest.md` (`STUDY=fulltest` on the `fulldev_*.sh` pod
+  scripts, which take `SSH_KEY=`; `fulltest_check_shard.sh` checks a shard from the Mac). About 16 h
+  and ~$78 of Runpod credit. Report `results/fulltest_2026-12-06.*`; records on Audrey's laptop
+  (`~/fulltest_results/shard<k>/`). The pods and the volume are deleted.
 - **Not started:**
   - the scienceworld / tau2 adapters;
   - the paper draft.

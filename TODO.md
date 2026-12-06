@@ -19,7 +19,21 @@ question:
   document. Human annotations (CoQA rationales, QuAC answer spans, ConvFinQA `gold_inds`) give both
   the ceiling and the training labels.
 
-## Where it stands (2026-12-05)
+## Where it stands (2026-12-06)
+
+**All of test (RESULTS.md "The dev winners on all of test (2026-12-06)"; every test conversation,
+20%, selection timed inside TTFT) confirms dev**, every gain over recency within about a point of
+its dev value:
+- small and precise with the cross-encoder beats recency on all three (+1.9 / +1.5 / +2.1);
+  `split25` on ConvFinQA and QuAC (+3.3, +1.7; CoQA +0.3 [0.0, 0.6], at the edge); small and precise
+  with the trees on CoQA and QuAC (ConvFinQA +1.5 [−0.1, 3.1]).
+- **RaReCache, calibrated per benchmark as the paper, loses to recency** on ConvFinQA (−4.1) and
+  CoQA (−1.1), ties it on QuAC, and every one of our selectors beats it by 1.4–7.4 points. With the
+  timing fix it costs 0.78–0.86× cold, the same as `split25`, so the gap is accuracy, not time.
+- The winner depends on the benchmark: `split25` on ConvFinQA (at cold), small and precise with the
+  cross-encoder on QuAC (0.5 from cold) and on CoQA (0.2 from cold, but at 27% rebuilt).
+- The annotated evidence is still the ceiling, 1.2 / 2.9 points above the best selector on CoQA /
+  QuAC.
 
 From all of dev (RESULTS.md "Every selector on all of dev (2026-12-04)"; 3B → 8B, 20% of the
 history, selection timed inside TTFT, one A40 type):
@@ -49,20 +63,21 @@ small and precise or the cross-encoder, and have `split25` only at 20%.
       router (choosing the model and how the history reaches it). With the router set aside, the
       claim becomes question-aware selective recompute alone; the plan's router steps (5, 7, 9) and
       its budget-unit question drop out. Agree on this before writing.
-- [ ] **The dev winners on all of test** (set up 2026-12-05, `RUNBOOK_fulltest.md`, `STUDY=fulltest`
-      on Katherine's 8-pod scripts): `split25` and small and precise (trees and cross-encoder) beside
-      recency, the trees, RaReCache and the evidence ceiling, at 20%, on every test conversation.
-      RaReCache's basis is calibrated per benchmark on train (`rare.calib: task`), the paper's
-      protocol; its fidelity check now also reports the paper's appendix measure (each layer vs the
-      shared set). Needs Katherine's `fulldev_models.tgz`. Not yet run.
+- [x] **The dev winners on all of test** (Audrey, 2026-12-06; `RUNBOOK_fulltest.md`, 8 A40s, ~16 h,
+      ~$78 of Runpod credit): every test conversation, 9 conditions, RaReCache calibrated per
+      benchmark. Report `results/fulltest_2026-12-06.*`; RESULTS.md section written; records on
+      Audrey's laptop (`~/fulltest_results/`). Pods and volume deleted.
 - [ ] **The budget sweep on dev** (`STUDY=sweep{02,05,10,20}`, `RUNBOOK_sweep.md`; set up, not run):
       every selector, the cross-encoder included, timed inside TTFT. Read with
       `python -m kvroute.labels.budget`. Feeds the headline figure (accuracy vs TTFT across budgets)
-      and remeasures RaReCache's selection time.
-- [ ] **RaReCache's TTFT with selection:** the test20 values (1.14–1.21× cold) overstate it (the
-      scorer used to rerun the map; fixed 2026-12-03). Quote none until the sweep remeasures them.
+      (RaReCache's selection time is already remeasured by `fulltest`.)
+- [x] **RaReCache's TTFT with selection:** remeasured on all of test (2026-12-06): 0.78 / 0.86 /
+      0.79× cold, selection 6.5–8.2 ms per turn. Quote these; the test20 values (1.14–1.21×) are
+      superseded.
 - [ ] **Check the RaReCache reimplementation:** its layer overlap reads 0.46 where the paper gives
-      0.87. Until explained, call it "RaReCache as we read the paper". (2026-12-06: the source-layer
+      0.87. Until explained, call it "RaReCache as we read the paper". (2026-12-06, `fulltest`: the
+      per-benchmark basis raises it to 0.57 / 0.49 / 0.49, and each layer vs the shared set reads
+      0.72 / 0.64 / 0.66 against the paper's 0.86–0.97: better, still short.) (2026-12-06: the source-layer
       count is not the cause, both use K = 8; calibration is the remaining suspect. `fulltest`
       calibrates the basis per task but keeps the one generic map, where the paper's map is also
       per task: state that difference. `docs/novelty_check_2026-12-06.md` section 4.)
@@ -94,6 +109,11 @@ small and precise or the cross-encoder, and have `split25` only at 20%.
       question-aware selectors a negative result; all of dev reversed that (`split25` and small and
       precise beat recency on all three benchmarks).
 - [ ] **The final analysis and the paper draft** (last section).
+- [ ] **Small fixes found during `fulltest`:** `labels/rebuild.py`'s footnote still calls
+      recompute TTFT "an upper bound (one forward pass per rebuilt span)", stale since
+      `rebuild.single_pass`; `stage_models.sh` line 58 passes `--exclude "onnx/*" "openvino/*"`, so the
+      second pattern is read as a file name and the bge-small / ms-marco downloads fail (harmless
+      for the selector runs, which load the fitted models from the archive).
 - [ ] **Final pass** (PLAN Day 7): figures, proofreading, and reproducibility (every reported number
       traceable to a committed result file and the command in RESULTS.md's *Reproduce* table).
 
@@ -116,6 +136,8 @@ Each line is a RESULTS.md section; the numbers are there.
 - 2026-12-04 (Katherine): `recompute_xenc` (#3 live) and small and precise (#10); every selector on
   all of dev, 8 pods, selection timed inside TTFT.
 - 2026-12-05: every branch merged into `main`; the router and the preliminary work archived.
+- 2026-12-06 (Audrey): the dev winners on all of test, 8 pods; RaReCache calibrated per benchmark
+  and timed with the fix. (Wency: the novelty re-check.)
 
 ## Predictors of what to rebuild
 

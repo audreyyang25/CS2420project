@@ -1,0 +1,32 @@
+# The dev winners on ALL of test, 3B -> 8B (RUNBOOK_fulltest.md). The same settings and models as
+# labels_fulldev_*, so test checks dev's choices: split25 and small and precise (trees and xenc), beside
+# recency, the trees, RaReCache, the annotated evidence, cold and translated. Dropped from fulldev: the
+# 3B's attention and xenc at 20% (too slow live; precisexenc beats xenc at 20%). Added: RaReCache, with
+# its basis calibrated per benchmark on train, as the paper calibrates on each task's training subset.
+# Run once, sharded over 8 A40 pods (STUDY=fulltest, runpod_fulldev.sh).
+#
+#   python -m kvroute.labels.run --config labels_fulltest_convqa --rollout src --split test --shard i/8
+defaults: base
+benchmarks: [coqa, quac]
+pair: primary
+translator_ckpt: kvroute/data/translators/primary_ridge_k8
+conditions: [cold, translated, recompute_evidence, recompute_tail, recompute_predicted, recompute_split25,
+             recompute_rare, recompute_precisexenc, recompute_precisetrees]
+rebuild: {single_pass: true}
+evidence_model: {path: kvroute/data/predict/evidence_model.pkl}   # from fit_fulldev_models.sh
+xenc_ranker: {path: kvroute/data/predict/xenc/xenc_ranker.pkl}    # from fit_fulldev_models.sh
+selector: {fraction: 0.2}
+# RaReCache: one basis per benchmark from its train conversations, fitted once on pod 0 by
+# fulldev_stage.sh into the shared translator folder (<basis>/<benchmark>/)
+rare: {basis: kvroute/data/translators/primary_ridge_k8/rare_task, r: 128, calib: task}
+precise: {top_units: 2, recent_tokens: 64}
+date_string: "26 Jul 2024"
+kl_tokens: 64
+gold_tokens: 128
+shared_prefix_resident: true
+max_history_tokens: 32768
+splits: [test]
+decode: {max_new_tokens: 512, temperature: 0.0}
+probes: {positions: 64}
+timing: {warmup: 2, repeats: 5, report: median, include_selector: true}
+out: kvroute/data/recompute/labels_fulltest_convqa.jsonl

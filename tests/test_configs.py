@@ -109,3 +109,32 @@ def test_fulldev_configs_run_the_ten_conditions_on_all_of_dev():
         assert cfg.get_path("rebuild.single_pass") is True and cfg.get_path("timing.include_selector") is True
         assert cfg.get_path("precise.top_units") == 2 and cfg.get_path("precise.recent_tokens") == 64
         assert cfg["date_string"] == "26 Jul 2024"
+
+
+def test_fulltest_configs_run_the_dev_winners_on_all_of_test():
+    """Same settings as fulldev (test checks dev's choices); attn and xenc@20% out, RaReCache in."""
+    from kvroute.config import load_config
+
+    want = [
+        "cold",
+        "translated",
+        "recompute_evidence",
+        "recompute_tail",
+        "recompute_predicted",
+        "recompute_split25",
+        "recompute_rare",
+        "recompute_precisexenc",
+        "recompute_precisetrees",
+    ]
+    keys = (
+        "selector", "rebuild", "precise", "timing", "date_string", "kl_tokens", "gold_tokens",
+        "shared_prefix_resident", "evidence_model", "xenc_ranker", "decode", "translator_ckpt",
+    )  # fmt: skip
+    for b in ("convfinqa", "convqa"):
+        test, dev = load_config(f"labels_fulltest_{b}"), load_config(f"labels_fulldev_{b}")
+        assert test["conditions"] == want and test["benchmarks"] == dev["benchmarks"]
+        assert test["splits"] == ["test"]
+        assert test["out"] == f"kvroute/data/recompute/labels_fulltest_{b}.jsonl"
+        for k in keys:
+            assert test[k] == dev[k], k
+        assert test.get_path("rare.calib") == "task" and test.get_path("rare.r") == 128

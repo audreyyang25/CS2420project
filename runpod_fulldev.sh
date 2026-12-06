@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# One shard of the full-dev selector run on one A40 pod (spec section 4). Setup as CLAUDE.md
+# One shard of a sharded selector run on one A40 pod (spec section 4). Setup as CLAUDE.md
 # "Pods: code and venv on /root"; fulldev_models.tgz unpacked at the repo root by fulldev_deploy.sh.
 #
 #   SHARD=3 NSHARD=8 bash runpod_fulldev.sh   # shard 3 of NSHARD (default 8); SMOKE=1 on the first pod only
+# STUDY picks the configs labels_<STUDY>_{convfinqa,convqa}: fulldev (default, all of dev, 2026-12-04)
+# or fulltest (the dev winners on all of test, RUNBOOK_fulltest.md). The smoke run always reads dev.
 # Resumable: rerun the same command; finished records are skipped.
 set -uo pipefail
 cd "$(dirname "$0")"
 mkdir -p logs
 exec > >(tee -a logs/runpod_fulldev.log) 2>&1
-SHARD="${SHARD:?set SHARD=0..7}"; NSHARD="${NSHARD:-8}"; SMOKE="${SMOKE:-0}"
+SHARD="${SHARD:?set SHARD=0..7}"; NSHARD="${NSHARD:-8}"; SMOKE="${SMOKE:-0}"; STUDY="${STUDY:-fulldev}"
+case "$STUDY" in
+  fulldev) SPLIT=dev ;;
+  fulltest) SPLIT=test ;;
+  *) echo "[fd] unknown STUDY=$STUDY (fulldev or fulltest)"; exit 1 ;;
+esac
 STOP_POD="${STOP_POD:-$([[ -n "${RUNPOD_POD_ID:-}" ]] && echo 1 || echo 0)}"
 MAX_HOURS="${MAX_HOURS:-24}"
 # HOLD_MIN: minutes to wait before the stop (pass or fail) so fulldev_poll.sh can copy results home;
@@ -32,7 +39,7 @@ stop_pod() {
   runpodctl pod stop "$RUNPOD_POD_ID" 2>/dev/null || runpodctl stop pod "$RUNPOD_POD_ID" 2>/dev/null ||
     echo "[fd] WARNING: could not stop the pod -- stop it from the console"
 }
-echo "[fd] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) shard=$SHARD/$NSHARD smoke=$SMOKE"
+echo "[fd] $(date '+%F %T')  begin  sha=$(git rev-parse --short HEAD) study=$STUDY split=$SPLIT shard=$SHARD/$NSHARD smoke=$SMOKE"
 ok=0; WATCHDOG=""; CLEANED=0
 # Every exit path from here on (a failed pre-check, a failed step, a signal, the MAX_HOURS watchdog)
 # runs this once: log the end line the poller parses, hold so results can be copied, then stop the pod.
@@ -85,19 +92,31 @@ python -m kvroute.check_staged llama-3.2-3b llama-3.1-8b || exit 1
 [[ -f kvroute/data/translators/primary_ridge_k8/ridge.json ]] || { echo "[fd] translator missing"; exit 1; }
 python -m kvroute.manifest verify kvroute/data/predict kvroute/data/predict/MANIFEST.json ||
   { echo "[fd] the model archive does not verify -- nothing was run"; exit 1; }
+# RaReCache's basis (fulltest): fitted once on pod 0 by fulldev_stage.sh, on the shared volume
+for c in "labels_${STUDY}_convfinqa" "labels_${STUDY}_convqa"; do
+  python - "$c" <<'PY' || { echo "[fd] RaReCache's basis is missing for $c: rerun fulldev_stage.sh"; exit 1; }
+import sys
+from kvroute.config import load_config
+from kvroute.translate.rare import basis_exists
+cfg = load_config(sys.argv[1])
+if any("rare" in c.split("_") for c in cfg["conditions"]):
+    raise SystemExit(0 if basis_exists(cfg, cfg.get_path("rare.basis")) else 1)
+PY
+done
 step cpu_tests env CUDA_VISIBLE_DEVICES="" python -m pytest -q || { echo "[fd] CPU tests fail here"; exit 1; }
 
 if [[ "$SMOKE" == 1 ]]; then
-  rm -f kvroute/data/recompute/labels_fulldev_*.dryrun*.jsonl
-  step smoke_convfinqa python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --dry-run ||
+  rm -f kvroute/data/recompute/labels_"${STUDY}"_*.dryrun*.jsonl
+  step smoke_convfinqa python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split dev --dry-run ||
     { echo "[fd] smoke failed"; exit 1; }
-  step smoke_convqa python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --dry-run ||
+  step smoke_convqa python -m kvroute.labels.run --config "labels_${STUDY}_convqa" --rollout src --split dev --dry-run ||
     { echo "[fd] smoke failed"; exit 1; }
-  python - <<'PY' || { echo "[fd] stopping: the smoke check failed"; exit 1; }
-import collections, glob, json, re
+  STUDY="$STUDY" python - <<'PY' || { echo "[fd] stopping: the smoke check failed"; exit 1; }
+import collections, glob, json, os, re
 from kvroute.config import load_config
 bad = False
-for cfg in ("labels_fulldev_convfinqa", "labels_fulldev_convqa"):
+study = os.environ["STUDY"]
+for cfg in (f"labels_{study}_convfinqa", f"labels_{study}_convqa"):
     seen, sel = collections.Counter(), collections.defaultdict(list)
     for p in glob.glob(f"kvroute/data/recompute/{cfg}.src*.dryrun*.jsonl"):
         for line in open(p, encoding="utf-8"):
@@ -124,6 +143,6 @@ PY
 fi
 
 ok=1
-step convfinqa python -m kvroute.labels.run --config labels_fulldev_convfinqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
-step convqa python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --shard "$SHARD/$NSHARD" || ok=0
+step convfinqa python -m kvroute.labels.run --config "labels_${STUDY}_convfinqa" --rollout src --split "$SPLIT" --shard "$SHARD/$NSHARD" || ok=0
+step convqa python -m kvroute.labels.run --config "labels_${STUDY}_convqa" --rollout src --split "$SPLIT" --shard "$SHARD/$NSHARD" || ok=0
 [[ "$ok" == 1 ]]

@@ -492,7 +492,7 @@ class LabelRunner:
         """[a, b) runs of the positions RaReCache's rank-disagreement score ranks highest
         (kvroute.translate.rare), never the target's BOS or the resident shared prefix, which the
         target already holds exactly. The score reads only the translation, never the target."""
-        from kvroute.translate.rare import scores, select
+        from kvroute.translate.rare import basis_for, scores, select
 
         if self.rare_basis is None or self.tr is None or src_cache is None:
             raise RuntimeError(
@@ -502,7 +502,7 @@ class LabelRunner:
         H = len(hist_ids)
         # Only the scoring is charged: the map's predictions are the translation itself, which
         # translate_ms already bills (see kvroute.translate.rare.scores).
-        s = scores(self.tr, self.rare_basis, src_cache, H, timer=self._core_timer)
+        s = scores(self.tr, basis_for(self.rare_basis, conv.benchmark), src_cache, H, timer=self._core_timer)
         with self._core_timer():
             chosen = select(s, self.selector_budget(H, floor), floor)
         if not chosen:
@@ -1985,16 +1985,16 @@ def main(argv=None) -> int:
         log.info("[run] xenc ranker warmed (dense %s; cross-encoders loaded)", xenc_ranker.dense)
     rare_basis = None
     if any("rare" in c.split("_") for c in conditions):
-        from kvroute.translate.rare import RareBasis
+        from kvroute.translate.rare import basis_exists, calib_mode, load_bases
 
         basis_dir = cfg.get_path("rare.basis")
-        if not basis_dir or not Path(basis_dir).exists():
+        if not basis_dir or not basis_exists(cfg, basis_dir):
             raise SystemExit(
-                f"recompute_rare needs RaReCache's basis at rare.basis ({basis_dir!r}); fit it with "
-                f"python -m kvroute.translate.rare --config {cfg.name}"
+                f"recompute_rare needs RaReCache's basis at rare.basis ({basis_dir!r}, "
+                f"calib {calib_mode(cfg)}); fit it with python -m kvroute.translate.rare --config {cfg.name}"
             )
-        rare_basis = RareBasis.load(basis_dir, device=pair.device)
-        log.info("[run] RaReCache basis r=%d from %s", rare_basis.r, basis_dir)
+        rare_basis = load_bases(cfg, basis_dir, device=pair.device)
+        log.info("[run] RaReCache basis (calib %s) from %s", calib_mode(cfg), basis_dir)
 
     runner = LabelRunner(
         pair,

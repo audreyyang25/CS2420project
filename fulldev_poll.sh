@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # From the Mac: poll every POLL_S seconds, mirror every reachable pod's results home each time.
 #   PODS="host1:port1 host2:port2 ..." bash fulldev_poll.sh      (pod k = shard k)
+#   STUDY=fulltest PODS=... bash fulldev_poll.sh                  (results under ~/fulltest_results)
 # A shard is DONE (end line, all steps ok: 1), FAILED (end line, ok: 0), LOST (UNREACHABLE for LOST_AFTER
 # consecutive polls, default 3, whether or not it was ever reached) or RUNNING. Exits when every shard
 # is DONE, FAILED or LOST; status 1 if any failed or was lost.
@@ -9,9 +10,11 @@
 # again is classified afresh. A redeploy after the poller has exited needs the poller rerun.
 # Bash 3.2 (the Mac's /bin/bash): no associative arrays, no mapfile.
 set -uo pipefail
-POLL_S="${POLL_S:-600}"; DEST="${DEST:-$HOME/fulldev_results}"; LOST_AFTER="${LOST_AFTER:-18}"
-# pod k = shard k writes only /workspace/results/shard<k>/ on the shared volume
-log_path() { echo "/workspace/results/shard$1/logs/runpod_fulldev.log"; }
+STUDY="${STUDY:-fulldev}"
+POLL_S="${POLL_S:-600}"; DEST="${DEST:-$HOME/${STUDY}_results}"; LOST_AFTER="${LOST_AFTER:-18}"
+# pod k = shard k writes only $RESROOT/shard<k>/ on the shared volume (as fulldev_deploy.sh)
+if [[ "$STUDY" == fulldev ]]; then RESROOT=/workspace/results; else RESROOT=/workspace/results/$STUDY; fi
+log_path() { echo "$RESROOT/shard$1/logs/runpod_fulldev.log"; }
 
 # latest_run: stdin = the pod's whole log (appended across reruns); prints only what follows the LAST begin line.
 latest_run() { awk '/\] .*  begin  /{n=0} {buf[++n]=$0} END{for(i=1;i<=n;i++) print buf[i]}'; }
@@ -38,7 +41,7 @@ fetch_log() {
 mirror() {
   mkdir -p "$DEST/shard$1"
   rsync -a -e "ssh -o BatchMode=yes -o ConnectTimeout=20 -p $3 -i $HOME/.ssh/id_rsa" \
-    "root@$2:/workspace/results/shard$1/" "$DEST/shard$1/" || echo "$(date -u +%H:%MZ) !! shard $1 rsync failed"
+    "root@$2:$RESROOT/shard$1/" "$DEST/shard$1/" || echo "$(date -u +%H:%MZ) !! shard $1 rsync failed"
 }
 
 # poll_shard k host port: one poll of shard k; updates the arrays and prints what changed.

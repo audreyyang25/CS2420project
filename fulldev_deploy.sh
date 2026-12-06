@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # From the Mac: put the code and the models on one pod and start its shard in tmux.
 #   bash fulldev_deploy.sh <host> <port> <shard> [smoke]
+#   STUDY=fulltest bash fulldev_deploy.sh ...   # the run (default fulldev); every deploy of a run must agree
+# STUDY=fulldev writes /workspace/results/shard<k>/ (as on 2026-12-04); any other study writes
+# /workspace/results/<study>/shard<k>/, so a reused volume never mixes two runs. BRANCH (default main)
+# is the branch in /tmp/fulldev.bundle.
 #   REDEPLOY=1 bash fulldev_deploy.sh <host> <port> <shard>   # rerun a shard whose run has ENDED
 # A pod whose tmux session `fd` exists is refused, except with REDEPLOY=1 when its log shows the latest
 # run ended (an end line after the last begin: the shard failed or finished and is in its hold). Then:
@@ -15,8 +19,11 @@
 # The code (/root/CS2420project) and venv (/root/venv) are per pod, on the container disk.
 set -euo pipefail
 HOST=$1 PORT=$2 SHARD=$3 SMOKE=${4:-0} REDEPLOY=${REDEPLOY:-0} NSHARD=${NSHARD:-8}  # NSHARD: pods in the run (all deploys must agree)
+STUDY=${STUDY:-fulldev} BRANCH=${BRANCH:-main}
+case "$STUDY" in fulldev) RESROOT=/workspace/results ;; fulltest) RESROOT=/workspace/results/$STUDY ;;
+  *) echo "unknown STUDY=$STUDY (fulldev or fulltest)"; exit 1 ;; esac
 SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p "$PORT" -i "$HOME/.ssh/id_rsa" "root@$HOST")
-RES=/workspace/results/shard$SHARD
+RES=$RESROOT/shard$SHARD
 cd "$(dirname "$0")"
 # The pod's shard state: NONE (no tmux session fd), ENDED (session up, the log's latest run has an end
 # line: in its hold), RUNNING (session up, no end line yet). Kept identical in the pod script below.
@@ -41,10 +48,9 @@ have=$("${SSH[@]}" "sort /workspace/deploy/SHA256SUMS 2>/dev/null" | sed 's/ \*/
 [[ "$want" == "$have" ]] || {
   echo "the shared volume's /workspace/deploy does not match this Mac's fulldev.bundle / fulldev_models.tgz"
   echo "run: bash fulldev_stage.sh <host0> <port0>   (once, before any deploy)"; exit 1; }
-"${SSH[@]}" bash -s -- "$SHARD" "$SMOKE" "$REDEPLOY" "$NSHARD" <<'POD'
+"${SSH[@]}" bash -s -- "$SHARD" "$SMOKE" "$REDEPLOY" "$NSHARD" "$STUDY" "$BRANCH" "$RES" <<'POD'
 set -euo pipefail
-SHARD=$1 SMOKE=$2 REDEPLOY=$3 NSHARD=$4
-RES=/workspace/results/shard$SHARD
+SHARD=$1 SMOKE=$2 REDEPLOY=$3 NSHARD=$4 STUDY=$5 BRANCH=$6 RES=$7
 KEEP=$RES/logs/KEEP_POD
 # the same probe as STATE_SH on the Mac side (keep them in step)
 if ! tmux has-session -t fd 2>/dev/null; then state=NONE
@@ -72,12 +78,13 @@ else echo "WARNING: no RUNPOD_POD_ID found: this pod will not stop itself; stop 
 ( cd /workspace/deploy && sha256sum -c --quiet SHA256SUMS ) || {
   echo "ABORT: /workspace/deploy files do not match SHA256SUMS (corrupt or half-written); rerun fulldev_stage.sh"; exit 1; }
 cd /root
-[[ -d CS2420project ]] || git clone -q -b fulldev-selectors /workspace/deploy/fulldev.bundle CS2420project
-cd CS2420project && git fetch -q /workspace/deploy/fulldev.bundle fulldev-selectors && git checkout -q FETCH_HEAD
+[[ -d CS2420project ]] || git clone -q -b "$BRANCH" /workspace/deploy/fulldev.bundle CS2420project
+cd CS2420project && git fetch -q /workspace/deploy/fulldev.bundle "$BRANCH" && git checkout -q FETCH_HEAD
 tar xzf /workspace/deploy/fulldev_models.tgz
 mkdir -p "$RES/logs" "$RES/recompute" kvroute/data/translators
-[[ -e logs || -L logs ]] || ln -s "$RES/logs" logs
-[[ -e kvroute/data/recompute || -L kvroute/data/recompute ]] || ln -s "$RES/recompute" kvroute/data/recompute
+# point logs and records at THIS run's folder (a pod reused from another study has old links)
+ln -sfn "$RES/logs" logs
+ln -sfn "$RES/recompute" kvroute/data/recompute
 [[ -e kvroute/data/bench || -L kvroute/data/bench ]] || ln -s /workspace/bench kvroute/data/bench
 [[ -e kvroute/data/translators/primary_ridge_k8 || -L kvroute/data/translators/primary_ridge_k8 ]] || ln -s /workspace/translators/primary_ridge_k8 kvroute/data/translators/primary_ridge_k8
 grep -qx logs .git/info/exclude || echo logs >> .git/info/exclude
@@ -85,9 +92,9 @@ grep -qx logs .git/info/exclude || echo logs >> .git/info/exclude
 # ids and key go through a private file, not the tmux command line (visible in ps)
 ( umask 077
   { echo "RUNPOD_POD_ID='$PODID'"; if [[ -n "$APIKEY" ]]; then echo "RUNPOD_API_KEY='$APIKEY'"; fi; } > /root/.fd_env )
-tmux new -d -s fd "set -a; source /root/.fd_env; set +a; source /root/venv/bin/activate && export HF_HOME=/workspace/hf && SHARD=$SHARD NSHARD=$NSHARD SMOKE=$SMOKE bash runpod_fulldev.sh"
+tmux new -d -s fd "set -a; source /root/.fd_env; set +a; source /root/venv/bin/activate && export HF_HOME=/workspace/hf && STUDY=$STUDY SHARD=$SHARD NSHARD=$NSHARD SMOKE=$SMOKE bash runpod_fulldev.sh"
 tmux has-session -t fd 2>/dev/null || { echo "the tmux session did not start"; exit 1; }
 # only now: until the new session runs, a leftover old process must not stop the pod
 rm -f "$KEEP"
-echo "started shard $SHARD (smoke=$SMOKE redeploy=$REDEPLOY)"
+echo "started $STUDY shard $SHARD (smoke=$SMOKE redeploy=$REDEPLOY) -> $RES"
 POD

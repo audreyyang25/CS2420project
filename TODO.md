@@ -47,9 +47,12 @@ small and precise or the cross-encoder, and have `split25` only at 20%.
       router (choosing the model and how the history reaches it). With the router set aside, the
       claim becomes question-aware selective recompute alone; the plan's router steps (5, 7, 9) and
       its budget-unit question drop out. Agree on this before writing.
-- [ ] **The dev winners on test.** Run `split25` (5% and 20%) and small and precise (trees and
-      cross-encoder) beside recency, the trees, RaReCache and the evidence ceiling, larger sample
-      than test05/test20. Needs new `labels_test*` configs (`RUNBOOK_test.md` is the template).
+- [ ] **The dev winners on all of test** (set up 2026-12-05, `RUNBOOK_fulltest.md`, `STUDY=fulltest`
+      on Katherine's 8-pod scripts): `split25` and small and precise (trees and cross-encoder) beside
+      recency, the trees, RaReCache and the evidence ceiling, at 20%, on every test conversation.
+      RaReCache's basis is calibrated per benchmark on train (`rare.calib: task`), the paper's
+      protocol; its fidelity check now also reports the paper's appendix measure (each layer vs the
+      shared set). Needs Katherine's `fulldev_models.tgz`. Not yet run.
 - [ ] **The budget sweep on dev** (`STUDY=sweep{02,05,10,20}`, `RUNBOOK_sweep.md`; set up, not run):
       every selector, the cross-encoder included, timed inside TTFT. Read with
       `python -m kvroute.labels.budget`. Feeds the headline figure (accuracy vs TTFT across budgets)

@@ -184,3 +184,65 @@ def test_rare_selector_time_excludes_the_maps_predictions(tiny, monkeypatch):
     runner.segment_spans(conv, hist_ids, history, "rare", turn_idx=1, src_cache=src_cache)
     assert inside["leaks"] == 0
     assert scores(tr, basis, src_cache, len(hist_ids), timer=timer).equal(untimed)
+
+
+@needs_torch
+def test_a_per_task_basis_is_chosen_by_the_conversations_benchmark(tiny):
+    """`rare.calib: task` keeps one basis per benchmark; a turn is scored with its own."""
+    from test_labels import _setup_evidence
+
+    from kvroute.translate.rare import basis_for
+
+    _, _, basis, runner, _ = tiny
+    conv, history, hist_ids, _, src_cache = _setup_evidence(runner)
+    one = runner.segment_spans(conv, hist_ids, history, "rare", turn_idx=1, src_cache=src_cache)
+    runner._span_memo.clear()
+    runner.rare_basis = {conv.benchmark: basis}
+    assert runner.segment_spans(conv, hist_ids, history, "rare", turn_idx=1, src_cache=src_cache) == one
+    runner._span_memo.clear()
+    runner.rare_basis = {"some_other_benchmark": basis}
+    with pytest.raises(KeyError, match="no RaReCache basis"):
+        runner.segment_spans(conv, hist_ids, history, "rare", turn_idx=1, src_cache=src_cache)
+    assert basis_for(basis, "anything") is basis
+
+
+@needs_torch
+def test_per_task_bases_load_and_exist_per_benchmark(tiny, tmp_path):
+    from kvroute.config import Config
+    from kvroute.translate.rare import basis_exists, load_bases
+
+    _, _, basis, _, _ = tiny
+    cfg = Config({"benchmarks": ["coqa", "quac"], "rare": {"calib": "task"}}, name="t")
+    basis.save(tmp_path / "coqa")
+    assert not basis_exists(cfg, tmp_path)  # quac's is missing
+    basis.save(tmp_path / "quac")
+    assert basis_exists(cfg, tmp_path)
+    loaded = load_bases(cfg, tmp_path)
+    assert sorted(loaded) == ["coqa", "quac"] and loaded["quac"].r == basis.r
+    flat = Config({"benchmarks": ["coqa"], "rare": {}}, name="t")
+    assert not basis_exists(flat, tmp_path)  # ultrachat mode reads the folder itself
+    with pytest.raises(ValueError, match=r"rare\.calib"):
+        basis_exists(Config({"benchmarks": [], "rare": {"calib": "pertask"}}, name="t"), tmp_path)
+
+
+@needs_torch
+def test_task_calibration_reads_each_train_conversations_gold_history(tiny, monkeypatch):
+    """The text calibrated on: system message + every question and gold answer, as labelling renders
+    a history; a conversation stops at its first turn without a gold answer."""
+    import dataclasses
+
+    from test_labels import _conv_with_evidence
+
+    import kvroute.bench.base as base
+    from kvroute.translate.rare import task_token_lists
+
+    _, _, _, runner, _ = tiny
+    a0, a1 = ({"role": "assistant", "content": x} for x in ("revenue", "two"))
+    conv = dataclasses.replace(_conv_with_evidence(), reference=[a0, a1])
+    gap = dataclasses.replace(conv, reference=[a0, None])
+    monkeypatch.setattr(base, "load_benchmark", lambda name, split=None, **kw: [conv, gap])
+    full, cut = list(task_token_lists(runner, conv.benchmark))
+    head = [{"role": "system", "content": conv.system}]
+    hist = [m for t in range(conv.n_turns) for m in (conv.user_turns[t], conv.reference[t])]
+    assert full == runner.chat_ids(head + hist)
+    assert cut == runner.chat_ids(head + hist[:2])

@@ -27,17 +27,21 @@ and `V` come once from calibration, and the score from the translation itself.
 **Choices made here** (the paper's description leaves them open, or our pipeline forces them):
 - Keys are scored in content space, before the target's RoPE, where the map is fitted and where
   its predictions have one distribution across positions.
-- The basis is fitted on the map's own calibration texts (the chat-formatted UltraChat file the
-  3B -> 8B ridge was fitted on). The paper calibrates its map per task and uses the same data for
-  the basis; ours is one map for every benchmark.
+- The basis is fitted either on the map's own calibration texts (`rare.calib: ultrachat`, the
+  default: the chat-formatted UltraChat file the 3B -> 8B ridge was fitted on), or, as the paper does
+  (Sec. 3.2 and 4.1: the basis comes from the task's training subset), on each benchmark's own
+  **train** conversations (`rare.calib: task`): one basis per benchmark, under `<rare.basis>/<bench>/`,
+  from the gold histories rendered as labelling renders them. The paper also calibrates its MAP per
+  task; ours stays one map for every benchmark, so `task` matches the paper's basis, not its map.
 - Positions the target already holds exactly are never chosen: position 0 (the target's own BOS)
   and the resident shared prefix. The paper reports 0.23% of its picks there.
 - Each (layer, kind) contributes its raw squared distance, unnormalised, as the paper's sum does.
 
 `--check` reports, on dev histories: the share of the chosen budget that falls on chat-template
 special tokens (which the paper says score near zero because they recur in calibration, and which
-recomputing recovered 6 points on ConvFinQA in our rebuild study), and the overlap between two
-layers' own top-30% sets (the paper reports 0.87).
+recomputing recovered 6 points on ConvFinQA in our rebuild study), the overlap between two
+layers' own top-30% sets (the paper's text: 0.87), and each layer's agreement with the shared
+(summed) top-30% set, the measure of the paper's appendix figure (0.86-0.97 per layer).
 """
 
 from __future__ import annotations
@@ -189,6 +193,55 @@ def select(score: torch.Tensor, budget: int, floor: int) -> list[int]:
     return sorted(int(i) for i in torch.topk(s, k).indices) if k else []
 
 
+def basis_for(basis, benchmark: str) -> RareBasis:
+    """`basis` is one RareBasis, or {benchmark: RareBasis} when calibrated per task."""
+    if isinstance(basis, dict):
+        if benchmark not in basis:
+            raise KeyError(f"no RaReCache basis for benchmark {benchmark!r}; have {sorted(basis)}")
+        return basis[benchmark]
+    return basis
+
+
+def calib_mode(cfg) -> str:
+    mode = str(cfg.get_path("rare.calib", "ultrachat"))
+    if mode not in ("ultrachat", "task"):
+        raise ValueError(f"rare.calib must be 'ultrachat' or 'task', not {mode!r}")
+    return mode
+
+
+def load_bases(cfg, root, device=None):
+    """What `recompute_rare` scores with: one basis (`ultrachat`), or one per benchmark (`task`)."""
+    root = Path(root)
+    if calib_mode(cfg) == "task":
+        return {b: RareBasis.load(root / b, device=device) for b in cfg["benchmarks"]}
+    return RareBasis.load(root, device=device)
+
+
+def basis_exists(cfg, root) -> bool:
+    root = Path(root)
+    if calib_mode(cfg) == "task":
+        return all((root / b / BASIS_FILE).exists() for b in cfg["benchmarks"])
+    return (root / BASIS_FILE).exists()
+
+
+def task_token_lists(runner, benchmark: str, split: str = "train"):
+    """Each `split` conversation's whole gold history (system message, every question and gold
+    answer), rendered as the label runner renders a history: the task text the paper calibrates on."""
+    from kvroute.bench.base import load_benchmark
+    from kvroute.translate.overlap import gold_history
+
+    for conv in load_benchmark(benchmark, split=split):
+        ref = list(conv.reference or [])
+        n = 0  # the leading turns that have a gold answer
+        while n < conv.n_turns and n < len(ref) and ref[n] is not None:
+            n += 1
+        hist = gold_history(conv, n)
+        if not hist:
+            continue
+        head = [{"role": "system", "content": conv.system}] if conv.system else []
+        yield runner.chat_ids(head + hist)
+
+
 # ------------------------------------------------------------------------------------------- CLI
 
 
@@ -219,6 +272,29 @@ def main(argv=None) -> int:
     r = int(cfg.get_path("rare.r", DEFAULT_R))
 
     if not args.check:
+        if calib_mode(cfg) == "task":
+            from kvroute.labels.run import LabelRunner
+
+            runner = LabelRunner(pair, tr, date_string=cfg.get("date_string"))
+            for bench in cfg["benchmarks"]:
+                ids = (x[: args.max_len] for x in task_token_lists(runner, bench, "train"))
+                basis = fit_basis(tr, pair.load("src"), ids, r=r, max_tokens=args.max_tokens)
+                basis.meta.update(
+                    {
+                        "translator": str(cfg["translator_ckpt"]),
+                        "calib": "task",
+                        "benchmark": bench,
+                        "split": "train",
+                    }
+                )
+                log.info(
+                    "[rare] %s basis r=%d from %d train positions -> %s",
+                    bench,
+                    r,
+                    basis.meta["tokens"],
+                    basis.save(out_dir / bench),
+                )
+            return 0
         texts = load_calib_texts(args.texts_jsonl, None, seed=int(cfg["seed"]))
         token_lists = (pair.encode(t, args.max_len) for t in texts)
         basis = fit_basis(tr, pair.load("src"), token_lists, r=r, max_tokens=args.max_tokens)
@@ -230,7 +306,7 @@ def main(argv=None) -> int:
             basis.save(out_dir),
         )
         return 0
-    return _check(cfg, pair, tr, RareBasis.load(out_dir, device=pair.device), args.check_convs)
+    return _check(cfg, pair, tr, load_bases(cfg, out_dir, device=pair.device), args.check_convs)
 
 
 def _check(cfg, pair, tr, basis, n_convs: int) -> int:
@@ -242,7 +318,13 @@ def _check(cfg, pair, tr, basis, n_convs: int) -> int:
     from kvroute.translate.overlap import gold_history
     from kvroute.translate.pair import crop_cache
 
-    runner = LabelRunner(pair, tr, shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)))
+    runner = LabelRunner(
+        pair,
+        tr,
+        shared_prefix_resident=bool(cfg.get("shared_prefix_resident", False)),
+        date_string=cfg.get("date_string"),
+    )
+    bases = basis
     special = runner._special_ids()
     src = pair.load("src")
     rows = []
@@ -255,7 +337,7 @@ def _check(cfg, pair, tr, basis, n_convs: int) -> int:
                 hist_ids, _ = runner.split_prompt(conv, t, hist)
                 H = len(hist_ids)
                 _, cache, _ = runner._prefill(src, hist_ids)
-                total, parts = scores(tr, basis, crop_cache(cache, H), H, per_layer=True)
+                total, parts = scores(tr, basis_for(bases, bench), crop_cache(cache, H), H, per_layer=True)
                 floor = len(runner.shared_prefix_ids(conv)) or 1
                 is_sp = [hist_ids[i] in special for i in range(H)]
                 row = {
@@ -270,6 +352,10 @@ def _check(cfg, pair, tr, basis, n_convs: int) -> int:
                 a = set(select(parts[("K", 8)], k30, floor))
                 b = set(select(parts[("K", 24)], k30, floor))
                 row["layer_overlap_top30"] = len(a & b) / max(1, k30)
+                shared = set(select(total, k30, floor))
+                row["layer_vs_shared_top30"] = st.mean(
+                    len(set(select(v, k30, floor)) & shared) / max(1, k30) for v in parts.values()
+                )
                 rows.append(row)
     for bench in cfg["benchmarks"]:
         R = [x for x in rows if x["benchmark"] == bench]
@@ -280,7 +366,8 @@ def _check(cfg, pair, tr, basis, n_convs: int) -> int:
             f"{bench}: {len(R)} turns, median H {st.median(x['H'] for x in R):.0f} | special tokens: "
             f"{m['special_share_history']:.1%} of the history, {m['special_share_64']:.1%} of the top 64, "
             f"{m['special_share_20pct']:.1%} of the top 20% | layer 8 vs 24 top-30% overlap "
-            f"{m['layer_overlap_top30']:.2f} (paper: 0.87)"
+            f"{m['layer_overlap_top30']:.2f} (paper: 0.87) | each layer vs the shared top 30% "
+            f"{m['layer_vs_shared_top30']:.2f} (paper's appendix: 0.86-0.97)"
         )
     return 0
 

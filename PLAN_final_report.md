@@ -29,6 +29,11 @@ The paper bridges three lines of work:
 
 ## 2. Is it new? (web search, 2026-12-03; not an exhaustive review)
 
+> **2026-12-06:** for the claim without the router, see `docs/novelty_check_2026-12-06.md`. Two rows
+> below need its qualifiers: RaReCache's single-turn prompts do include the question (its score just
+> cannot relate the history to a question that arrives after the handoff), and it already rebuilds
+> scattered positions in one pass, so the one-pass rebuild in section 3 is not a contribution.
+
 As far as we found, yes, in the form above. Nearest work, and how we differ:
 
 | paper | what it does | what it lacks |

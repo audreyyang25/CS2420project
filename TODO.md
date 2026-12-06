@@ -11,8 +11,10 @@ When a conversation switches from the 3B to the 8B, the 8B gets the 3B's KV cach
 translator, and the translation loses accuracy. Rebuilding a small part of the cache exactly (the
 target recomputes those positions) repairs most of the loss. **Which part to rebuild** is the
 question:
-- RaReCache (Sarkar et al. 2026) picks the tokens the translation probably got wrong. It never reads
-  the question, and it was tested only on single-turn tasks.
+- RaReCache (Sarkar et al. 2026) picks the tokens the translation probably got wrong. Its score is a
+  property of each token's translation and cannot relate the history to a question that arrives
+  after the handoff (its single-turn prompts do include the question), and it was tested only on
+  single-turn tasks.
 - We pick the tokens **this turn's question needs**, in multi-turn conversations over a shared
   document. Human annotations (CoQA rationales, QuAC answer spans, ConvFinQA `gold_inds`) give both
   the ceiling and the training labels.
@@ -60,14 +62,34 @@ small and precise or the cross-encoder, and have `split25` only at 20%.
 - [ ] **RaReCache's TTFT with selection:** the test20 values (1.14–1.21× cold) overstate it (the
       scorer used to rerun the map; fixed 2026-12-03). Quote none until the sweep remeasures them.
 - [ ] **Check the RaReCache reimplementation:** its layer overlap reads 0.46 where the paper gives
-      0.87. Until explained, call it "RaReCache as we read the paper".
+      0.87. Until explained, call it "RaReCache as we read the paper". (2026-12-06: the source-layer
+      count is not the cause, both use K = 8; calibration is the remaining suspect. `fulltest`
+      calibrates the basis per task but keeps the one generic map, where the paper's map is also
+      per task: state that difference. `docs/novelty_check_2026-12-06.md` section 4.)
+- [ ] **Optional, a spare GPU hour: a task-matched translator for ConvFinQA** on the 60-conversation
+      dev subset (translated, recency, `split25`, RaReCache). RaReCache reports that template tokens
+      gain nothing under task-matched calibration, the opposite of our +6.1; this shows whether
+      `split25` still beats recency there. Not for the headline numbers: do not retune the
+      translator before the deadline (`docs/novelty_check_2026-12-06.md` section 5).
 - [x] **RESULTS.md section for test05/test20** (2026-12-05: "Every deployable selector on the test
       split, at 5% and 20% (2026-12-03)").
-- [ ] **Re-check novelty on arXiv before submitting** (PLAN section 2). Without the router the claim
-      is question-aware selective recompute, so the nearest work is RaReCache (never reads the
-      question, single-turn) and RelaxKV (2609.33503) and Budgeted Cache Repair (2610.02233), which
-      choose what to recompute from the query but within one model, not across models. Rebuild the
-      related-work positioning around those three.
+- [x] **Re-check novelty for the claim without the router** (Wency, 2026-12-06:
+      `docs/novelty_check_2026-12-06.md`; RaReCache and "Contiguity, Not Importance" read in full,
+      the rest in part). The combination is still open as far as found: question-aware selection on
+      a translated cross-model cache, trained on human evidence, evaluated multi-turn. Corrections
+      for the paper and slides:
+      - the **one-pass scattered rebuild is not a contribution** (RaReCache Fig. 5 / App. B.4,
+        CacheBlend, EPIC): an implementation detail needed for a fair TTFT;
+      - **"which tokens, not how many" is RaReCache's §4.3 heading**: cite it, and say we extend it
+        to human evidence;
+      - no "first" for cross-model selective recompute, query-aware or learned selectors, or a small
+        model choosing what the large one recomputes (ProphetKV, RelaxKV, CacheClip, SpecCache,
+        CacheWeave);
+      - RaReCache uses **our 3B → 8B pair** and reports **no recency baseline**;
+      - three results elsewhere cut against ours (template tokens, gold evidence as the repair unit,
+        contiguity): section 3 of the note says how to answer each.
+- [ ] **Re-run the novelty searches just before submitting** (arXiv queries (a), (b), (e) in the
+      note's section 7, `date_from` 2026-12-01): five related papers appeared in the last five weeks.
 - [ ] **Revise the paper outline.** PLAN's (Days 4–6) has routing sections and calls the
       question-aware selectors a negative result; all of dev reversed that (`split25` and small and
       precise beat recency on all three benchmarks).

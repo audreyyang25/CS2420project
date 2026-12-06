@@ -13,6 +13,7 @@ and kept as the tag `archive/<branch>`.
 | Evidence, BM25, offline rankers, selectors at 20%, one pass, attention, split budget (2026-12-01/02) | preliminary, superseded by all of dev | `archive/preliminary/results/` |
 | Every deployable selector on the test split, at 5% and 20% (2026-12-03) | **main**; its RaReCache TTFTs overstate selection | `results/test05_*`, `results/test20_*` |
 | Every selector on all of dev (2026-12-04) | **main** | `results/fulldev_2026-12-04.*` |
+| The dev winners on all of test (2026-12-06) | **main**, the test result of record | `results/fulltest_2026-12-06.*` |
 | Budget sweep (`RUNBOOK_sweep.md`) | **not run yet** | — |
 
 
@@ -1040,6 +1041,106 @@ Cold accuracy: 50.8 / 69.6 / 33.6. Paired by turn, score gain of b over a [95% C
 
 **Caveats.** Dev only, so selectors were chosen on the data they are reported on; test decides. One seed, greedy decoding. The rankers were trained with the **gold** previous answer; live they read the 3B's own. "Small and precise" rebuilds more than 20% on CoQA. QuAC's evidence is its answer span (an upper bound for any annotation-trained ranker). TTFT from one GPU type (A40), short histories (cold 117–196 ms). Report: `results/fulldev_2026-12-04.{csv,json}`. The records and logs are on Katherine's laptop (`~/fulldev_results/shard<k>/`) and on the Runpod network volume.
 
+## The dev winners on all of test (2026-12-06)
+
+The test run of record (`RUNBOOK_fulltest.md`). It puts the selectors all of dev chose on **every
+test conversation**: 690 ConvFinQA, 1,411 CoQA and 2,313 QuAC (1,827 / 20,208 / 14,388 labelled
+turns; 324,839 records). 3B → 8B, src rollout, 20% of the history, with the same settings and the
+same fitted models as all of dev (Katherine's checksummed archive). It ran once, and nothing was
+changed after reading it.
+- **Conditions (9):** cold and translated; recency (`tail`); the dev winners `split25` and "small
+  and precise" with either ranker (`precisetrees`, `precisexenc`); the trees alone (`predicted`);
+  RaReCache (`rare`); and the annotated evidence (the ceiling).
+- **Left out from dev:** the 3B's attention and the cross-encoder at 20%. Both are too slow live,
+  and small and precise with the cross-encoder beat the cross-encoder at 20%.
+- **RaReCache is calibrated as the paper calibrates it.** Its basis is now fitted per benchmark,
+  from that benchmark's train conversations (`rare.calib: task`), not from UltraChat, and it carries
+  the 2026-12-03 timing fix. The fidelity check improved, but it is still short of the paper's
+  numbers, so it stays "RaReCache as we read the paper":
+
+  | | ConvFinQA | CoQA | QuAC | paper |
+  |---|---|---|---|---|
+  | overlap, layer 8 vs layer 24 | 0.57 | 0.49 | 0.49 | 0.87 |
+  | each layer vs the shared set | 0.72 | 0.64 | 0.66 | 0.86–0.97 |
+  | earlier runs (one UltraChat basis for all three), layer 8 vs layer 24 | 0.46 | 0.46 | 0.46 | 0.87 |
+- **Timing:** rebuilt in one pass, with each selector's own compute inside TTFT
+  (`timing.include_selector`); median of 5 after 2 warmup.
+- **Run:** 8 A40s (Runpod CA-MTL-1, one shared network volume), `--shard i/8`, commit `fceedb9`,
+  clean tree, about 16 h. Every shard ended with all steps ok. The only skips are the evidence
+  ceiling on its 2,968 turns with no annotation.
+- **Loss** = cold accuracy − condition accuracy, in points [95% CI, resampling conversations].
+
+| condition | rebuilt (%) CFQ / CoQA / QuAC | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) | TTFT / cold |
+|---|---|---|---|---|---|---|
+| translated | 0 | 7.4 [5.5, 9.4] | 3.7 [3.3, 4.1] | 4.2 [3.7, 4.8] | 0.42 / 0.22 / 0.15 | 0.60 / 0.72 / 0.62 |
+| recency (`tail`) | 18 | 2.7 [1.2, 4.3] | 1.7 [1.3, 2.1] | 2.6 [2.1, 3.0] | 0.16 / 0.12 / 0.07 | 0.74 / 0.81 / 0.75 |
+| trees (`predicted`) | 18 | 1.0 [−0.8, 2.9] | 1.2 [0.9, 1.6] | 1.1 [0.7, 1.6] | 0.35 / 0.16 / 0.11 | 0.77 / 0.85 / 0.78 |
+| RaReCache (`rare`) | 18 | 6.8 [5.0, 8.7] | 2.8 [2.4, 3.2] | 2.9 [2.4, 3.4] | 0.37 / 0.18 / 0.12 | 0.78 / 0.86 / 0.79 |
+| **`split25`** | 18 | **−0.6** [−2.0, 0.8] | 1.4 [1.1, 1.7] | 0.9 [0.5, 1.3] | **0.09** / 0.11 / 0.08 | 0.77 / 0.85 / 0.77 |
+| **small and precise, trees** | 13 / 27 / 18 | 1.2 [−0.1, 2.6] | 0.6 [0.3, 0.9] | 1.4 [0.9, 1.8] | 0.12 / 0.09 / 0.08 | **0.71** / 0.93 / 0.77 |
+| **small and precise, xenc** | 13 / 27 / 17 | 0.9 [−0.5, 2.3] | **0.2** [−0.1, 0.5] | **0.5** [0.1, 0.9] | 0.12 / **0.07** / **0.07** | 0.82 / 1.04 / 0.88 |
+| annotated evidence (ceiling) | 5 / 2 / 2 | −0.5 [−2.4, 1.4] | −1.0 [−1.4, −0.7] | −2.3 [−2.8, −1.8] | 0.37 / 0.18 / 0.13 | 0.64 / 0.75 / 0.65 |
+
+Cold accuracy: 51.5 / 69.7 / 33.6; cold TTFT 198 / 122 / 178 ms (ConvFinQA / CoQA / QuAC). Median
+selection time per turn, inside the TTFT above: the trees, `split25` and small and precise with the
+trees 4.5–6.1 ms; RaReCache 6.5–8.2 ms; small and precise with the cross-encoder 18–27 ms.
+
+Paired by turn, score gain of b over a [95% CI]. The rows marked + are not among the runbook's
+comparisons. They come from the same records, with more `--compare` flags (see Reproduce).
+
+| b vs a | ConvFinQA | CoQA | QuAC |
+|---|---|---|---|
+| `split25` vs recency | **+3.3** [1.8, 5.0] | +0.3 [0.0, 0.6] | **+1.7** [1.2, 2.1] |
+| precise (trees) vs recency | +1.5 [−0.1, 3.1] | **+1.1** [0.8, 1.4] | **+1.2** [0.8, 1.6] |
+| precise (xenc) vs recency | **+1.9** [0.3, 3.4] | **+1.5** [1.2, 1.8] | **+2.1** [1.6, 2.5] |
+| trees vs recency | +1.7 [−0.4, 3.8] | **+0.5** [0.1, 0.9] | **+1.5** [1.0, 1.9] |
+| RaReCache vs recency | **−4.1** [−5.8, −2.4] | **−1.1** [−1.5, −0.7] | −0.3 [−0.8, 0.1] |
+| `split25` vs RaReCache | **+7.4** [5.6, 9.3] | **+1.4** [1.0, 1.8] | **+2.0** [1.5, 2.4] |
+| precise (trees) vs RaReCache | **+5.6** [3.8, 7.5] | **+2.1** [1.8, 2.5] | **+1.6** [1.1, 2.1] |
+| precise (xenc) vs RaReCache | **+6.0** [4.1, 7.9] | **+2.6** [2.2, 3.0] | **+2.4** [1.9, 2.9] |
+| trees vs RaReCache | **+5.8** [3.8, 7.8] | **+1.6** [1.2, 1.9] | **+1.8** [1.3, 2.2] |
+| + precise (xenc) vs `split25` | **−1.5** [−2.7, −0.3] | **+1.2** [0.9, 1.5] | **+0.4** [0.0, 0.7] |
+| + precise (trees) vs `split25` | **−1.8** [−3.0, −0.7] | **+0.8** [0.5, 1.0] | **−0.4** [−0.7, −0.2] |
+| + precise (xenc) vs precise (trees) | +0.3 [−0.4, 1.1] | **+0.4** [0.2, 0.7] | **+0.8** [0.5, 1.1] |
+| evidence vs precise (xenc) | +1.4 [−0.6, 3.2] | **+1.2** [0.9, 1.6] | **+2.9** [2.4, 3.4] |
+
+- **Test confirms dev: recency is beaten.** Small and precise with the cross-encoder beats recency
+  on all three benchmarks (+1.9 / +1.5 / +2.1, against dev's +2.2 / +1.5 / +1.7). `split25` beats it
+  on ConvFinQA and QuAC (+3.3, +1.7, against dev's +2.7, +1.5); on CoQA its gain (+0.3 [0.0, 0.6])
+  sits at the edge of significance, where dev's +0.6 was significant. Small and precise with the
+  trees beats recency on CoQA and QuAC, and its ConvFinQA gain (+1.5 [−0.1, 3.1]) misses
+  significance, where dev's +1.5 was just significant. Every gain on test is within about one point
+  of its dev value.
+- **RaReCache, calibrated as the paper, is still the weakest selector,** and on test it is worse
+  than recency: −4.1 points on ConvFinQA and −1.1 on CoQA, tied on QuAC. Every one of our selectors
+  beats it on all three benchmarks, by 1.4–7.4 points. Its loss on ConvFinQA (6.8) is nearly
+  translating's (7.4). Its timing is no longer the issue: with the 2026-12-03 fix it costs 0.78–0.86×
+  cold, within 0.02 of `split25`.
+- **Which winner depends on the benchmark.** On ConvFinQA `split25` is best: at cold, and better
+  than either small and precise (+1.5, +1.8). On CoQA small and precise with the cross-encoder is
+  within 0.2 points of cold, but it rebuilds 27% there against `split25`'s 18%, so that comparison
+  is not at an equal budget. On QuAC small and precise with the cross-encoder is best, 0.5 from
+  cold, at the same 17–18% as `split25`.
+- **The cross-encoder earns a little inside small and precise:** +0.3 / +0.4 / +0.8 over the trees,
+  significant on CoQA and QuAC, for about 15–20 ms more selection per turn. That puts it at 1.04×
+  cold on CoQA, above cold; with the trees it stays at 0.71–0.93×.
+- **`split25` remains the best value:** no neural model, 0.77–0.85× cold's TTFT, the lowest KL on
+  ConvFinQA, and within 1.4 / 0.9 points of cold on CoQA / QuAC.
+- **The annotated evidence is still the ceiling:** at 2–5% of the history it beats cold on CoQA and
+  QuAC, and it beats the best selector by 1.2 / 2.9 points on those two.
+
+**Caveats.** One seed, greedy decoding. Dev chose these selectors and settings, and test was read
+once. The rankers were trained with the **gold** previous answer; live they read the 3B's own.
+Small and precise rebuilds 27% of a CoQA history, more than the 20% budget. QuAC's evidence is its
+answer span, and the evidence is skipped on turns without an annotation (258 of 20,208 CoQA and
+2,710 of 14,388 QuAC turns). RaReCache's fidelity is still below the paper's (table above).
+TTFT from one GPU type (A40), short histories (cold 122–198 ms). The capability gap between 3B and
+8B is not measured on these benchmarks (TODO.md), so "loss" is against the 8B's own cold answer.
+Report: `results/fulltest_2026-12-06.{csv,json}` (regenerated at `0539766` to fix its provenance;
+the tables are identical). RaReCache's fit log: `/workspace/deploy/rare_fulltest.log`, not kept
+when the volume was deleted; its fidelity numbers are in the table above. The records and logs are
+on Audrey's laptop (`~/fulltest_results/shard<k>/`).
+
 ## Reproduce
 
 The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
@@ -1074,3 +1175,4 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `archive/preliminary/RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out archive/preliminary/results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |
 | Evidence rankers #2 and #3, offline | On a laptop or a GPU, with torch and transformers, after `evidence_model fit` (for the all-of-train row): `python -m kvroute.predict.evidence_neural --out archive/preliminary/results/evidence_neural_dev`. About 1 h on an M3 Pro, mostly the three fine-tunes; model scores are cached under `kvroute/data/predict/neural/`, so a rerun takes 2 minutes |
 | Test split, 5% and 20% | On a 48 GB pod: `RUNBOOK_test.md` (`STUDY=test05`, then `STUDY=test20`; ~1.5 h of fits, then ~3 h per study on an A40). Then, on a laptop, with `R=kvroute/data/test_runpod_2026-12-03/recompute`: `python -m kvroute.labels.rebuild "$R/labels_test05_convfinqa.src.jsonl" "$R/labels_test05_convqa.src.jsonl" --out results/test05_2026-12-03` (and `test20`; the committed reports' paired comparisons come from its `--compare` flags). This reproduces both reports exactly from the records (checked 2026-12-05) |
+| The dev winners on all of test | On 8 A40 pods: `RUNBOOK_fulltest.md` (`STUDY=fulltest`; staging fits RaReCache's per-benchmark basis on pod 0; ~16 h). Then, on a laptop, with `R=~/fulltest_results`: the `python -m kvroute.labels.rebuild` command in the runbook's step 6, `--out results/fulltest_2026-12-06`. The rows marked + in its section add `--compare recompute_split25:recompute_precisexenc --compare recompute_split25:recompute_precisetrees --compare recompute_precisetrees:recompute_precisexenc` |

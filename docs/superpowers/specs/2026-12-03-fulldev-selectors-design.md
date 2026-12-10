@@ -1,7 +1,7 @@
 # Selectors on the full dev split: design (2026-12-03)
 
 Branch `fulldev-selectors`. Decided with Katherine on 2026-12-03; every decision below records its
-reason. Context: `PLAN_final_report.md` (branch `plan-final-report`).
+reason. Context: `archive/PLAN_final_report.md` (branch `plan-final-report`).
 
 ## Goal
 

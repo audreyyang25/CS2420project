@@ -20,7 +20,7 @@ dependencies = [
 # tests/test_quant_kwargs.py checks; the pod gets both through datasets / vllm, a laptop does not.
 dev = ["pytest>=8.0", "ruff>=0.6", "matplotlib>=3.8", "scikit-learn>=1.5", "scipy>=1.13",
        "pyarrow>=15", "compressed-tensors>=0.15", "psutil>=5.9"]
-# The pod only. torch/vllm are installed there by setup_pod.sh, not pinned here.
+# The pod only. torch/vllm are installed there by setup_cluster.sh, not pinned here.
 gpu = ["torch", "transformers", "vllm", "compressed-tensors", "datasets", "hf_transfer"]
 
 [tool.setuptools.packages.find]
@@ -38,7 +38,7 @@ markers = [
 line-length = 110
 target-version = "py312"
 # The preliminary experiments and the vendored repo are frozen; lint only new code.
-extend-exclude = ["third_party_kvtransfer", "third_party_mtrouter", "archive", "common.py"]
+extend-exclude = ["third_party_kvtransfer", "third_party_mtrouter", "archive"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

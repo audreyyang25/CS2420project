@@ -1143,7 +1143,7 @@ on Audrey's laptop (`~/fulltest_results/shard<k>/`).
 
 ## Reproduce
 
-The experiments run on the GPU pod; the plotting commands can run on a laptop. `setup_pod.sh` installs the pod dependencies (it needs `HF_TOKEN`).
+The experiments run on the GPU pod; the plotting commands can run on a laptop. `archive/preliminary/setup_pod.sh` installs the pod dependencies for Exp 1–3 (it needs `HF_TOKEN`); every later run uses `setup_cluster.sh`.
 
 | Step | Command |
 |---|---|

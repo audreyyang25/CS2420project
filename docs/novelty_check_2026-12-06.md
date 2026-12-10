@@ -1,7 +1,7 @@
 # Novelty check for question-aware selective recompute (2026-12-06)
 
 Wency, with a review agent (Claude) briefed to act as a sceptical reviewer. It replaces
-`PLAN_final_report.md` section 2 for the claim as it stands since the router was set aside
+`archive/PLAN_final_report.md` section 2 for the claim as it stands since the router was set aside
 (2026-12-05). Sources: Papers with Code, arXiv (search, full text, citation graphs) and web search.
 
 **How far to trust it.** RaReCache (2610.11358) and "Contiguity, Not Importance" (2609.17983) were

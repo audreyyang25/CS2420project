@@ -963,7 +963,7 @@ PAIRS=... bash runpod_queue.sh                # inside tmux
 - The secondary fits cap calibration at **150k** captured tokens, against primary's 2M. The sharded
   fit writes both models' fp16 K/V to disk (~450 KB per token for 8B + 70B), so 2M would be
   ~900 GB. Say so when comparing pairs.
-- The older `setup_pod.sh` (root, always-online, downloads inline) is legacy.
+- The older `archive/preliminary/setup_pod.sh` (root, always-online, downloads inline) is legacy: Exp 1–3 only.
 
 #### Pods: code and venv on /root
 

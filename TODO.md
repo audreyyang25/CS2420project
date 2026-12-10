@@ -3,7 +3,7 @@
 Rewritten 2026-12-05, after every branch was merged into `main` and the router was set aside
 (`archive/README.md`). The numbers behind each line are in RESULTS.md, whose index gives each
 section's status; the code map is in CLAUDE.md; the report plan (due 2026-12-10) is
-`PLAN_final_report.md`.
+`archive/PLAN_final_report.md`.
 
 ## Project focus
 
@@ -59,7 +59,7 @@ small and precise or the cross-encoder, and have `split25` only at 20%.
 
 ## Still to do (report due 2026-12-10)
 
-- [ ] **Decide the paper's claim** (team). `PLAN_final_report.md` frames the contribution as the
+- [ ] **Decide the paper's claim** (team). `archive/PLAN_final_report.md` frames the contribution as the
       router (choosing the model and how the history reaches it). With the router set aside, the
       claim becomes question-aware selective recompute alone; the plan's router steps (5, 7, 9) and
       its budget-unit question drop out. Agree on this before writing.
@@ -109,11 +109,9 @@ small and precise or the cross-encoder, and have `split25` only at 20%.
       question-aware selectors a negative result; all of dev reversed that (`split25` and small and
       precise beat recency on all three benchmarks).
 - [ ] **The final analysis and the paper draft** (last section).
-- [ ] **Small fixes found during `fulltest`:** `labels/rebuild.py`'s footnote still calls
-      recompute TTFT "an upper bound (one forward pass per rebuilt span)", stale since
-      `rebuild.single_pass`; `stage_models.sh` line 58 passes `--exclude "onnx/*" "openvino/*"`, so the
-      second pattern is read as a file name and the bge-small / ms-marco downloads fail (harmless
-      for the selector runs, which load the fitted models from the archive).
+- [x] **Small fixes found during `fulltest`** (2026-12-09): `labels/rebuild.py`'s TTFT footnote
+      now says recompute TTFT is exact under `rebuild.single_pass`; `stage_models.sh` passes one
+      `--exclude` per pattern.
 - [ ] **Final pass** (PLAN Day 7): figures, proofreading, and reproducibility (every reported number
       traceable to a committed result file and the command in RESULTS.md's *Reproduce* table).
 

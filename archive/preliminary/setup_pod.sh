@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-time pod setup. Run from the project root on the pod: HF_TOKEN=... bash setup_pod.sh
+# One-time pod setup for the preliminary experiments (exp1-3). Run from the project root on the pod:
+#   HF_TOKEN=... bash archive/preliminary/setup_pod.sh
 set -euo pipefail
 export HF_HOME=/workspace/hf
 export HF_HUB_ENABLE_HF_TRANSFER=1

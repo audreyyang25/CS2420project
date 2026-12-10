@@ -34,9 +34,14 @@ RESULTS.md: "Safety predictor…", "Router simulation…", "ConvFinQA: is there 
 | offline evidence rankers (BM25, trees, dense / cross-encoder, 3B attention) | `results/evidence_{retrieval,model,neural,3b}_dev*` |
 | 12-02 headline figure (from the 20% and one-pass runs) | `results/headline_2026-12-02*` (`python -m kvroute.figures.f6_headline`) |
 | attention-selector runbook | `RUNBOOK_phase1_attn.md` |
+| exp1–3's shared helpers and pod setup (run from the project root) | `common.py`, `setup_pod.sh` |
 
 Every command that regenerates these is in RESULTS.md's *Reproduce* table, with the paths here.
 Turn records are not in git: RESULTS.md names whose laptop or volume holds each run's records.
+
+## `PLAN_final_report.md`
+
+The 2026-12-03 report plan, router included; superseded by TODO.md on 2026-12-05.
 
 ## Branches
 

@@ -55,7 +55,7 @@ python -m kvroute.check_staged "${MODELS[@]}" \
 if [[ "${STAGE_ENCODERS:-1}" == 1 ]]; then
   for m in BAAI/bge-small-en-v1.5 cross-encoder/ms-marco-MiniLM-L-6-v2; do
     echo "[stage] $m"
-    hf download "$m" --exclude "onnx/*" "openvino/*" >/dev/null ||
+    hf download "$m" --exclude "onnx/*" --exclude "openvino/*" >/dev/null ||
       echo "[stage] WARNING: $m did not download; recompute_xenc will fail without it" >&2
   done
 fi

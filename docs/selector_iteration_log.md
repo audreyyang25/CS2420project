@@ -16,7 +16,7 @@ conversations, plus KL to cold and time to first token (TTFT) against cold.
 
 ## The paper this serves
 
-The paper bridges three ideas (PLAN_final_report.md, branch `plan-final-report`): cache transfer
+The paper bridges three ideas (archive/PLAN_final_report.md, branch `plan-final-report`): cache transfer
 between models (KV-Lingo, Heo et al.), per-turn routing under a budget (MTRouter), and recomputing
 only part of a translated cache (RaReCache). This log is the third leg: **which part to recompute**,
 and at what cost. Its result becomes a handoff option the router can choose, so its output feeds the
@@ -132,7 +132,7 @@ router directly.
    - optionally **small-and-precise with the cross-encoder**, as the most accurate.
 
    Report "small and precise" with its rebuilt share, since on CoQA it is not an equal-budget comparison. Drop the 3B attention and the cross-encoder at 20% from test: they are dominated on cost.
-2. **The router.** These selectors become handoff options next to warm / resume / cold / translated, priced by their measured TTFT and their predicted loss. The finding that per-turn selector choice captures nothing (step 5) means the router should choose *whether to switch and to which model*, then use the one fixed selector, not choose among selectors per turn. The router's records still need relabelling on one GPU type, in both directions, with these handoffs (PLAN_final_report.md §8).
+2. **The router.** These selectors become handoff options next to warm / resume / cold / translated, priced by their measured TTFT and their predicted loss. The finding that per-turn selector choice captures nothing (step 5) means the router should choose *whether to switch and to which model*, then use the one fixed selector, not choose among selectors per turn. The router's records still need relabelling on one GPU type, in both directions, with these handoffs (archive/PLAN_final_report.md §8).
 3. **The budget unit** is still open: token pricing with a cached discount, or GPU time. The full-dev TTFT ratios are the latency side of it.
 4. **The paper's claims, as these results support them:**
    - partial recompute of a translated cache, choosing the template tokens + recent tail + a cheap evidence ranker, recovers almost all of translation's loss at 0.70–0.84× cold's TTFT, significantly better than recency (RaReCache's setting has no question to read);

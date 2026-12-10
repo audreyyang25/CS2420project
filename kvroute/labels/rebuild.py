@@ -12,9 +12,9 @@ Per benchmark and condition, over the `src`-rollout turns that have a `cold` rec
   rebuilt      share of the history the target recomputed itself: (prefill_tokens - prompt
                tokens) / history_tokens. 0 for `translated`, N/H for `hybrid_N`, 1 for `cold`.
   ttft_vs_cold median per-turn TTFT ratio to `cold` on the same turn: the cost side. For
-               `recompute_S` it is an upper bound: every rebuilt span, and then the prompt, is its
-               own forward pass (`hybrid_N` runs tail + prompt in one), and each pass of the 8B costs
-               ~20 ms on an A40 just to read the weights. Compare parts by `rebuilt`.
+               `recompute_S` it is exact under `rebuild.single_pass: true` (every selected position
+               and the prompt in one forward pass, as `hybrid_N`); records made span by span (before
+               2026-12-02) give an upper bound, one ~20 ms pass of the 8B per rebuilt span.
   acc          mean task score; `drop` is cold's minus this, turn by turn.
   kl           mean KL(cold || condition) over the first response tokens; `dnll` the mean ΔNLL of
                the gold answer against cold.
@@ -267,10 +267,10 @@ def render(summary: list[dict]) -> str:
         )
     lines += [
         "",
-        "rebuilt: % of the history the target recomputed. TTFT/cold: median per-turn ratio (an upper bound "
-        "for recompute_*: one forward pass per rebuilt span). acc, drop in points; CI: 95%, resampling "
-        "conversations. closed: % of the nohist -> cold gap closed (100 = as good as cold; -- where nohist "
-        "is not worse than cold).",
+        "rebuilt: % of the history the target recomputed. TTFT/cold: median per-turn ratio (for "
+        "recompute_*, an upper bound unless rebuilt in one pass, rebuild.single_pass). acc, drop in "
+        "points; CI: 95%, resampling conversations. closed: % of the nohist -> cold gap closed "
+        "(100 = as good as cold; -- where nohist is not worse than cold).",
     ]
     return "\n".join(lines)
 

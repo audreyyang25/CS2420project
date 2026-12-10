@@ -21,3 +21,9 @@ fulldev_models.tgz
 
 # paper draft: local only, never pushed
 paper/
+
+# teaser pipeline diagram: local only
+kvroute/figures/f8_pipeline.py
+kvroute/figures/f8_example.py
+plots/pipeline.*
+plots/pipeline_example_coqa.json

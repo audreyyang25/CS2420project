@@ -4,7 +4,7 @@
 #
 #   SHARD=3 NSHARD=8 bash runpod_fulldev.sh   # shard 3 of NSHARD (default 8); SMOKE=1 on the first pod only
 # STUDY picks the configs labels_<STUDY>_{convfinqa,convqa}: fulldev (default, all of dev, 2026-12-04)
-# or fulltest (the dev winners on all of test, RUNBOOK_fulltest.md). The smoke run always reads dev.
+# or fulltest (the dev winners on all of test, RUNBOOK.md). The smoke run always reads dev.
 # Resumable: rerun the same command; finished records are skipped.
 set -uo pipefail
 cd "$(dirname "$0")"

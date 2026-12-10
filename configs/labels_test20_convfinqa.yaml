@@ -1,4 +1,4 @@
-# The final numbers on the TEST split (TODO.md "Before the final analysis"), at 20% of the history.
+# The final numbers on the TEST split (RUNBOOK.md §4), at 20% of the history.
 # Every deployable selector at one budget, rebuilt in one pass, each selector's own compute inside TTFT:
 # recency (tail), the trees (predicted), RaReCache (rare), the 3B's attention (attn).
 # recompute_split25 (Ben's #8: special tokens, then 25% recency, then the ranker) only here: at 5% the

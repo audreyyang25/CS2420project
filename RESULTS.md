@@ -14,7 +14,7 @@ and kept as the tag `archive/<branch>`.
 | Every deployable selector on the test split, at 5% and 20% (2026-12-03) | **main**; its RaReCache TTFTs overstate selection | `results/test05_*`, `results/test20_*` |
 | Every selector on all of dev (2026-12-04) | **main** | `results/fulldev_2026-12-04.*` |
 | The dev winners on all of test (2026-12-06) | **main**, the test result of record | `results/fulltest_2026-12-06.*` |
-| Budget sweep (`RUNBOOK_sweep.md`) | **not run yet** | — |
+| Budget sweep (`RUNBOOK.md`) | **not run yet** | — |
 
 
 Run 2026-10-27 on one NVIDIA H200 (143 GB, driver 595.91, Runpod secure cloud, pod `5bqtkhmlgrlub4`).
@@ -725,7 +725,7 @@ Report: `archive/preliminary/results/rare20_onepass_2026-12-02.{csv,json}`. The 
 
 ## Rankers that read the words: predictors #2 and #3, offline (2026-12-02)
 
-The trees above rank a document's units from BM25 scores and positions; they never read the words. `kvroute/predict/evidence_neural.py` adds two rankers that do (TODO.md's predictors #2 and #3) and scores them the same way, against the same annotations.
+The trees above rank a document's units from BM25 scores and positions; they never read the words. `kvroute/predict/evidence_neural.py` adds two rankers that do (predictors #2 and #3) and scores them the same way, against the same annotations.
 - **#2: the trees with two more feature groups per unit.** The cosine between a sentence embedding of the unit and of the query (`BAAI/bge-small-en-v1.5`), and a zero-shot cross-encoder's relevance score (`cross-encoder/ms-marco-MiniLM-L-6-v2`). Each enters as its raw value, its distance below the turn's best unit, and its rank within the turn.
 - **#3: that cross-encoder fine-tuned on the train annotations,** one per benchmark, reading the previous question, the previous answer and this question against the unit. 2 epochs, every evidence unit plus 8 random other units of the same turn. It is ranked on its own, and also given to the trees as a feature.
 - **The train split is cut in two** by a hash of the conversation id. Part A (up to 1,500 conversations; 1,040 on ConvFinQA) fine-tunes the cross-encoder, and part B (1,000 conversations) fits every set of trees. So the trees only see the cross-encoder's scores on conversations it did not train on. The paired baseline is therefore #1's features fit on part B; #1 fit on all of train is shown beside it.
@@ -765,7 +765,7 @@ The trees above rank a document's units from BM25 scores and positions; they nev
 
 ## Rankers that read the 3B's attention: predictors #4 and #5, offline (2026-12-02)
 
-The trees above rank a document's units from BM25 scores and positions. At switch time the 3B holds an exact cache of the history, so it can read this turn's question cheaply; `kvroute/predict/evidence_3b.py` records what it sees, and `kvroute/predict/evidence_3b_eval.py` turns that into rankers (TODO.md's predictors #4 and #5), scored the same way against the same annotations. Design: `docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md` (branch `evidence-3b-probe`).
+The trees above rank a document's units from BM25 scores and positions. At switch time the 3B holds an exact cache of the history, so it can read this turn's question cheaply; `kvroute/predict/evidence_3b.py` records what it sees, and `kvroute/predict/evidence_3b_eval.py` turns that into rankers (predictors #4 and #5), scored the same way against the same annotations. Design: `docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md` (branch `evidence-3b-probe`).
 - **One 3B pass per conversation** (Llama-3.2-3B-Instruct) over the gold history: the system message with the document, then every question and its gold answer, except the last answer. The model is causal, so question t never sees its own answer (`tests/test_evidence_3b.py` checks that changing that answer, or anything later, leaves turn t's features unchanged).
 - **#4: the 3B's attention.** For each turn and unit, question t's attention mass on the unit, for each of the 28 × 24 decoder layers and heads, on document tokens only, so sinks and template tokens are never scored. Ranked zero-shot (the mean over layers and heads), and by a logistic regression over the 672 log masses, trained on the annotations ("learned heads").
 - **#5: the 3B's hidden states.** A logistic regression over PCA-projected question × unit hidden states at `hidden_states` 14 and 21, plus their cosine.
@@ -853,7 +853,7 @@ Median parts of TTFT, ms (ConvFinQA / CoQA / QuAC):
 
 ## Splitting the 20% budget, and choosing a selector per turn (2026-12-02)
 
-TODO.md #8 and #9 (Ben). `recompute_split<P>` spends the same 20% budget in three parts: first every chat-template special token in the history (`<|start_header_id|>`, `<|end_header_id|>`, `<|eot_id|>`, which the translator handles worst), then P% of the budget on the most recent tokens, then the learned ranker's units, with recency filling any remainder. `split0` is the special tokens plus the ranker; `split25` and `split50` add recency. They run against `tail` (recency) and `predicted` (the ranker), all rebuilt in one forward pass. Same 120 dev conversations as the 20% section above (60 ConvFinQA, 30 CoQA, 30 QuAC), A40, 3B → 8B, src rollout, timings the median of 5 after 2 warmup. Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations].
+predictor #8 and #9 (Ben). `recompute_split<P>` spends the same 20% budget in three parts: first every chat-template special token in the history (`<|start_header_id|>`, `<|end_header_id|>`, `<|eot_id|>`, which the translator handles worst), then P% of the budget on the most recent tokens, then the learned ranker's units, with recency filling any remainder. `split0` is the special tokens plus the ranker; `split25` and `split50` add recency. They run against `tail` (recency) and `predicted` (the ranker), all rebuilt in one forward pass. Same 120 dev conversations as the 20% section above (60 ConvFinQA, 30 CoQA, 30 QuAC), A40, 3B → 8B, src rollout, timings the median of 5 after 2 warmup. Loss = cold accuracy − condition accuracy, in points [95% CI, resampling conversations].
 
 | condition | rebuilt (%) | ConvFinQA loss | CoQA loss | QuAC loss | KL (CFQ / CoQA / QuAC) |
 |---|---|---|---|---|---|
@@ -905,7 +905,7 @@ Cold accuracy: 57.7 / 66.7 / 40.1. TTFT / cold (median per-turn ratio): 0.74 / 0
 
 ## Every deployable selector on the test split, at 5% and 20% (2026-12-03)
 
-The first selector numbers on **test** (`RUNBOOK_test.md`). Each study ran once, with dev's settings
+The first selector numbers on **test** (`RUNBOOK.md`). Each study ran once, with dev's settings
 unchanged, and no selector was changed after its records were read. It ran **before** all of dev
 (next section) picked a winner, so it has neither "small and precise" nor the cross-encoder, and has
 `split25` only at 20%.
@@ -1043,7 +1043,7 @@ Cold accuracy: 50.8 / 69.6 / 33.6. Paired by turn, score gain of b over a [95% C
 
 ## The dev winners on all of test (2026-12-06)
 
-The test run of record (`RUNBOOK_fulltest.md`). It puts the selectors all of dev chose on **every
+The test run of record (`RUNBOOK.md`). It puts the selectors all of dev chose on **every
 test conversation**: 690 ConvFinQA, 1,411 CoQA and 2,313 QuAC (1,827 / 20,208 / 14,388 labelled
 turns; 324,839 records). 3B → 8B, src rollout, 20% of the history, with the same settings and the
 same fitted models as all of dev (Katherine's checksummed archive). It ran once, and nothing was
@@ -1135,7 +1135,7 @@ Small and precise rebuilds 27% of a CoQA history, more than the 20% budget. QuAC
 answer span, and the evidence is skipped on turns without an annotation (258 of 20,208 CoQA and
 2,710 of 14,388 QuAC turns). RaReCache's fidelity is still below the paper's (table above).
 TTFT from one GPU type (A40), short histories (cold 122–198 ms). The capability gap between 3B and
-8B is not measured on these benchmarks (TODO.md), so "loss" is against the 8B's own cold answer.
+8B is not measured on these benchmarks, so "loss" is against the 8B's own cold answer.
 Report: `results/fulltest_2026-12-06.{csv,json}` (regenerated at `0539766` to fix its provenance;
 the tables are identical). RaReCache's fit log: `/workspace/deploy/rare_fulltest.log`, not kept
 when the volume was deleted; its fidelity numbers are in the table above. The records and logs are
@@ -1174,5 +1174,16 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 | Evidence rankers #4 and #5, offline | On a GPU pod (a 48 GB A40 took 21 min), branch `evidence-3b-probe`: `python -m kvroute.predict.evidence_3b extract --split train && python -m kvroute.predict.evidence_3b extract --split dev` (writes `kvroute/data/evidence_3b/`; resumes). Then on a laptop, CPU only (~15 min): `python -m kvroute.predict.evidence_3b_eval --out archive/preliminary/results/evidence_3b_dev`; needs scikit-learn |
 | 3B attention as a selector, at 5% and 20% | On a 48 GB pod, branch `evidence-3b-probe`: `archive/preliminary/RUNBOOK_phase1_attn.md` (`STUDY=attn05 bash runpod_rebuild.sh; STUDY=attn20 bash runpod_rebuild.sh`; ~4 h on an A40, the 3B feature extraction and ranker fit included). Then, on a laptop, with `R` the folder of the records: `python -m kvroute.labels.rebuild "$R/labels_attn05_*.src.jsonl" --out archive/preliminary/results/attn05_2026-12-02 --compare recompute_tail:recompute_attn --compare recompute_predicted:recompute_attn --compare translated:recompute_attn --compare recompute_attn:recompute_evidence` (and `attn20`, without the last `--compare`) |
 | Evidence rankers #2 and #3, offline | On a laptop or a GPU, with torch and transformers, after `evidence_model fit` (for the all-of-train row): `python -m kvroute.predict.evidence_neural --out archive/preliminary/results/evidence_neural_dev`. About 1 h on an M3 Pro, mostly the three fine-tunes; model scores are cached under `kvroute/data/predict/neural/`, so a rerun takes 2 minutes |
-| Test split, 5% and 20% | On a 48 GB pod: `RUNBOOK_test.md` (`STUDY=test05`, then `STUDY=test20`; ~1.5 h of fits, then ~3 h per study on an A40). Then, on a laptop, with `R=kvroute/data/test_runpod_2026-12-03/recompute`: `python -m kvroute.labels.rebuild "$R/labels_test05_convfinqa.src.jsonl" "$R/labels_test05_convqa.src.jsonl" --out results/test05_2026-12-03` (and `test20`; the committed reports' paired comparisons come from its `--compare` flags). This reproduces both reports exactly from the records (checked 2026-12-05) |
-| The dev winners on all of test | On 8 A40 pods: `RUNBOOK_fulltest.md` (`STUDY=fulltest`; staging fits RaReCache's per-benchmark basis on pod 0; ~16 h). Then, on a laptop, with `R=~/fulltest_results`: the `python -m kvroute.labels.rebuild` command in the runbook's step 6, `--out results/fulltest_2026-12-06`. The rows marked + in its section add `--compare recompute_split25:recompute_precisexenc --compare recompute_split25:recompute_precisetrees --compare recompute_precisetrees:recompute_precisexenc` |
+| Test split, 5% and 20% | On a 48 GB pod: `RUNBOOK.md` (`STUDY=test05`, then `STUDY=test20`; ~1.5 h of fits, then ~3 h per study on an A40). Then, on a laptop, with `R=kvroute/data/test_runpod_2026-12-03/recompute`: `python -m kvroute.labels.rebuild "$R/labels_test05_convfinqa.src.jsonl" "$R/labels_test05_convqa.src.jsonl" --out results/test05_2026-12-03` (and `test20`; the committed reports' paired comparisons come from its `--compare` flags). This reproduces both reports exactly from the records (checked 2026-12-05) |
+| The dev winners on all of test | On 8 A40 pods: `RUNBOOK.md` (`STUDY=fulltest`; staging fits RaReCache's per-benchmark basis on pod 0; ~16 h). Then, on a laptop, with `R=~/fulltest_results`: the `python -m kvroute.labels.rebuild` command in the runbook's step 6, `--out results/fulltest_2026-12-06`. The rows marked + in its section add `--compare recompute_split25:recompute_precisexenc --compare recompute_split25:recompute_precisetrees --compare recompute_precisetrees:recompute_precisexenc` |
+
+## Predictor numbers used above
+
+The sections above number the evidence predictors as the (now removed) TODO.md did:
+1 gradient-boosted trees (`recompute_predicted`); 2 trees + dense-retriever and zero-shot
+cross-encoder scores (offline); 3 fine-tuned cross-encoder inside the trees (`recompute_xenc`);
+4 the 3B's attention (`recompute_attn`); 5 a probe on the 3B's hidden states (offline);
+6 trained on outcomes (not tried); 7 relevance × RaReCache's score (not tried); 8 the split budget
+(`recompute_split<P>`); 9 a per-turn router among selectors (`predict/selector_router.py`; captures
+nothing); 10 small and precise (`recompute_precise{trees,xenc}`); 11 rebuild only when confident
+(not tried). Router commands in the Reproduce table run from the tag `archive/router-in-package`.

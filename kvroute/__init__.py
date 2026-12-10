@@ -1,8 +1,9 @@
-"""kvroute -- quality-aware per-turn LLM routing with KV cache transfer.
+"""kvroute -- question-aware selective recompute for translated KV caches.
 
-    bench/ -> translate/ -> labels/ -> predict/ -> route/ -> figures/
+    bench/ -> translate/ -> labels/ -> predict/ -> figures/
 
-Only `kvroute.schema` is implemented; the stage subpackages are stubs by design.
+The name is from the project's first goal, per-turn routing between models with KV-cache
+transfer; the router itself (route/) is set aside in archive/router/ (see README.md).
 """
 
 __version__ = "0.1.0"

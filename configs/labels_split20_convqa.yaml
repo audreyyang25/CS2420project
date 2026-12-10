@@ -1,5 +1,5 @@
 # Experiment: split one 20% budget between the special tokens, recency and the learned ranker, on
-# CoQA and QuAC (TODO.md #8, 2026-12-01). The same study as labels_split20_convfinqa.yaml; see it for
+# CoQA and QuAC (predictor #8, 2026-12-01). The same study as labels_split20_convfinqa.yaml; see it for
 # what the conditions mean. On CoQA the special tokens are ~8% of the history (many short turns), so
 # at 20% they take a large share of the budget before recency and the ranker get any.
 #

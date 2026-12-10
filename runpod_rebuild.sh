@@ -27,7 +27,7 @@
 #              a fair TTFT (run with LIMIT_CFQ=20 LIMIT_CQA=10)
 #              attn05 / attn20: the 3B probe's selector (recompute_attn) against recency and the trees at
 #              5% / 20% of the history; fits the evidence model and the attn ranker first if missing
-#              split20 (TODO.md #8): one 20% budget split between the special tokens, recency and
+#              split20 (predictor #8): one 20% budget split between the special tokens, recency and
 #              the learned ranker (recompute_split<P>), against tail and predicted; fits the ranker
 #              test05 / test20: the FINAL numbers, on the test split: recency, the trees, RaReCache and the
 #              3B's attention at 5% / 20% (plus the evidence at 5%, split25 at 20%); fits whatever is
@@ -48,7 +48,7 @@
 #   `touch logs/KEEP_POD` keeps the pod up past either stop (it then bills until you stop it).
 #
 # Outputs go to kvroute/data/recompute/; on Runpod the script links it into /workspace so it survives the
-# stop. stop_pod is runpod_gap_probe.sh's (and runpod_queue.sh's): keep them in step.
+# stop. stop_pod is also in archive/router/scripts/runpod_{gap_probe,queue}.sh and runpod_fulldev.sh.
 set -uo pipefail
 cd "$(dirname "$0")"
 # On a Runpod pod, the layout CLAUDE.md asks for ("Pods: code and venv on /root") is made here where it
@@ -285,7 +285,7 @@ elif [[ "$STUDY" == rare* ]]; then  # their selector against ours at one budget,
               --compare recompute_predicted:recompute_evidence
               --compare recompute_rare_dialogue:recompute_predicted_dialogue)
   fi
-elif [[ "$STUDY" == split* ]]; then  # the split budget against all-recency and all-ranker (TODO.md #8)
+elif [[ "$STUDY" == split* ]]; then  # the split budget against all-recency and all-ranker (predictor #8)
   COMPARE=(--compare recompute_tail:recompute_split0 --compare recompute_tail:recompute_split25
            --compare recompute_tail:recompute_split50 --compare recompute_predicted:recompute_split0
            --compare recompute_predicted:recompute_split25 --compare recompute_predicted:recompute_split50

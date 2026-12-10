@@ -13,9 +13,12 @@ and which part).
 ## `router/`: the per-turn router (through 2026-11-29)
 
 Which model answers each turn, and how the history reaches it (warm, resume, cold, translated,
-hybrid). Code: `kvroute/route/`, `kvroute/predict/{features,train}.py`, `kvroute/labels/{safety,gap,gap_probe}.py`,
-`kvroute/figures/{f1_handoffs,f4_frontier}.py`; drivers `runpod_all.sh`, `runpod_queue.sh`,
-`runpod_gap_probe.sh`.
+hybrid). Its own code moved here on 2026-12-10: `code/route/` (was `kvroute/route/`),
+`code/f4_frontier.py` (was `kvroute/figures/`), `tests/test_{route,live}.py`, `configs/route_*.yaml`,
+`third_party_mtrouter/` (MTRouter, vendored at `ee9e457`) and the drivers `scripts/runpod_{all,queue,gap_probe}.sh`.
+It no longer imports from here: to run it, `git checkout archive/router-in-package`, the last commit
+with it inside the package. Shared code it also used stays in `kvroute/`
+(`predict/{features,train}.py`, `labels/{safety,gap,gap_probe,validate}.py`, `figures/f1_handoffs.py`).
 
 | what | files |
 |---|---|
@@ -41,7 +44,7 @@ Turn records are not in git: RESULTS.md names whose laptop or volume holds each 
 
 ## `PLAN_final_report.md`
 
-The 2026-12-03 report plan, router included; superseded by TODO.md on 2026-12-05.
+The 2026-12-03 report plan, router included; superseded on 2026-12-05 by TODO.md (itself removed 2026-12-10; see git history).
 
 ## Branches
 

@@ -51,7 +51,7 @@ router directly.
 - **Question.** Is the gain about which tokens, or how many?
 - **Decision.** Use each dataset's human annotations (CoQA rationales, QuAC answer spans, ConvFinQA `gold_inds`) as `recompute_evidence`, against a random span of the same size (`decoy`) and the same number of recent tokens (`recent`).
 - **Result.** Random spans recover nothing (decoy ≈ translated). The evidence beats recency at equal size by 6.4 (CoQA) and 12.6 (QuAC) points, and beats cold on QuAC, at 2–5% of the history. On ConvFinQA recency ties it on score with half its KL. A pointer check showed an exact span pulls the answer only toward the *right* text.
-- **What it told us.** There is a ceiling well above recency on CoQA/QuAC, and reaching it means predicting the evidence from the question. This set the agenda: build predictors of the evidence (TODO.md predictors #1–#9).
+- **What it told us.** There is a ceiling well above recency on CoQA/QuAC, and reaching it means predicting the evidence from the question. This set the agenda: build predictors of the evidence (predictors #1–#9).
 
 ### 3. Predicting the evidence: BM25, then trees (2026-12-01, Audrey; "Finding the evidence without annotations", "BM25 against recency on the GPU", "A ranker trained on the annotations", "Selectors at 20%")
 

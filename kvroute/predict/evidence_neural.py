@@ -1,4 +1,4 @@
-"""Evidence rankers that read the words: TODO.md predictors #2 and #3, scored offline.
+"""Evidence rankers that read the words: predictors #2 and #3, scored offline.
 
     python -m kvroute.predict.evidence_neural --out archive/preliminary/results/evidence_neural_dev
 

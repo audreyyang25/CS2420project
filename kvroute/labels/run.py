@@ -182,7 +182,7 @@ units, budget and previous assistant message, a learned order. Its features are 
 unit's place relative to the previous answer and question, and the unit's shape; no annotation of
 the labelled conversation is read.
 
-`split<P>` (added 2026-12-01, TODO.md #8) spends the same selector budget in three parts: the chat
+`split<P>` (added 2026-12-01, predictor #8) spends the same selector budget in three parts: the chat
 template's special tokens first (the translator's weak spot), then P% of the budget on the most
 recent tokens (the last answer and question), then the learned ranker's units (`predicted`) for the
 rest. See `LabelRunner.split_spans`."""
@@ -559,7 +559,7 @@ class LabelRunner:
     def split_spans(
         self, conv: Conversation, hist_ids: list[int], history: list[dict], turn_idx: int, recent_pct: int
     ) -> list[tuple[int, int]]:
-        """`recompute_split<P>` (TODO.md #8): one selector budget, spent in this order --
+        """`recompute_split<P>` (predictor #8): one selector budget, spent in this order --
           1. every special token of the chat template, newest first: the translator's weak spot
              (on their own worth 6 points on ConvFinQA in the 2026-11-30 rebuild study);
           2. P% of the budget on the most recent positions not yet taken (the previous answer and

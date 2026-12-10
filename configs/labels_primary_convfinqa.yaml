@@ -10,7 +10,7 @@
 #
 #   python -m kvroute.labels.run --config labels_primary_convfinqa --rollout src --split train --limit 40
 #   python -m kvroute.labels.run --config labels_primary_convfinqa --rollout tgt --split train --limit 40
-#   BENCH=convfinqa PAIRS="primary primary_down" SPLITS="train test dev" bash runpod_queue.sh
+#   BENCH=convfinqa PAIRS="primary primary_down" SPLITS="train test dev" bash archive/router/scripts/runpod_queue.sh   (archived router driver)
 defaults: base
 benchmarks: [convfinqa]
 pair: primary

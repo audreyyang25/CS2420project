@@ -2,7 +2,7 @@
 
 Written 2026-12-01 (Katherine). Branch `evidence-3b-probe`, cut from `evidence-recompute` at
 `9c5a24d`. Builds on Audrey's evidence study and learned ranker (RESULTS.md, 2026-11-30 and
-2026-12-01; TODO.md predictors #4 and #5).
+2026-12-01; predictors #4 and #5).
 
 ## Goal
 

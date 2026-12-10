@@ -39,7 +39,7 @@ from kvroute.provenance import read_meta, run_meta
 
 log = logging.getLogger("kvroute.figures.f5_rebuild")
 
-#: f4_frontier's first two categorical slots (blue, orange); identity also by marker and label
+#: the router figure's first two categorical slots (blue, orange); identity also by marker and label
 HYBRID, PART = "#2a78d6", "#eb6834"
 INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#ffffff"
 FULL_COVERAGE = 0.9

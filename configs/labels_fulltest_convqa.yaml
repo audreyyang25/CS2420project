@@ -1,4 +1,4 @@
-# The dev winners on ALL of test, 3B -> 8B (RUNBOOK_fulltest.md). The same settings and models as
+# The dev winners on ALL of test, 3B -> 8B (RUNBOOK.md). The same settings and models as
 # labels_fulldev_*, so test checks dev's choices: split25 and small and precise (trees and xenc), beside
 # recency, the trees, RaReCache, the annotated evidence, cold and translated. Dropped from fulldev: the
 # 3B's attention and xenc at 20% (too slow live; precisexenc beats xenc at 20%). Added: RaReCache, with

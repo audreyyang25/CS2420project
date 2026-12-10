@@ -686,7 +686,7 @@ its weights.
 
   Recency costs nothing to choose. The ~1–2 ms left in `ttft − translate − prefill` is the first
   decode step and overhead, not selection; earlier notes that read it as selection ("1–2 ms inside
-  the clock") were corrected in TODO.md, RESULTS.md and CLAUDE.md on 2026-12-02. Selection cost
+  the clock") were corrected in TODO.md (since removed), RESULTS.md and CLAUDE.md on 2026-12-02. Selection cost
   still has to be measured on its own.
 - **Timing set.** Timing comes from the one-pass study (`labels_rare20_onepass_*`): one dedicated
   A40, 20 / 10 / 10 dev conversations. `archive/preliminary/results/rare20_onepass_timing_2026-12-02.csv` holds per

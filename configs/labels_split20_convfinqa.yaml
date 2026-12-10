@@ -1,5 +1,5 @@
 # Experiment: split one 20% budget between the special tokens, recency and the learned ranker
-# (TODO.md #8, 2026-12-01). `recompute_split<P>` spends the selector budget on every special token of
+# (predictor #8, 2026-12-01). `recompute_split<P>` spends the selector budget on every special token of
 # the chat template first (the translator's weak spot: worth 6 points on ConvFinQA alone in the
 # 2026-11-30 rebuild study), then P% of the budget on the most recent tokens, then the evidence
 # ranker's units (`predicted`) for the rest. Against `tail` (all recency) and `predicted` (all

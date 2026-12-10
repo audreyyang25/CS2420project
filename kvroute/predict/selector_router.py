@@ -1,4 +1,4 @@
-"""A per-turn router among cache-repair selectors (TODO.md #9), trained and scored from records.
+"""A per-turn router among cache-repair selectors (predictor #9), trained and scored from records.
 
     python -m kvroute.predict.selector_router 'kvroute/data/recompute/labels_rare20_*.src.jsonl' \\
         --candidates recompute_tail,recompute_predicted,recompute_rare --target dnll \\

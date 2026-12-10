@@ -5,6 +5,12 @@ anything under `kvroute/`.
 
 ## Repo layout since 2026-12-05
 
+**2026-12-10: README.md (setup, splits, how to build each selector) and RUNBOOK.md (every pod run)
+are the entry points; TODO.md and the per-study runbooks are gone (git history). The router's own
+code (`kvroute/route/`, `figures/f4_frontier.py`, its tests, `configs/route_*.yaml`,
+`third_party_mtrouter/`, `runpod_{all,queue,gap_probe}.sh`) moved to `archive/router/`; it runs from
+the tag `archive/router-in-package`. Sections below that describe the router are historical.**
+
 Every branch is merged into `main` and deleted (tips kept as tags `archive/<branch>`). The main
 question, **which part of a translated cache to recompute**, keeps its latest runs at the top level
 (`results/`, `plots/`); the router and the preliminary work moved to `archive/router/` and
@@ -17,7 +23,8 @@ below are dated and partly historical.
 
 - **Project focus from 2026-12-01: which part of a translated cache to rebuild, chosen from the
   question.** The plan, the predictors to try and the final analysis (against RaReCache, and
-  against a cold rebuild on accuracy and time to first token) are in **TODO.md**. Read it before
+  against a cold rebuild on accuracy and time to first token) were in TODO.md (removed 2026-12-10;
+  see git history). README.md and RUNBOOK.md now say how to build and run everything. Read them before
   starting new work on this branch.
 
 - **Running:** Katherine's Runpod H200 pass. Tonight: the 3B → 8B fit plus labels on 3 test
@@ -105,7 +112,7 @@ below are dated and partly historical.
   `evidence_model.path`); `STUDY=rare20*` fits it on the pod first, because scikit-learn pickles do
   not travel between versions.
 - **Built 2026-12-02, offline only: rankers that read the words** (`predict/evidence_neural.py`;
-  RESULTS.md; TODO.md's predictors #2 and #3). #2 gives the trees a dense-retriever cosine and a
+  RESULTS.md; predictors #2 and #3). #2 gives the trees a dense-retriever cosine and a
   zero-shot cross-encoder score per unit; #3 fine-tunes that cross-encoder on the train annotations
   and is ranked alone or as a feature of the trees. Train is cut in two by a hash of the conv_id:
   part A fine-tunes, part B fits the trees. On dev, #3 inside the trees covers 0.84 / 0.76 / 0.42 of
@@ -143,7 +150,7 @@ below are dated and partly historical.
   `labels_rare20_onepass_*`; `STUDY=rare20_onepass` (~1 h); report `archive/preliminary/results/rare20_onepass_2026-12-02.*`;
   records on Audrey's laptop (`kvroute/data/onepass_runpod_2026-12-02/`). Any new scattered
   `recompute_S` timing should use `single_pass`.
-- **Done 2026-12-02 (Ben; A40, dev, 3B → 8B; RESULTS.md): TODO.md #8 and #9, splitting the 20%
+- **Done 2026-12-02 (Ben; A40, dev, 3B → 8B; RESULTS.md): predictor #8 and #9, splitting the 20%
   budget and choosing a selector per turn.** `recompute_split<P>` spends the selector budget on every
   special token first, then P% of it on recency, then the evidence ranker's units
   (`LabelRunner.split_spans`; a segment name may now end in a number, `schema.CONDITION_RE`).
@@ -170,7 +177,7 @@ below are dated and partly historical.
   on train as the paper does (`rare.calib: task`), loses to recency** on ConvFinQA (−4.1) and CoQA
   (−1.1). With the timing fix it costs 0.78–0.86× cold, so the gap is accuracy, not time. Its
   fidelity check rose to 0.57 / 0.49 / 0.49 (paper 0.87), so it stays "as we read the paper".
-  Configs `labels_fulltest_*`; `RUNBOOK_fulltest.md` (`STUDY=fulltest` on the `fulldev_*.sh` pod
+  Configs `labels_fulltest_*`; `RUNBOOK.md` (`STUDY=fulltest` on the `fulldev_*.sh` pod
   scripts, which take `SSH_KEY=`; `fulltest_check_shard.sh` checks a shard from the Mac). About 16 h
   and ~$78 of Runpod credit. Report `results/fulltest_2026-12-06.*`; records on Audrey's laptop
   (`~/fulltest_results/shard<k>/`). The pods and the volume are deleted.
@@ -767,12 +774,10 @@ kvroute/
                    evidence_neural.py (evidence rankers #2 and #3: dense, cross-encoder),
                    xenc_ranker.py (#3 served live: recompute_xenc, recompute_precisexenc),
                    evidence_3b.py / evidence_3b_eval.py / attn_ranker.py / attn_rows.py (#4, #5)
-  route/        C: table, latency, estimates (q-hat, l-hat), policies, simulate (F4),
-                   mtrouter.py (adapter to upstream's estimator), live.py (the live router)
   bench/        D: base.py (the Conversation/Scorer contract + a jsonl adapter),
                    convqa.py (coqa + quac, token F1), splits.py (the splitter);
                    scienceworld / tau2 adapters                   -- stubs
-  figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline),
+  figures/      D: f1_handoffs.py (TTFT + quality per handoff),
                    f6_headline.py (the selector headline charts, from committed results),
                    f5_rebuild.py (how much / which part of a translated cache to rebuild),
                    f7_teaser.py (the report teaser, from results/fulltest_2026-12-06.csv)
@@ -788,7 +793,6 @@ archive/router/        the per-turn router's outputs, plots and runbook (code st
 archive/preliminary/   exp1-3 (experiments/: the three pre-proposal experiments, frozen) and the
                        30-60-conversation selector studies superseded by fulldev. Not linted.
 third_party_kvtransfer/    vendored, commit 0d39a44. RoPE and HF cache plumbing only.
-third_party_mtrouter/      vendored, commit ee9e457, unmodified. MTRouter's estimator and rule only.
 ```
 
 The `scienceworld` / `tau2` adapters are **stubs**; their docstrings

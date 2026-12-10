@@ -1,5 +1,5 @@
 # kvroute. Tabs matter in this file.
-.PHONY: help test lint fmt figures clean
+.PHONY: help test lint fmt figures figures-archive clean
 
 PY ?= python3
 
@@ -17,7 +17,10 @@ fmt:  ## ruff autofix + format
 	$(PY) -m ruff check --fix kvroute tests
 	$(PY) -m ruff format kvroute tests
 
-figures:  ## regenerate every figure whose inputs are committed (the rest need turn records; see RESULTS.md)
+figures:  ## regenerate the main figures from committed results (no GPU, no turn records)
+	$(PY) -m kvroute.figures.f7_teaser
+
+figures-archive:  ## regenerate the archived figures whose inputs are committed
 	$(PY) -m kvroute.figures.f6_headline
 	$(PY) archive/preliminary/plots/results_tables.py
 	$(PY) archive/preliminary/plots/slide_findings.py

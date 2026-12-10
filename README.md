@@ -25,10 +25,17 @@ the project narrowed to it. `archive/README.md` lists what was set aside.
 
 ## Setup
 
+Python 3.12 or later, from a clone:
+
 ```sh
-pip install -e '.[dev]'     # Python 3.12; torch + transformers for anything that loads a model
-make test                   # CPU suite on tiny random Llamas; GPU tests are marked `gpu`
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -e '.[dev]'     # torch, transformers, scikit-learn, matplotlib, pytest, ...
+make test                   # ~800 CPU tests on tiny random Llamas, ~20 s; GPU tests are skipped
+make figures                # rebuilds plots/teaser_fulltest.* from results/ (no GPU)
 ```
+
+Nothing else runs without a GPU and the staged models; everything after this section is for a GPU
+machine, and RUNBOOK.md walks through it on Runpod.
 
 The Python package is `kvroute/`; its name dates from the routing goal. On a GPU pod use
 `setup_cluster.sh`, which installs the pinned set in `pod-constraints.txt` (see RUNBOOK.md §1).

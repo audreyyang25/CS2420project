@@ -29,8 +29,8 @@ Two more things per row (added 2026-11-20):
                 mostly exact ties at 0, which caps what rho against score_drop can show; the gold
                 answer's NLL change is continuous and still anchored to correctness, so it says
                 whether KL tracks "the right answer became less likely" where F1 cannot rank.
-  noise floor = a condition whose median KL is below KL_NOISE_FLOOR (bf16 rounding, see
-                CLAUDE.md: warm measures 1e-4 - 7e-4) has no ranking to speak of. Its rhos are
+  noise floor = a condition whose median KL is below KL_NOISE_FLOOR (bf16 rounding:
+                warm measures 1e-4 - 7e-4) has no ranking to speak of. Its rhos are
                 still written to the CSV but rendered as '--' and flagged, so a "significant"
                 rho made of rounding noise (resume_256 on the first pilot) is never read as one.
 
@@ -52,7 +52,7 @@ from kvroute.provenance import read_jsonl
 
 log = logging.getLogger("kvroute.labels.validate")
 MIN_N = 8  # below this a rank correlation is noise; reported but flagged
-KL_NOISE_FLOOR = 1e-3  # bf16 summation-order noise between cold and warm; see CLAUDE.md
+KL_NOISE_FLOOR = 1e-3  # bf16 summation-order noise between cold and warm
 
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float:

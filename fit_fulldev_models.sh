@@ -9,7 +9,7 @@
 # models as the dev run, so test checks exactly what dev chose. Refit only if it is unavailable.
 set -euo pipefail
 cd "$(dirname "$0")"
-PY="${PY:-$HOME/venvs/kvroute/bin/python}"
+PY="${PY:-python}"   # a venv matching pod-constraints.txt: scikit-learn pickles must load on the pods
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-0}"   # the first run downloads bge-small and MiniLM
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "dirty tree: commit first"; exit 1; }
 P=kvroute/data/predict

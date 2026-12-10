@@ -24,8 +24,8 @@ Per benchmark and condition, over the `src`-rollout turns that have a `cold` rec
                independent. A benchmark with fewer than 3 conversations gets no interval.
   closed_acc / closed_nll
                share of the nohist -> cold gap this handoff closes, on accuracy and on gold NLL,
-               over the turns where nohist, cold and the condition all exist (CLAUDE.md's measure
-               for reporting a handoff). 1 is as good as cold, 0 no better than dropping the history.
+               over the turns where nohist, cold and the condition all exist (the measure used to
+               report a handoff). 1 is as good as cold, 0 no better than dropping the history.
                Undefined (None) where nohist is not worse than cold: on CoQA (2026-11-30) nohist
                gave the gold answers a LOWER NLL than cold did, and the ratio meant nothing.
 

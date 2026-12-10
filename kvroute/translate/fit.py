@@ -5,7 +5,7 @@
 
 Picks `fit` or `fit_sharded` from the config's `fit_mode`, prints the memory estimate before
 loading anything large, and writes the translator plus a RunMeta sidecar so the fit's provenance
-travels with the weights (CLAUDE.md > Conventions).
+travels with the weights.
 """
 
 from __future__ import annotations

@@ -3,7 +3,7 @@
     python -m kvroute.predict.evidence_3b_eval --config evidence_3b_probe \\
         --out archive/preliminary/results/evidence_3b_dev
 
-Written 2026-12-01 (TODO #4, #5; design: docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md).
+Written 2026-12-01 (predictors #4 and #5; RESULTS.md).
 Reads the .npz files `evidence_3b extract` wrote: train to fit, dev to score. numpy and
 scikit-learn only, so it runs on a laptop with no torch. Rankers, one model per benchmark:
   a_mass     the question's attention mass on the unit, averaged over every layer and head

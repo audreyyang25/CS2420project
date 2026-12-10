@@ -1,5 +1,5 @@
 # The 3B's reading of each question, for ranking a turn's evidence (TODO #4, #5).
-# Design: docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md
+# Results: RESULTS.md, "Rankers that read the 3B's attention".
 defaults: base
 model: meta-llama/Llama-3.2-3B-Instruct
 dtype: bfloat16

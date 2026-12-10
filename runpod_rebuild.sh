@@ -2,7 +2,7 @@
 # The KV rebuild study on one pod, unattended: how much of a translated cache the target should
 # recompute (hybrid_N) and which part (recompute_S), 3B -> 8B, on ConvFinQA and on CoQA / QuAC.
 # Configs: labels_recompute_{convfinqa,convqa}; with STUDY=evidence, labels_evidence_{convfinqa,convqa}
-# (annotated evidence vs. recency vs. random, same budget). Pod setup: CLAUDE.md > "Pods: code and venv on /root".
+# (annotated evidence vs. recency vs. random, same budget). Pod setup: RUNBOOK.md section 1.
 #
 #   tmux new -s rebuild
 #   bash runpod_rebuild.sh          # resumable: rerun the same command; records on disk are skipped
@@ -51,7 +51,7 @@
 # stop. stop_pod is also in archive/router/scripts/runpod_{gap_probe,queue}.sh and runpod_fulldev.sh.
 set -uo pipefail
 cd "$(dirname "$0")"
-# On a Runpod pod, the layout CLAUDE.md asks for ("Pods: code and venv on /root") is made here where it
+# On a Runpod pod, the layout RUNBOOK.md section 1 asks for (code and venv on /root) is made here where it
 # is missing: models in $WORKSPACE/hf, translators from $WORKSPACE/kv/translators, records and logs in
 # $WORKSPACE/results so they survive a stop. 2026-12-02: a run started without the links and without
 # HF_HOME failed its preflight, and the stop that followed wiped the container disk (code, venv).

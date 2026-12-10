@@ -1,4 +1,4 @@
-# Every selector on all of dev, 3B -> 8B (docs/superpowers/specs/2026-12-03-fulldev-selectors-design.md).
+# Every selector on all of dev, 3B -> 8B (RESULTS.md "Every selector on all of dev"; RUNBOOK.md section 2).
 # Run sharded over 8 A40 pods (runpod_fulldev.sh); the models come from fit_fulldev_models.sh.
 #
 #   python -m kvroute.labels.run --config labels_fulldev_convqa --rollout src --split dev --shard i/8

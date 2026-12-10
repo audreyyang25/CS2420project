@@ -1,7 +1,7 @@
 """Experiment-config loading: `defaults: base` merge, `{...}` interpolation, and the sha256 that
 RunMeta records.
 
-CLAUDE.md > Conventions: one YAML per experiment, each starting from base.yaml, each declaring
+Convention: one YAML per experiment, each starting from base.yaml, each declaring
 where it writes. The sha256 is of the *resolved* config so a change to base.yaml shows up in the
 provenance of every experiment that inherits it.
 """

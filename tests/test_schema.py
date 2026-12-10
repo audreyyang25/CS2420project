@@ -1,5 +1,5 @@
-"""Validation contract for TurnRecord. These tests are the executable form of the rules in
-CLAUDE.md > Turn record, so a schema change that breaks a rule shows up here first."""
+"""Validation contract for TurnRecord. These tests are the executable form of the rules
+kvroute/schema.py documents, so a schema change that breaks a rule shows up here first."""
 
 import json
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One shard of a sharded selector run on one A40 pod (spec section 4). Setup as CLAUDE.md
-# "Pods: code and venv on /root"; fulldev_models.tgz unpacked at the repo root by fulldev_deploy.sh.
+# One shard of a sharded selector run on one A40 pod Setup as RUNBOOK.md
+# section 2; fulldev_models.tgz unpacked at the repo root by fulldev_deploy.sh.
 #
 #   SHARD=3 NSHARD=8 bash runpod_fulldev.sh   # shard 3 of NSHARD (default 8); SMOKE=1 on the first pod only
 # STUDY picks the configs labels_<STUDY>_{convfinqa,convqa}: fulldev (default, all of dev, 2026-12-04)

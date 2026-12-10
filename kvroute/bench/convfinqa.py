@@ -21,8 +21,8 @@ significant figures or more), with a percentage and its fraction one answer wher
 in play; yes / no for the 1% of turns that compare two values. NO relative tolerance: the first
 version accepted anything within 1%, which credited arithmetic slips, and a 3B -> 8B gap measured
 with it read about 3 points too high (2026-11-29, `answer_correct`). A binary score makes
-`score_drop` coarse ({-1, 0, 1}), so KL and `delta_nll_gold` carry the gradation here, as CLAUDE.md
-says for binary benchmarks. `meta["turn_kinds"]` tags each turn lookup or arithmetic from its gold
+`score_drop` coarse ({-1, 0, 1}), so KL and `delta_nll_gold` carry the gradation here, as for any
+binary-scored benchmark. `meta["turn_kinds"]` tags each turn lookup or arithmetic from its gold
 program, for analysis (labels/gap.py), never as a feature.
 """
 

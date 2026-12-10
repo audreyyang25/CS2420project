@@ -25,8 +25,8 @@ Two biases, both making the oracle look better than a router could be:
 - **Selection on noise.** Choosing by a metric and scoring by the same metric rewards whichever
   candidate's noise happened to be low. So the oracle is reported on all three metrics; headroom
   that shows only on the metric it was chosen by is mostly noise. Choosing by `kl` and reading
-  `drop` is the honest view. KL differences under `--tie-kl` (default 1e-3, the bf16 noise floor in
-  CLAUDE.md) count as ties, and a tie goes to the first candidate listed.
+  `drop` is the honest view. KL differences under `--tie-kl` (default 1e-3, the bf16 noise floor,
+  labels.validate.KL_NOISE_FLOOR) count as ties, and a tie goes to the first candidate listed.
 - **Score ties.** `drop` is 0 on most turns, so choosing by `drop` is mostly ties. Prefer `kl` or
   `dnll` for selection.
 

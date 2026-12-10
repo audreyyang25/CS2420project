@@ -10,7 +10,7 @@ agree row for row). Live, the previous answer is the one the history holds (the 
     python -m kvroute.predict.xenc_ranker fit --out kvroute/data/predict/xenc/xenc_ranker.pkl
 
 Fitted once (on a laptop whose library versions match the pods) and copied to every pod: see
-docs/superpowers/specs/2026-12-03-fulldev-selectors-design.md, D7.
+fit_fulldev_models.sh and RUNBOOK.md section 2.
 """
 
 from __future__ import annotations

@@ -3,7 +3,7 @@
     python -m kvroute.predict.evidence_3b extract --config evidence_3b_probe --split train
     python -m kvroute.predict.evidence_3b extract --config evidence_3b_probe --split dev --limit 20
 
-Written 2026-12-01 (TODO #4, #5; design: docs/superpowers/specs/2026-12-01-evidence-3b-probe-design.md).
+Written 2026-12-01 (predictors #4 and #5; RESULTS.md).
 The annotated evidence beats recency by 6-13 points when it is the part of a translated cache that
 gets recomputed, but it has to be predicted from the question. At switch time the source model (the
 3B) holds an exact cache of the history, so prefilling just this turn's question on it is cheap. This

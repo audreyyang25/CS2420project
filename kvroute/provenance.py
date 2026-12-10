@@ -1,6 +1,6 @@
 """Git sha / config provenance, and the JSONL writer every stage uses.
 
-CLAUDE.md > Conventions: every output file records its git sha and its config. That is enforced
+Convention: every output file records its git sha and its config. That is enforced
 here rather than remembered -- `JsonlWriter` writes a `RunMeta` as the file's first line, and
 `TurnRecord`s carry `seed` and `git_sha` per line so concatenated runs stay traceable.
 """

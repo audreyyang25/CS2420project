@@ -34,7 +34,7 @@ command -v uv >/dev/null || python3 -m pip install -q --user -U uv
 export PATH="$HOME/.local/bin:$PATH"
 # uv's cache goes beside the venv. On a Runpod pod (2026-11-30) it defaulted to /workspace/.cache/uv,
 # on the network volume, which refuses chmod: unpacking a wheel there failed with "failed to set
-# permissions ... Operation not permitted". The venv's own disk accepts it (CLAUDE.md puts the venv
+# permissions ... Operation not permitted". The venv's own disk accepts it (RUNBOOK.md puts the venv
 # on /root on a pod), and one filesystem lets uv hardlink instead of copy. KVROUTE_UV_CACHE overrides.
 export UV_CACHE_DIR="${KVROUTE_UV_CACHE:-$(dirname "$KVROUTE_ENV")/.uv-cache}"
 uv venv -q --python 3.12 "$KVROUTE_ENV"
@@ -65,7 +65,7 @@ Environment ready.
   venv      $KVROUTE_ENV
   HF_HOME   $HF_HOME
 
-Add both to every batch script (slurm/*.sbatch already do):
+Add both to every job or shell that runs kvroute:
   export HF_HOME=$HF_HOME
   source $KVROUTE_ENV/bin/activate
 

@@ -1,6 +1,6 @@
 """Turning measured degradation into the `is_safe` label.
 
-Design (CLAUDE.md > Labelling): absolute benchmark scores are not comparable -- one point of bfcl
+Design: absolute benchmark scores are not comparable -- one point of bfcl
 and one point of mrcr are different things -- so nothing is normalised onto a common scale.
 Instead the label is built from *degradation against the same-turn cold reference*, which is
 unit-free by construction:

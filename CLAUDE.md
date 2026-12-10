@@ -774,7 +774,8 @@ kvroute/
                    scienceworld / tau2 adapters                   -- stubs
   figures/      D: f1_handoffs.py (TTFT + quality per handoff), f4_frontier.py (the headline),
                    f6_headline.py (the selector headline charts, from committed results),
-                   f5_rebuild.py (how much / which part of a translated cache to rebuild)
+                   f5_rebuild.py (how much / which part of a translated cache to rebuild),
+                   f7_teaser.py (the report teaser, from results/fulltest_2026-12-06.csv)
   data/         gitignored: turn records, shards, fitted translators
 configs/        one YAML per experiment, all inheriting base.yaml
 splits/         committed conv_id lists, one file per benchmark

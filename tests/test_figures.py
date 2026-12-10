@@ -138,3 +138,23 @@ def test_f5_rebuild_writes_plot_and_the_summary_it_plots(tmp_path):
     assert any(r.startswith("convfinqa,recompute_table") for r in rows)
     sidecar = json.loads(out.with_suffix(".json").read_text())
     assert sidecar["meta"]["config_name"] == "figures/f5_rebuild" and len(sidecar["sources"]) == 1
+
+
+def test_f7_teaser_plots_the_committed_fulltest_results(tmp_path):
+    import csv
+    import json
+
+    from kvroute.figures.f7_teaser import main as f7_main
+
+    out = tmp_path / "teaser"
+    assert f7_main(["--out", str(out)]) == 0
+    for ext in (".png", ".pdf", ".csv", ".json"):
+        assert out.with_suffix(ext).exists()
+    rows = list(csv.DictReader(out.with_suffix(".csv").open()))
+    assert len(rows) == 27  # 3 benchmarks x (cold + 8 series)
+    # values come from the results file, not typed in: split25 on ConvFinQA is ahead of cold
+    r = next(r for r in rows if r["benchmark"] == "convfinqa" and r["condition"] == "recompute_split25")
+    assert float(r["loss_pts"]) < 0
+    cold = [r for r in rows if r["condition"] == "cold"]
+    assert all(float(r["ttft_vs_cold"]) == 1.0 and float(r["loss_pts"]) == 0.0 for r in cold)
+    assert "meta" in json.loads(out.with_suffix(".json").read_text())

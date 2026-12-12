@@ -10,7 +10,7 @@
 #   PAIRS="primary primary_down"     bash runpod_queue.sh   # H100 80 GB is enough
 #   LIMIT=10 SPLITS=test PAIRS=secondary bash runpod_queue.sh   # smaller
 #
-# The priority and the go/no-go rule for the 70B are in CLAUDE.md > "What to run next".
+# The go/no-go rule for the 70B is in the header of runpod_all.sh.
 #
 # Two pods can run the two lines above in parallel: they share no files.
 #

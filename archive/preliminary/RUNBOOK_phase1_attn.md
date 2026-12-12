@@ -1,7 +1,7 @@
 # Runbook: Phase 1 of the 3B-probe GPU test (attn05, then attn20)
 
-Written 2026-12-02 (Katherine). Spec: `docs/superpowers/specs/2026-12-02-attn-selector-gpu-design.md`
-(Phase 1 section); plan: `docs/superpowers/plans/2026-12-02-attn-selector-phase1.md`.
+Written 2026-12-02 (Katherine). The design spec and plan it follows were removed on 2026-12-10 and are
+in git history.
 
 Runs `recompute_attn` (the 3B probe) against recency, Audrey's trees and translation alone, at 5% of the
 history (with the annotated evidence as the ceiling), then at 20%: 60 ConvFinQA, 30 CoQA and 30 QuAC dev

@@ -44,11 +44,11 @@ Turn records are not in git: RESULTS.md names whose laptop or volume holds each 
 
 ## `PLAN_final_report.md`
 
-The 2026-12-03 report plan, router included; superseded on 2026-12-05 by TODO.md (itself removed 2026-12-10; see git history).
+The 2026-12-03 report plan, router included; superseded on 2026-12-05 by a task list that was itself removed on 2026-12-10 (see git history).
 
 ## Branches
 
-Every branch was merged into `main` on 2026-12-05 and deleted. RESULTS.md and CLAUDE.md still name
+Every branch was merged into `main` on 2026-12-05 and deleted. RESULTS.md still names
 the branch each run was made on; its last commit is kept as the tag `archive/<branch>`:
 `git checkout archive/convfinqa-pilot`. `convfinqa-pilot` was not merged: `convfinqa-strict`
 superseded it, but its own ConvFinQA adapter and `runpod_pilot.sh` produced the own-history gap

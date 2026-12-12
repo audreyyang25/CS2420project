@@ -14,7 +14,7 @@
 #   4. 8b <-> 70b: dev + train              so the secondary pairs get a predictor too
 #      + Part B again
 #
-# The 70B go/no-go in CLAUDE.md still applies: an hour into phase 1's `secondary_test_src`, count
+# The 70B go/no-go still applies: an hour into phase 1's `secondary_test_src`, count
 # finished conversations; if 40 will not finish within ~half a day, kill this, and rerun with
 # LIMIT_70B=10 (records already written are kept).
 #

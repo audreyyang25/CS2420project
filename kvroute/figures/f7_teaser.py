@@ -1,13 +1,14 @@
-"""Figure F7: the report's teaser -- accuracy loss against time to first token on all of test.
+"""Figure F7: the report's teaser -- accuracy against time to first token on all of test.
 
 Reads one committed result file, `results/fulltest_2026-12-06.csv` (labels/rebuild.py over the
 `labels_fulltest_*` records: every test conversation, 3B -> 8B, 20% of the history, one-pass
 rebuild, selection timed inside TTFT), so no number here is typed by hand.
 
-One panel per benchmark. x: median per-turn TTFT relative to cold; y: accuracy loss against cold
-in points, with its 95% conversation-bootstrap interval. Cold sits at (1, 0). Baselines are gray
-(translated, recency) or orange (RaReCache); our selectors are blue, one marker shape each; the
-annotated evidence (the ceiling, not deployable) is a hollow star.
+One panel per benchmark. x: mean time to first token over turns, in ms; y: accuracy (%), with the
+95% conversation-bootstrap interval of its loss against cold (paired by turn) drawn around it.
+Cold is the black point and the dashed line. Baselines are gray (translated, recency) or orange
+(RaReCache); our selectors are blue, one marker shape each. The annotated evidence (the ceiling)
+is not drawn; its numbers stay in the CSV.
 
     python -m kvroute.figures.f7_teaser            # -> plots/teaser_fulltest.{png,pdf,csv,json}
 
@@ -36,13 +37,14 @@ BENCHES = (("convfinqa", "ConvFinQA"), ("coqa", "CoQA"), ("quac", "QuAC"))
 SERIES = (
     ("translated", "Translated (no rebuild)", LIGHT, "o", True),
     ("recompute_tail", "Recency", BASE, "o", True),
-    ("recompute_rare", "RaReCache (reimpl.)", RARE, "X", True),
+    ("recompute_rare", "RaReCache (reimpl.)", RARE, "x", True),
     ("recompute_predicted", "Ours: evidence ranker", OURS, "o", True),
     ("recompute_split25", "Ours: split25", OURS, "s", True),
     ("recompute_precisetrees", "Ours: small & precise (trees)", OURS, "^", True),
     ("recompute_precisexenc", "Ours: small & precise (xenc)", OURS, "D", True),
-    ("recompute_evidence", "Annotated evidence (ceiling)", INK, "*", False),
 )
+#: in the CSV only: the ceiling, not deployable
+EXTRA = (("recompute_evidence", "Annotated evidence (ceiling)"),)
 
 
 def collect(path: Path) -> list[dict]:
@@ -51,7 +53,7 @@ def collect(path: Path) -> list[dict]:
         src = {(r["benchmark"], r["condition"]): r for r in csv.DictReader(fh)}
     rows = []
     for bench, _ in BENCHES:
-        for cond, label, *_ in (("cold", "Cold (full re-read)"), *[(s[0], s[1]) for s in SERIES]):
+        for cond, label, *_ in (("cold", "Cold (full re-read)"), *[(s[0], s[1]) for s in SERIES], *EXTRA):
             r = src.get((bench, cond))
             if r is None:
                 raise KeyError(f"{path} has no row for {bench} / {cond}")
@@ -63,7 +65,12 @@ def collect(path: Path) -> list[dict]:
                     "benchmark": bench,
                     "condition": cond,
                     "label": label,
+                    "ttft_ms": float(r["ttft_ms"]),
                     "ttft_vs_cold": float(r["ttft_vs_cold"]),
+                    # accuracy, with the loss's paired interval drawn around it
+                    "acc_pct": 100 * float(r["acc"]),
+                    "acc_lo_pct": 100 * (float(r["acc"]) - (hi - drop)),
+                    "acc_hi_pct": 100 * (float(r["acc"]) + (drop - lo)),
                     "loss_pts": 100 * drop,
                     "loss_lo_pts": 100 * lo,
                     "loss_hi_pts": 100 * hi,
@@ -83,7 +90,7 @@ def _style():
 
     plt.rcParams.update(
         {
-            "font.family": ["Helvetica", "Arial", "DejaVu Sans"],
+            "font.family": ["DejaVu Sans"],
             "font.size": 8,
             "axes.edgecolor": MUTED,
             "axes.linewidth": 0.6,
@@ -103,62 +110,68 @@ def _style():
     return plt
 
 
-def plot(rows: list[dict], out: Path) -> None:
+def plot(rows: list[dict], out: Path, layout: str = "wide") -> None:
+    """`wide`: three panels in a row, for a full-width figure*; `column`: stacked, 3.5 in wide."""
     plt = _style()
     from matplotlib.lines import Line2D
 
-    fig, axes = plt.subplots(1, 3, figsize=(7.16, 2.35), sharey=False)
+    column = layout == "column"
+    if column:
+        fig, axes = plt.subplots(3, 1, figsize=(3.5, 5.2))
+    else:
+        fig, axes = plt.subplots(1, 3, figsize=(8.4, 2.9))
     style = {s[0]: s for s in SERIES}
     for ax, (bench, name) in zip(axes, BENCHES, strict=True):
-        sub = [r for r in rows if r["benchmark"] == bench]
-        ax.axhline(0, color=MUTED, lw=0.6, ls=(0, (3, 2)), zorder=1)
-        ax.grid(axis="y", color=GRID, lw=0.5, zorder=0)
+        sub = [r for r in rows if r["benchmark"] == bench and r["condition"] in {"cold", *style}]
+        ax.grid(color=GRID, lw=0.5, zorder=0)
+        ax.set_axisbelow(True)
         for r in sub:
-            x, y = r["ttft_vs_cold"], r["loss_pts"]
+            x, y = r["ttft_ms"], r["acc_pct"]
             if r["condition"] == "cold":
-                ax.scatter([x], [y], s=34, marker="o", color=INK, zorder=5, edgecolors=SURFACE, linewidths=1)
+                ax.axhline(y, color=MUTED, lw=0.7, ls=(0, (2.5, 2)), zorder=1)
+                ax.scatter([x], [y], s=30, marker="o", color=INK, zorder=5, linewidths=0)
                 ax.annotate(
                     "cold",
                     (x, y),
-                    xytext=(0, -11),
+                    xytext=(-3, -5),
                     textcoords="offset points",
-                    ha="center",
-                    fontsize=7,
+                    ha="right",
+                    va="top",
+                    fontsize=7.5,
                     color=INK,
                 )
                 continue
-            _, _, color, marker, filled = style[r["condition"]]
+            _, _, color, marker, _ = style[r["condition"]]
             ax.errorbar(
                 x,
                 y,
-                yerr=[[y - r["loss_lo_pts"]], [r["loss_hi_pts"] - y]],
+                yerr=[[y - r["acc_lo_pct"]], [r["acc_hi_pct"] - y]],
                 fmt="none",
                 ecolor=color,
-                elinewidth=0.8,
+                elinewidth=0.9,
                 capsize=0,
-                alpha=0.7,
                 zorder=3,
             )
-            size = 70 if marker == "*" else 30
+            thin = marker == "x"
             ax.scatter(
                 [x],
                 [y],
-                s=size,
+                s=26 if thin else 30,
                 marker=marker,
-                facecolors=color if filled else SURFACE,
-                edgecolors=SURFACE if filled else color,
-                linewidths=1.0 if filled else 1.1,
+                color=color,
+                edgecolors="none" if not thin else None,
+                linewidths=1.4 if thin else 0,
                 zorder=4,
             )
-        xs = [r["ttft_vs_cold"] for r in sub]
-        ax.set_xlim(min(xs) - 0.04, max(1.0, max(xs)) + 0.06)
-        his = [r["loss_hi_pts"] for r in sub]
-        los = [r["loss_lo_pts"] for r in sub]
-        ax.set_ylim(min(los) - 0.6, max(his) + 0.6)
-        ax.set_title(name, fontsize=9, color=INK, fontweight="bold", loc="left")
-        ax.set_xlabel("TTFT relative to cold", fontsize=7.5)
-        ax.tick_params(labelsize=7)
-    axes[0].set_ylabel("accuracy loss vs. cold (points)\nlower is better", fontsize=7.5)
+        ax.margins(x=0.06, y=0.06)
+        ax.set_title(name, fontsize=10, color=INK, fontweight="bold", loc="left")
+        if not column or bench == BENCHES[-1][0]:
+            ax.set_xlabel("time to first token (ms), mean over turns", fontsize=8)
+        if column:
+            ax.set_ylabel("accuracy (%)", fontsize=8)
+        ax.tick_params(labelsize=7.5)
+    if not column:
+        axes[0].set_ylabel("accuracy (%)\nhigher is better", fontsize=8)
 
     handles = [
         Line2D(
@@ -166,36 +179,24 @@ def plot(rows: list[dict], out: Path) -> None:
             [],
             ls="none",
             marker=m,
-            markersize=8 if m == "*" else 5.5,
-            markerfacecolor=c if f else SURFACE,
-            markeredgecolor=SURFACE if f else c,
-            markeredgewidth=0.8 if f else 1.0,
+            markersize=5.5,
+            color=c,
+            markeredgewidth=1.4 if m == "x" else 0,
             label=lab,
         )
-        for _, lab, c, m, f in SERIES
+        for _, lab, c, m, _ in SERIES
     ]
     fig.legend(
         handles=handles,
         loc="lower center",
-        ncol=4,
+        ncol=2 if column else 4,
         frameon=False,
-        fontsize=7,
-        bbox_to_anchor=(0.5, -0.17),
+        fontsize=7.5,
+        bbox_to_anchor=(0.5, -0.12) if column else (0.5, -0.15),
         handletextpad=0.3,
-        columnspacing=1.2,
+        columnspacing=1.6,
     )
-    n_turns = sum(r["n_turns"] for r in rows if r["condition"] == "cold")
-    fig.text(
-        0.995,
-        0.995,
-        f"test split, {n_turns:,} turns, Llama-3.2-3B → 3.1-8B, 20% of the history rebuilt; "
-        "bars: 95% CI over conversations",
-        ha="right",
-        va="top",
-        fontsize=6.5,
-        color=MUTED,
-    )
-    fig.tight_layout(w_pad=1.2)
+    fig.tight_layout(w_pad=1.5, h_pad=0.8)
     fig.savefig(out.with_suffix(".png"), dpi=300)
     fig.savefig(out.with_suffix(".pdf"))
     plt.close(fig)
@@ -205,6 +206,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--results", default="results/fulltest_2026-12-06.csv")
     ap.add_argument("--out", default="plots/teaser_fulltest", help="output stem")
+    ap.add_argument("--layout", choices=("wide", "column"), default="wide")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -212,7 +214,7 @@ def main(argv=None) -> int:
     rows = collect(src)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    plot(rows, out)
+    plot(rows, out, args.layout)
     with out.with_suffix(".csv").open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
         w.writeheader()

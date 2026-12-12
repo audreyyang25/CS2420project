@@ -1179,7 +1179,7 @@ The experiments run on the GPU pod; the plotting commands can run on a laptop. `
 
 ## Predictor numbers used above
 
-The sections above number the evidence predictors as the (now removed) TODO.md did:
+The sections above number the evidence predictors as the project's task list did (removed 2026-12-10):
 1 gradient-boosted trees (`recompute_predicted`); 2 trees + dense-retriever and zero-shot
 cross-encoder scores (offline); 3 fine-tuned cross-encoder inside the trees (`recompute_xenc`);
 4 the 3B's attention (`recompute_attn`); 5 a probe on the 3B's hidden states (offline);

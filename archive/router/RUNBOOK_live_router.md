@@ -1,8 +1,8 @@
 # Runbook: first GPU runs of the live router
 
 Written 2026-11-23 for the session driving the A40. Read it top to bottom before queueing anything.
-Background is in `CLAUDE.md` under *Router and simulator* (the paragraphs on the MTRouter baselines
-and the live router) and in the docstring of `kvroute/route/live.py`.
+Background is in RESULTS.md (*Router simulation at the 20-conversation checkpoint*) and in the
+docstrings of `kvroute/route/policies.py` and `kvroute/route/live.py` (now `archive/router/code/route/`).
 
 **State of the code:** `kvroute/route/live.py` passes its CPU tests on tiny models
 (`tests/test_live.py`) and has **never run on a GPU or with a real tokenizer**. The point of this
@@ -32,8 +32,8 @@ git log --oneline -1                                      # must show that commi
 git status --short                                        # must be clean, or RunMeta says git_dirty
 ```
 
-Without git on the host, rsync from the Mac **including `.git`**, as `CLAUDE.md` describes under
-*Syncing code to a remote GPU host without git*.
+Without git on the host, commit first, then rsync from the Mac **including `.git`** (so `RunMeta.git_sha`
+is real), excluding `kvroute/data`, `logs`, `*.egg-info` and `__pycache__`.
 
 ## 2. Check the prerequisites
 
@@ -100,7 +100,7 @@ EOF
 2. `prefill` is far smaller than `H` on every turn after the first. If it is close to `H`, the
    cache is not being reused.
 3. `kl` is at or below about **1e-3** on every turn after the first. That is the bf16 noise floor
-   `CLAUDE.md` documents for `warm`. A KL of 0.01 or more means the cache and the token ids have
+   measured for `warm` (KL 1e-4 to 7e-4 against cold). A KL of 0.01 or more means the cache and the token ids have
    come apart.
 4. `drop` (`score_drop`) is 0 on nearly every turn. A rare non-zero value is a near-tie flipping
    under bf16 rounding; a pattern of them is a bug.

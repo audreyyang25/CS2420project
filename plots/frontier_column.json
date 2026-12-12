@@ -1,0 +1,17 @@
+{
+ "meta": {
+  "git_sha": "cffd3f0566b4ee016b23ca6d54c2250a5112c7bb",
+  "git_dirty": true,
+  "config_name": "figures/f7_teaser",
+  "config_sha256": "6e8ecffad835cb936fc77a67add772ddfff03906cbe95b711ada0ad3aaac7c7d",
+  "seed": 0,
+  "created_utc": "2026-12-12T03:52:25Z",
+  "kvroute_version": "0.1.0",
+  "host": "dhcp-10-250-60-33.harvard.edu",
+  "gpu": null,
+  "notes": "sha256 is of results/fulltest_2026-12-06.csv"
+ },
+ "sources": {
+  "results/fulltest_2026-12-06.csv": "6e8ecffad835cb936fc77a67add772ddfff03906cbe95b711ada0ad3aaac7c7d"
+ }
+}

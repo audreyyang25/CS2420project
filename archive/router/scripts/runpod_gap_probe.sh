@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The capability-gap probe (kvroute/labels/gap_probe.py) on one pod, unattended: CPU suite, every
 # model in the config (vLLM, one process each), the gap table, then the pod stops itself.
-# Pod setup: CLAUDE.md > "Pods: code and venv on /root" (any gap-probe config; the default is ConvFinQA dev, 3B vs 8B).
+# Pod setup: RUNBOOK.md > "Set up (pod)" (any gap-probe config; the default is ConvFinQA dev, 3B vs 8B).
 #
 #   tmux new -s probe
 #   CONFIG=gap_probe_convfinqa bash runpod_gap_probe.sh     # resumable: a finished model is skipped

@@ -1,6 +1,6 @@
 # Plan for the final report (written 2026-12-03, due 2026-12-10)
 
-> **Superseded in part (2026-12-05).** The current task list is TODO.md. Since this was written:
+> **Superseded in part (2026-12-05).** Its successor task list was removed on 2026-12-10 (see git history). Since this was written:
 > every branch is merged into `main`; `recompute_xenc` and "small and precise" exist; all of dev ran
 > (2026-12-04) and reversed section 3's "no selector beats recency" (`split25` and small and precise
 > beat it on all three benchmarks); and the router is set aside (`archive/router/`), so the claim in
@@ -29,8 +29,8 @@ The paper bridges three lines of work:
 
 ## 2. Is it new? (web search, 2026-12-03; not an exhaustive review)
 
-> **2026-12-06:** for the claim without the router, see `docs/novelty_check_2026-12-06.md`. Two rows
-> below need its qualifiers: RaReCache's single-turn prompts do include the question (its score just
+> **2026-12-06:** for the claim without the router, a later novelty check (2026-12-06, in git history) adds two
+> qualifiers to the rows below: RaReCache's single-turn prompts do include the question (its score just
 > cannot relate the history to a question that arrives after the handoff), and it already rebuilds
 > scattered positions in one pass, so the one-pass rebuild in section 3 is not a contribution.
 
@@ -121,7 +121,7 @@ measured on one A40:
 Not necessarily into `main` for one GPU run, but **yes into one branch**:
 - `recompute_attn` is on `evidence-3b-probe`, `recompute_split*` on `split-router`, and the
   cross-encoder ranker on `predictors-dense-xenc`. A run comparing them needs all three on one branch.
-  All three start from Audrey's `evidence-recompute`, so the conflicts are mostly RESULTS.md, TODO.md
+  All three start from Audrey's `evidence-recompute`, so the conflicts are mostly RESULTS.md
   and `labels/run.py` (three people's changes: merge with care).
 - **`recompute_xenc` does not exist yet.** Write it like `recompute_attn`: load the cross-encoder on
   the GPU, score the units at switch time, and count that time in TTFT. About half a day.
